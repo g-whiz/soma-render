@@ -1,0 +1,7 @@
+[default]
+# The full name of a cited author, whose surname typos would report.
+extend-ignore-re = ["Rob Ede"]
+
+[default.extend-identifiers]
+# A fragment of the shell name pattern in the shebang checks.
+ba = "ba"
