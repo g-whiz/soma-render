@@ -58,7 +58,7 @@ SCN-3. No public item of `soma-render-usd` names a type of `openusd`, not even a
 
 ### 4.1. General Rules
 
-SCN-4. Every type of the scene model is owned data and is `Send` and `Sync`. Large arrays are `Arc<[T]>`, so a caller can hand a scene to another thread, or clone it, without copying its arrays.
+SCN-4. Every type of the scene model is owned data and is `Send` and `Sync`. The arrays of meshes and the bytes of images are `Arc<[T]>`. A clone of a scene shares them and copies only the lists of items.
 
 SCN-5. A type with private fields checks its values in its constructor. The scene checks the values of a type with public fields when the caller adds it, and checks the references between items at the commit (Section 4.8). Code that receives a `&Scene` can therefore rely on every invariant in this document without checking it again.
 
@@ -76,9 +76,20 @@ pub struct Affine3 {
     pub z_axis: [f64; 3],
     pub translation: [f64; 3],
 }
+
+impl Affine3 {
+    pub const IDENTITY: Self;
+}
+
+impl Mul for Affine3 {
+    type Output = Self;
+    fn mul(self, right: Self) -> Self;
+}
 ```
 
 SCN-6. Coordinates are right-handed, and a transform acts on column vectors, so $p' = M p + t$, where the axes of `Affine3` are the columns of $M$. USD stores matrices in row-major order and multiplies row vectors, so the first three rows of a USD matrix are the three axes, and its fourth row is the translation.
+
+SCN-78. The product `a * b` of two `Affine3` values applies `b` first and then `a`.
 
 SCN-7. Transforms are `f64` and vertex data is `f32`. The renderer can then subtract the camera position before it rounds to `f32`, so an object far from the origin keeps its precision.
 
@@ -146,15 +157,19 @@ pub enum Winding { CounterClockwise, Clockwise }
 pub enum Sidedness { Single, Double }
 ```
 
-SCN-13. `MeshBuilder::build` splits a face of $n$ corners into $n - 2$ triangles that all start at its first corner. The result is wrong for some concave faces, so the mesh counts the faces with a concave corner, and the reader reports a count above zero. Faces with fewer than three corners produce no triangle.
+SCN-13. `MeshBuilder::build` splits a face of $n$ corners into $n - 2$ triangles that all start at its first corner. The result is wrong for some concave faces, so the mesh counts the faces with a concave corner (SCN-76), and the reader reports a count above zero. Faces with fewer than three corners produce no triangle.
 
-SCN-76. The face normal is the Newell normal of the polygon. A corner is concave when the cross product of its two edges points against that normal. A face whose normal is zero is degenerate and has no concave corner. `build` keeps its triangles, so the mapping from triangles to source faces stays complete.
+SCN-76. The face normal is the Newell normal of the polygon. A corner is concave when the cross product of its two edges points against that normal by more than a tolerance, which absorbs the `f32` rounding in nearly straight corners. The count includes faces that the split happens to handle correctly. It misses a face that crosses itself while all its corners turn the same way.
+
+SCN-79. The tolerance of SCN-76 scales with the largest coordinate of the face, because the rounding of a point grows with its distance from the origin. The cost is that a very shallow dent in a small face far from the origin counts as straight.
+
+SCN-77. A face whose normal is zero is degenerate and has no concave corner. `build` keeps its triangles, so the mapping from triangles to source faces stays complete.
 
 SCN-14. `MeshBuilder::build` establishes these invariants, and returns an error for input that cannot meet them:
 
 - Every index in `triangles` is below the number of points.
 - `source_faces` has one entry for each triangle, which is the index of its source face.
-- `VertexData::PerPoint` has one value for each point, and `VertexData::PerCorner` has three for each triangle. `build` expands `Constant` and `PerFace` to `PerCorner`.
+- `VertexData::PerPoint` has one value for each point, and `VertexData::PerCorner` has three for each triangle. `build` expands `Constant` to `PerPoint`, and `PerFace` to `PerCorner`.
 - Every number is finite.
 - Every triangle is counterclockwise when seen from the front in object space. `build` reverses clockwise input, together with its corner data.
 - Every material slot in `MaterialSlots::PerTriangle` is below its `count`.
@@ -181,6 +196,7 @@ pub struct Transform { /* private */ }
 impl Transform {
     pub fn new(matrix: Affine3) -> Result<Self>;
     pub fn matrix(&self) -> &Affine3;
+    pub fn inverse(&self) -> Affine3;
 }
 
 pub struct Instance {
@@ -198,7 +214,7 @@ SCN-16. Instances are flat: each one places one object with one transform from o
 
 SCN-50. The copies that one USD point instancer makes share its name, and `element` holds the index of the copy. A scene with many copies then stores the name once.
 
-SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. The renderer can then always invert a transform.
+SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. `Transform::inverse` therefore cannot fail.
 
 SCN-18. The field of `Transform` is private so that the type can later hold several motion samples (`DEC-18`), with `matrix` as the sample at the time of the frame. `M1` stores one matrix and has no API for motion.
 
@@ -412,7 +428,7 @@ pub enum Change {
 }
 ```
 
-SCN-27. `Changes` holds the net effect of one commit, without duplicates, and the item of its `Iter` is `Change`. An item that the edit both added and removed does not appear, and an added item appears only as added. The variants separate what costs different work on the GPU. For example, `InstanceMoved` needs a new top-level acceleration structure, and `ObjectMeshReplaced` also needs a new bottom-level one.
+SCN-27. `Changes` holds the net effect of one commit, without duplicates, and the item of its `Iter` is `Change`. A value that the edit sets back to one equal to the committed value is no change. An item that the edit both added and removed does not appear, and an added item appears only as added. The variants separate what costs different work on the GPU. For example, `InstanceMoved` needs a new top-level acceleration structure, and `ObjectMeshReplaced` also needs a new bottom-level one.
 
 SCN-28. A `Revision` holds a number and the identity of its scene, and two revisions are equal only when both match. Each commit that changes something increases the number by one. `Clone` on `Scene` gives the clone a new identity, so revisions of two scenes never compare equal.
 
