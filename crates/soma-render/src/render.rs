@@ -119,11 +119,18 @@ enum Progress {
 }
 
 impl Progress {
-    fn after(result: &Result<()>) -> Self {
-        match result {
+    fn advance(&mut self, pass: impl FnOnce() -> Result<()>) -> Result<PassStatus> {
+        match *self {
+            Self::Complete => return Ok(PassStatus::Finished),
+            Self::Failed(kind) => return Err(earlier_failure(kind, PASS)),
+            Self::Waiting => {}
+        }
+        let result = pass();
+        *self = match &result {
             Ok(()) => Self::Complete,
             Err(error) => Self::Failed(error.kind()),
-        }
+        };
+        result.map(|()| PassStatus::Added { samples: 1 })
     }
 }
 
@@ -221,14 +228,10 @@ impl<'gpu> Render<'gpu> {
     /// - [`ErrorKind::Shader`] when a shader does not compile, which is a
     ///   defect of this crate.
     pub fn render_pass(&mut self) -> Result<PassStatus> {
-        match self.progress {
-            Progress::Complete => return Ok(PassStatus::Finished),
-            Progress::Failed(kind) => return Err(earlier_failure(kind, PASS)),
-            Progress::Waiting => {}
-        }
-        let result = self.run_pass();
-        self.progress = Progress::after(&result);
-        result.map(|()| PassStatus::Added { samples: 1 })
+        let mut progress = self.progress;
+        let status = progress.advance(|| self.run_pass());
+        self.progress = progress;
+        status
     }
 
     fn run_pass(&self) -> Result<()> {
@@ -325,7 +328,7 @@ fn earlier_failure(kind: ErrorKind, operation: &'static str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::target::THREAD_GROUP_SIDE;
-    use super::{DEBUG, Progress};
+    use super::{DEBUG, PassStatus, Progress};
     use crate::{Error, ErrorKind};
 
     #[test]
@@ -335,13 +338,22 @@ mod tests {
     }
 
     #[test]
-    fn progress_keeps_the_kind_of_a_failure() {
-        assert!(matches!(Progress::after(&Ok(())), Progress::Complete));
-        let failed = Err(Error::new(ErrorKind::Shader, "test", "it failed"));
-        assert!(matches!(
-            Progress::after(&failed),
-            Progress::Failed(ErrorKind::Shader)
-        ));
+    fn advance_repeats_the_kind_of_a_failure_without_another_pass() {
+        let mut progress = Progress::Waiting;
+        let failed = Error::new(ErrorKind::Shader, "test", "it failed");
+        let error = progress.advance(|| Err(failed)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Shader);
+        let error = progress.advance(|| panic!("a pass ran")).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Shader);
+    }
+
+    #[test]
+    fn advance_adds_one_pass_and_is_finished() {
+        let mut progress = Progress::Waiting;
+        let status = progress.advance(|| Ok(())).unwrap();
+        assert_eq!(status, PassStatus::Added { samples: 1 });
+        let status = progress.advance(|| panic!("a pass ran")).unwrap();
+        assert_eq!(status, PassStatus::Finished);
     }
 
     mod gpu {
@@ -351,7 +363,7 @@ mod tests {
         use crate::gpu::{GpuContext, GpuOptions};
         use crate::math::{Affine3, cross, dot};
         use crate::output::RenderedImage;
-        use crate::render::testing::{camera, mesh, scene, triangle};
+        use crate::render::testing::{at, camera, mesh, scene, triangle};
         use crate::render::{Channel, PassStatus, Progress, Render, RenderTarget};
         use crate::scene::{Camera, CameraId, Mesh, Scene, Transform};
 
@@ -520,13 +532,6 @@ mod tests {
                 ],
                 &[[0, 1, 2], [0, 2, 3]],
             )
-        }
-
-        fn at(translation: [f64; 3]) -> Affine3 {
-            Affine3 {
-                translation,
-                ..Affine3::IDENTITY
-            }
         }
 
         #[test]

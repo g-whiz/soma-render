@@ -144,6 +144,12 @@ fn report(output: &mut impl io::Write, failure: &Failure) -> io::Result<()> {
         writeln!(output, "caused by: {error}")?;
         source = error.source();
     }
+    if let Failure::SoftwareRenderer(_) = failure {
+        writeln!(
+            output,
+            "hint: the driver of a hardware GPU may not have loaded"
+        )?;
+    }
     if let Failure::Scene(error) = failure {
         render::write_diagnostics(output, error.diagnostics(), error.dropped())?;
     }
@@ -187,6 +193,17 @@ mod tests {
         assert_eq!(
             Failure::SoftwareRenderer("llvmpipe".into()).exit_status(),
             3
+        );
+    }
+
+    #[test]
+    fn report_gives_a_hint_about_the_driver_after_the_error() {
+        let mut output = Vec::new();
+        report(&mut output, &Failure::SoftwareRenderer("llvmpipe".into())).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "error: the default GPU `llvmpipe` is a software renderer, which is slow, so name it with --adapter to use it\n\
+             hint: the driver of a hardware GPU may not have loaded\n"
         );
     }
 

@@ -36,13 +36,23 @@ impl Memory<'_> {
     }
 
     fn geometry<T: Element + Default>(&self, elements: &[T]) -> Result<Buffer<T>> {
+        self.geometry_from(elements, |elements| {
+            Buffer::from_slice(self.device, elements)
+        })
+    }
+
+    fn geometry_from<T: Element + Default>(
+        &self,
+        elements: &[T],
+        allocate: impl FnOnce(&[T]) -> slango::Result<Buffer<T>>,
+    ) -> Result<Buffer<T>> {
         let placeholder = [T::default()];
         let elements = if elements.is_empty() {
             &placeholder
         } else {
             elements
         };
-        Buffer::from_slice(self.device, elements).map_err(|error| self.geometry_failure(&error))
+        allocate(elements).map_err(|error| self.geometry_failure(&error))
     }
 
     fn geometry_failure(&self, error: &slango::Error) -> Error {
@@ -364,17 +374,10 @@ mod tests {
     };
     use crate::ErrorKind;
     use crate::math::Affine3;
-    use crate::render::testing::{camera, mesh, scene, triangle};
+    use crate::render::testing::{at, camera, mesh, scene, triangle};
     use crate::scene::{Mesh, Visibility};
 
     const ORIGIN: [f64; 3] = [0.0; 3];
-
-    fn at(translation: [f64; 3]) -> Affine3 {
-        Affine3 {
-            translation,
-            ..Affine3::IDENTITY
-        }
-    }
 
     #[test]
     fn new_uploads_shared_arrays_once_and_leaves_out_what_is_not_seen() {
@@ -543,8 +546,8 @@ mod tests {
             let film = memory.film::<[u32; 4]>(u32::MAX).unwrap_err();
             assert_eq!(film.kind(), ErrorKind::InvalidRenderTarget);
 
-            let oversized = Buffer::<[u32; 4]>::zeroed(context.device(), usize::MAX).unwrap_err();
-            let geometry = memory.geometry_failure(&oversized);
+            let oversized = |_: &[u32]| Buffer::zeroed(context.device(), usize::MAX);
+            let geometry = memory.geometry_from(&[0], oversized).unwrap_err();
             assert_eq!(geometry.kind(), ErrorKind::SceneTooLarge);
         }
     }

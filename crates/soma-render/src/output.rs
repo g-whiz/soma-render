@@ -5,10 +5,10 @@
 //! holds floating-point numbers.
 
 use std::fmt;
-use std::fs::{File, Permissions};
+use std::fs::{File, Metadata, Permissions};
 use std::io::{self, BufWriter, Write as _};
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use exr::block::lines::LineRefMut;
 use exr::image::write::samples::{SamplesWriter, WritableSamples};
@@ -65,10 +65,10 @@ impl fmt::Debug for RenderedImage {
 /// programs for visual effects read it.
 ///
 /// The file has one part, in which each component of a [`Channel`] is a channel
-/// of 32-bit floating-point numbers, such as `depth.Z` or
-/// `normal-geometric.X`. An existing file is replaced only after everything was
-/// written, so it stays as it was when the call fails. On Unix, the new file
-/// takes over the access permissions of the file that it replaces.
+/// of 32-bit floating-point numbers, such as `depth.Z` or `normal-geometric.X`.
+/// An existing file is replaced only after everything was written, so it stays
+/// as it was when the call fails. When the path is a symbolic link, the file
+/// that it names is replaced, and the link stays.
 ///
 /// # Examples
 ///
@@ -77,8 +77,16 @@ impl fmt::Debug for RenderedImage {
 /// # Errors
 ///
 /// Returns [`ErrorKind::Output`] when the directory does not take a new file,
-/// when the file cannot be written completely, or when the path names a
-/// directory.
+/// when the file cannot be written completely, when its access permissions
+/// cannot be set, or when the path names a directory or a symbolic link to a
+/// file that does not exist.
+///
+/// # Platform support
+///
+/// On Unix, the new file has the read, write, and execute permissions of the
+/// file that it replaces. When its group differs from that of the old file,
+/// the group gets no access. Access control lists are not copied. On other
+/// platforms, the new file has the default permissions.
 pub fn write_exr(path: impl AsRef<Path>, image: &RenderedImage) -> Result<()> {
     write_whole(path.as_ref(), |file| write_layers(file, image))
 }
@@ -141,13 +149,13 @@ impl<'image> WritableSamples<'_> for Component<'image> {
 }
 
 impl SamplesWriter for Component<'_> {
-    #[expect(
-        clippy::expect_used,
-        reason = "the encoder sizes the line for its samples, and the trait returns no error"
-    )]
     fn extract_line(&self, line: LineRefMut<'_>) {
         let start = line.location.position.y() * self.width + line.location.position.x();
         let pixels = &self.pixels[start..start + line.location.sample_count];
+        #[expect(
+            clippy::expect_used,
+            reason = "the encoder sizes the line for its samples, and the trait returns no error"
+        )]
         line.write_samples(|column| f32::from_bits(pixels[column][self.index]))
             .expect("internal error: a line has room for its samples");
     }
@@ -161,35 +169,89 @@ fn write_whole<E: std::error::Error + 'static>(
         let problem = format!("the file {:?} cannot be written", path.to_string_lossy());
         Error::new(ErrorKind::Output, WRITE, problem).caused_by(error)
     };
+    let Destination { path, replaced } = destination(path).map_err(|error| failed(&error))?;
     let directory = match path.parent() {
         Some(parent) if parent != Path::new("") => parent,
         _ => Path::new("."),
     };
-    let kept = permissions_to_keep(path).map_err(|error| failed(&error))?;
-    let temporary = temporary_file(directory, kept.is_some()).map_err(|error| failed(&error))?;
-    write(temporary.as_file()).map_err(|error| failed(&error))?;
-    if let Some(permissions) = kept {
-        let file = temporary.as_file();
-        file.set_permissions(permissions)
+    let temporary =
+        temporary_file(directory, replaced.is_some()).map_err(|error| failed(&error))?;
+    let file = temporary.as_file();
+    write(file).map_err(|error| failed(&error))?;
+    if let Some(replaced) = replaced {
+        file.metadata()
+            .and_then(|new| {
+                let current = kept_permissions(&new, &new);
+                let wanted = kept_permissions(&replaced, &new);
+                change_permissions(&current, wanted, |wanted| file.set_permissions(wanted))
+            })
             .map_err(|error| failed(&error))?;
     }
+    file.sync_all().map_err(|error| failed(&error))?;
     temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| failed(&error))?;
-    temporary
-        .persist(path)
+        .persist(&path)
         .map_err(|error| failed(&error.error))?;
     Ok(())
 }
 
-fn permissions_to_keep(path: &Path) -> io::Result<Option<Permissions>> {
-    match path.symlink_metadata() {
-        Ok(metadata) if cfg!(unix) && metadata.is_file() => Ok(Some(metadata.permissions())),
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+struct Destination {
+    path: PathBuf,
+    replaced: Option<Metadata>,
+}
+
+fn destination(path: &Path) -> io::Result<Destination> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Destination {
+                path: path.to_owned(),
+                replaced: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let (path, metadata) = if metadata.is_symlink() {
+        let real = path.canonicalize()?;
+        let metadata = real.metadata()?;
+        (real, metadata)
+    } else {
+        (path.to_owned(), metadata)
+    };
+    let is_kept = cfg!(unix) && metadata.is_file();
+    Ok(Destination {
+        path,
+        replaced: is_kept.then_some(metadata),
+    })
+}
+
+fn kept_permissions(replaced: &Metadata, new: &Metadata) -> Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        Permissions::from_mode(kept_mode(replaced.mode(), replaced.gid(), new.gid()))
     }
+    #[cfg(not(unix))]
+    {
+        let _ = new;
+        replaced.permissions()
+    }
+}
+
+#[cfg(unix)]
+fn kept_mode(mode: u32, old_group: u32, new_group: u32) -> u32 {
+    let group_bits = if old_group == new_group { 0o070 } else { 0 };
+    mode & (0o707 | group_bits)
+}
+
+fn change_permissions(
+    current: &Permissions,
+    wanted: Permissions,
+    change: impl FnOnce(Permissions) -> io::Result<()>,
+) -> io::Result<()> {
+    if *current == wanted {
+        return Ok(());
+    }
+    change(wanted)
 }
 
 fn temporary_file(directory: &Path, is_private: bool) -> io::Result<NamedTempFile> {
@@ -214,6 +276,8 @@ mod tests {
     use exr::prelude::{FlatSamples, read_first_flat_layer_from_file};
 
     use super::{Layer, RenderedImage, write_exr, write_whole};
+    #[cfg(unix)]
+    use super::{change_permissions, kept_mode};
     use crate::ErrorKind;
     use crate::render::Channel;
 
@@ -335,5 +399,86 @@ mod tests {
             assert_eq!(metadata.permissions().mode() & 0o777, mode);
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_whole_hides_the_image_until_it_has_the_old_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let mut mode = 0;
+        write_whole(&path, |file| {
+            mode = file.metadata()?.permissions().mode() & 0o777;
+            Ok::<_, io::Error>(())
+        })
+        .unwrap();
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_exr_replaces_the_file_behind_a_link_and_keeps_the_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempfile::tempdir().unwrap();
+        let private = directory.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        let real = private.join("real.exr");
+        std::fs::write(&real, "old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = directory.path().join("image.exr");
+        symlink("private/real.exr", &link).unwrap();
+
+        write_exr(&link, &image()).unwrap();
+
+        assert_eq!(link.read_link().unwrap().to_str(), Some("private/real.exr"));
+        let metadata = real.symlink_metadata().unwrap();
+        assert!(metadata.is_file() && metadata.len() > 3);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(directory.path().read_dir().unwrap().count(), 2);
+        assert_eq!(private.read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_exr_rejects_a_link_without_a_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let link = directory.path().join("image.exr");
+        std::os::unix::fs::symlink("missing.exr", &link).unwrap();
+        let error = write_exr(&link, &image()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Output);
+        assert!(link.is_symlink());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kept_mode_gives_no_access_to_another_group() {
+        for (mode, equal, different) in [
+            (0o100_640, 0o640, 0o600),
+            (0o100_664, 0o664, 0o604),
+            (0o106_770, 0o770, 0o700),
+            (0o100_600, 0o600, 0o600),
+        ] {
+            assert_eq!(kept_mode(mode, 5, 5), equal, "{mode:o}");
+            assert_eq!(kept_mode(mode, 5, 6), different, "{mode:o}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn change_permissions_fails_only_when_a_change_is_needed() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+
+        let refuse = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let [narrow, wide] = [0o600, 0o644].map(Permissions::from_mode);
+        change_permissions(&wide, wide.clone(), refuse).unwrap();
+        let error = change_permissions(&wide, narrow, refuse).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 }

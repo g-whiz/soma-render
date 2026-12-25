@@ -37,7 +37,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` renders the channels `depth` and `normal-geometric` with the debug kernel, and its module `output` writes them to an EXR file. A render has no other image, so an empty list of channels is an error. Only tests use the code for spectra, for the albedo tables of the specular lobe, and for node files. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. `soma-render-cli` has the tool `soma` with the commands `soma devices` and `soma render`.
+As of 2026-12-25, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` renders the channels `depth` and `normal-geometric` with the debug kernel, and its module `output` writes them to an EXR file. Only tests use the code for spectra, for the albedo tables of the specular lobe, and for node files. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. `soma-render-cli` has the tool `soma` with the commands `soma devices` and `soma render`.
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 

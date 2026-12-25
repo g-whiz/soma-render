@@ -918,7 +918,11 @@ One part was chosen over one part for each layer, because all layers have the sa
 
 COR-63. `write_png` writes an 8-bit preview. It multiplies the image by $2^e$ for the exposure $e$, clamps it, and applies the sRGB transfer function. A data channel is mapped for the preview: normals from -1 to 1 onto 0 to 1, identifiers to a random colour each, and other values from their smallest to their largest finite value. The EXR file never contains mapped values.
 
-COR-64. Both functions write to a temporary file in the target directory and rename it, so a failed write leaves an existing file as it was. On Unix, the new file takes over the access permissions of a regular file that it replaces. Until it has them, only the user can read the temporary file, so an image that the user restricted is never open to others.
+COR-64. Both functions write to a temporary file in the directory of the target and rename it, so a failed call leaves an existing file as it was. When the path is a symbolic link, the target is the file that it names, and the link stays. A link to a file that does not exist is an error.
+
+On Unix, the new file has the read, write, and execute permissions of the regular file that it replaces, but no setuid, setgid, or sticky bit. When its group differs from that of the old file, it gets no group permissions, because they would apply to other users. The call fails when it cannot set these permissions.
+
+Until these permissions are set, only the user can read the temporary file. Access control lists are not copied, so a restriction that only such a list sets is lost.
 
 ## 12. Command-Line Tool
 

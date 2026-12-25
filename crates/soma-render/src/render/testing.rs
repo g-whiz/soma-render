@@ -15,6 +15,13 @@ pub(super) fn camera() -> Camera {
     }
 }
 
+pub(super) fn at(translation: [f64; 3]) -> Affine3 {
+    Affine3 {
+        translation,
+        ..Affine3::IDENTITY
+    }
+}
+
 pub(super) fn mesh(points: &[[f32; 3]], triangles: &[[u32; 3]]) -> Mesh {
     let points = points.iter().map(|&[x, y, z]| Vec3 { x, y, z }).collect();
     let counts = vec![3; triangles.len()];
