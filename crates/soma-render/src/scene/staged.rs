@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::check::to_index;
 use super::id::Id;
 use super::table::Table;
 use super::{
@@ -247,11 +248,14 @@ impl<T: Item> Staged<T> {
             .filter_map(|(&id, item)| Some((id, item.as_ref()?)))
     }
 
-    pub(super) fn patches(&self) -> impl Iterator<Item = (T::Id, &T::Patch)> {
+    pub(super) fn patches<'a>(
+        &'a self,
+        table: &'a Table<T::Id, T>,
+    ) -> impl Iterator<Item = (T::Id, &'a T, &'a T::Patch)> {
         self.existing
             .iter()
             .filter_map(|(&id, pending)| match pending {
-                Pending::Patched(patch) => Some((id, patch)),
+                Pending::Patched(patch) => Some((id, table.get_stored(id), patch)),
                 Pending::Removed => None,
             })
     }
@@ -277,14 +281,10 @@ impl<T: Item> Staged<T> {
         for (id, pending) in self.existing {
             match pending {
                 Pending::Removed => {
-                    table.remove(id);
+                    table.remove_stored(id);
                     changes.push(T::removed(id));
                 }
-                Pending::Patched(patch) => {
-                    if let Some(item) = table.get_mut(id) {
-                        item.apply(id, patch, changes);
-                    }
-                }
+                Pending::Patched(patch) => table.get_stored_mut(id).apply(id, patch, changes),
             }
         }
         changes.extend(
@@ -298,13 +298,72 @@ impl<T: Item> Staged<T> {
     }
 
     fn added_index(&self, id: T::Id) -> Option<usize> {
-        let index = id.raw().get().checked_sub(self.first_added)?;
-        let index = usize::try_from(index).ok()?;
+        let index = to_index(id.raw().get().checked_sub(self.first_added)?);
         (index < self.added.len()).then_some(index)
+    }
+}
+
+impl<T: Item<Patch = Option<T>>> Staged<T> {
+    pub(super) fn replace(&mut self, table: &Table<T::Id, T>, id: T::Id, item: T) -> Result<()> {
+        match self.target(table, id)? {
+            Target::Added(added) => *added = item,
+            Target::Existing(patch) => *patch = Some(item),
+        }
+        Ok(())
     }
 }
 
 fn unknown<T: Item>(operation: &'static str, id: T::Id) -> Error {
     let detail = format!("the scene has no {} {}", T::NAME, id.raw());
     Error::new(ErrorKind::UnknownIdentifier, operation, detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::Staged;
+    use crate::ErrorKind;
+    use crate::math::{Affine3, Rgb};
+    use crate::scene::table::Table;
+    use crate::scene::{Emission, Light, LightId, LightShape, Normalization, Transform};
+
+    fn light() -> Light {
+        Light {
+            name: "light".into(),
+            transform: Transform::new(Affine3::IDENTITY).unwrap(),
+            shape: LightShape::Dome { image: None },
+            emission: Emission {
+                color: Rgb::default(),
+                scale: 1.0,
+                temperature_kelvin: None,
+                normalization: Normalization::None,
+            },
+        }
+    }
+
+    fn assert_exhausted(staged: &mut Staged<Light>, table: &mut Table<LightId, Light>) {
+        let error = staged.add(table, light()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TooLarge);
+    }
+
+    #[test]
+    fn add_reports_exhausted_identifiers_and_keeps_the_last_item() {
+        let mut table = Table::with_last_id(u32::MAX - 1);
+        let mut staged = Staged::new(&table);
+        let last = staged.add(&mut table, light()).unwrap();
+        assert_eq!(last.get(), NonZeroU32::MAX);
+        assert_exhausted(&mut staged, &mut table);
+
+        let mut changes = Vec::new();
+        staged.apply(&mut table, &mut changes);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(table.get(last), Some(&light()));
+
+        let mut staged = Staged::new(&table);
+        assert_exhausted(&mut staged, &mut table);
+        staged.remove(&table, last).unwrap();
+        staged.apply(&mut table, &mut changes);
+        assert_eq!(table.get(last), None);
+    }
 }

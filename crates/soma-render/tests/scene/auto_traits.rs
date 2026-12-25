@@ -25,10 +25,3 @@ assert_all! {
     SceneTime, Sidedness, TimeCode, Transform, UpAxis, Value, VertexData<Vec3>, Visibility, Winding,
     Error, ErrorKind,
 }
-
-#[test]
-fn scene_moves_to_another_thread_and_back() {
-    let scene = crate::common::scene();
-    let scene = std::thread::spawn(move || scene).join().unwrap();
-    assert_eq!(scene.objects().len(), 0);
-}

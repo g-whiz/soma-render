@@ -264,7 +264,7 @@ mod tests {
 
     #[expect(
         clippy::cast_precision_loss,
-        reason = "the reference value is rounded only after the exact division of integers"
+        reason = "the quotient has 60 fractional bits, so rounding it changes the result far less than the tolerance of the test"
     )]
     fn ratio(numerator: i128, denominator: i128) -> f64 {
         let scaled = numerator * (1 << 60) / denominator;

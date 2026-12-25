@@ -5,9 +5,10 @@ use crate::math::Affine3;
 /// A transform from the space of an item to the space of the world.
 ///
 /// The matrix has an inverse, and every number of the two is finite in single
-/// precision, which the renderer needs. A matrix with a negative determinant
-/// mirrors the item. The front of a triangle then stays the side that is the
-/// front in the space of the object.
+/// precision, which the renderer needs. The determinant of a matrix is the
+/// factor by which it scales volumes, and it is negative when the matrix mirrors
+/// the item. The front of a triangle then stays the side that is the front in
+/// the space of the object.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     matrix: Affine3,
@@ -40,8 +41,9 @@ impl Transform {
     ///
     /// - A number of the matrix or of its inverse is not finite, or is too
     ///   large for an [`f32`].
-    /// - The matrix has no inverse. This includes a matrix whose determinant is
-    ///   so close to zero that rounding hides its sign.
+    /// - The matrix has no inverse. This includes a matrix whose determinant,
+    ///   the factor by which it scales volumes, is so close to zero that
+    ///   rounding hides its sign.
     pub fn new(matrix: Affine3) -> Result<Self> {
         const OPERATION: &str = "create transform";
         require(

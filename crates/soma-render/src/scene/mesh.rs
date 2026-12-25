@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::check::to_index;
 use crate::math::{Vec2, Vec3, cross, dot};
 use crate::{Error, ErrorKind, Result};
 
@@ -179,8 +180,8 @@ impl Mesh {
         &self.source_faces
     }
 
-    /// Returns the normals, which are directions that point away from the front
-    /// of the surface.
+    /// Returns the normals, which are directions that point out of the front of
+    /// the surface.
     ///
     /// They have the length that the caller gave them, which need not be 1. A
     /// mesh without normals is shaded with the direction that each triangle
@@ -213,7 +214,9 @@ impl Mesh {
     /// The triangles of such a polygon can cover the wrong area, so report a
     /// number above zero to the user. A corner is concave when the surface
     /// turns there against the direction that the polygon as a whole faces, by
-    /// more than the rounding of the points explains. A polygon whose area adds up to zero faces nowhere and does not count.
+    /// more than the rounding of the points explains. Points that are equal up to
+    /// that rounding count as one corner. A polygon whose area adds up to zero
+    /// faces nowhere and does not count.
     #[must_use]
     pub fn concave_face_count(&self) -> usize {
         self.concave_face_count
@@ -222,10 +225,20 @@ impl Mesh {
 
 impl fmt::Debug for Mesh {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            points,
+            triangles,
+            source_faces: _,
+            normals: _,
+            uvs: _,
+            material_slots: _,
+            sidedness,
+            concave_face_count: _,
+        } = self;
         f.debug_struct("Mesh")
-            .field("point_count", &self.points.len())
-            .field("triangle_count", &self.triangles.len())
-            .field("sidedness", &self.sidedness)
+            .field("point_count", &points.len())
+            .field("triangle_count", &triangles.len())
+            .field("sidedness", sidedness)
             .finish_non_exhaustive()
     }
 }
@@ -242,8 +255,8 @@ impl MaterialSlots {
 impl MeshBuilder {
     /// Sets the normals, whose length is kept.
     ///
-    /// Use this for a surface that has to look smooth. Each normal points away
-    /// from the front, whatever the winding is.
+    /// Use this for a surface that has to look smooth. Each normal points out of
+    /// the front of the surface, whatever the winding is.
     pub fn normals(mut self, interpolation: Interpolation, values: Vec<Vec3>) -> Self {
         self.normals = Some((interpolation, values));
         self
@@ -349,9 +362,19 @@ impl MeshBuilder {
 
 impl fmt::Debug for MeshBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            points,
+            face_vertex_counts,
+            face_vertex_indices: _,
+            normals: _,
+            uvs: _,
+            face_materials: _,
+            winding: _,
+            sidedness: _,
+        } = self;
         f.debug_struct("MeshBuilder")
-            .field("point_count", &self.points.len())
-            .field("face_count", &self.face_vertex_counts.len())
+            .field("point_count", &points.len())
+            .field("face_count", &face_vertex_counts.len())
             .finish_non_exhaustive()
     }
 }
@@ -418,19 +441,19 @@ impl<'a> Faces<'a> {
         })
     }
 
-    fn map_triangles<T: Clone + Default>(&self, value: impl Fn(u32, [usize; 3]) -> T) -> Arc<[T]> {
+    fn map_triangles<T>(&self, value: impl Fn(u32, [usize; 3]) -> T) -> Arc<[T]> {
         let values = self.triangles().map(|(face, corners)| value(face, corners));
         collect_exact(self.triangle_count, values)
     }
 
-    fn map_corners<T: Clone + Default>(&self, value: impl Fn(u32, usize) -> T) -> Arc<[T]> {
+    fn map_corners<T>(&self, value: impl Fn(u32, usize) -> T) -> Arc<[T]> {
         let values = self
             .triangles()
             .flat_map(|(face, corners)| corners.map(|corner| value(face, corner)));
         collect_exact(self.triangle_count * 3, values)
     }
 
-    fn expand<T: Copy + Default>(
+    fn expand<T: Copy>(
         &self,
         name: &str,
         interpolation: Interpolation,
@@ -484,36 +507,64 @@ impl<'a> Faces<'a> {
     }
 
     fn count_concave(&self, points: &[Vec3], indices: &[u32]) -> usize {
+        let mut corners = Vec::new();
         self.corner_ranges()
             .filter(|&(_, start, end)| {
-                end - start > 3 && has_concave_corner(points, &indices[start..end])
+                let face = &indices[start..end];
+                face.len() > 3 && has_concave_corner(points, face, &mut corners)
             })
             .count()
     }
 }
 
-fn has_concave_corner(points: &[Vec3], face: &[u32]) -> bool {
-    let point = |corner: usize| points[to_index(face[corner % face.len()])].to_f64();
-    let edge = |corner: usize| subtract(point(corner + 1), point(corner));
-    let first = point(0);
+fn has_concave_corner(points: &[Vec3], face: &[u32], corners: &mut Vec<[f64; 3]>) -> bool {
+    let positions = || face.iter().map(|&index| points[to_index(index)].to_f64());
+    let largest = positions()
+        .flatten()
+        .fold(0.0, |largest: f64, component| largest.max(component.abs()));
+    let rounding_error = CONCAVE_TOLERANCE * largest;
+    collect_distinct(positions(), rounding_error, corners);
+    let count = corners.len();
+    if count < 4 {
+        return false;
+    }
+
+    let edge = |from: usize| subtract(corners[(from + 1) % count], corners[from % count]);
     let mut normal = [0.0; 3];
-    for corner in 1..face.len() - 1 {
-        let area = cross(subtract(point(corner), first), edge(corner));
+    for corner in 1..count - 1 {
+        let area = cross(subtract(corners[corner], corners[0]), edge(corner));
         for (sum, part) in normal.iter_mut().zip(area) {
             *sum += part;
         }
     }
-    let rounding_error = || {
-        let largest = (0..face.len())
-            .flat_map(point)
-            .fold(0.0, |largest: f64, component| largest.max(component.abs()));
-        CONCAVE_TOLERANCE * largest
-    };
-    (0..face.len()).any(|corner| {
+    let tolerance = rounding_error * length(normal);
+    (0..count).any(|corner| {
         let (before, after) = (edge(corner), edge(corner + 1));
         let turn = dot(cross(before, after), normal);
-        turn < 0.0 && -turn > rounding_error() * (length(before) + length(after)) * length(normal)
+        turn < 0.0 && -turn > tolerance * (length(before) + length(after))
     })
+}
+
+fn collect_distinct(
+    positions: impl Iterator<Item = [f64; 3]>,
+    rounding_error: f64,
+    corners: &mut Vec<[f64; 3]>,
+) {
+    let is_distinct = |a, b| length(subtract(a, b)) > rounding_error;
+    corners.clear();
+    for position in positions {
+        if corners
+            .last()
+            .is_none_or(|&last| is_distinct(last, position))
+        {
+            corners.push(position);
+        }
+    }
+    while let [first, .., last] = corners[..]
+        && !is_distinct(first, last)
+    {
+        corners.pop();
+    }
 }
 
 fn length(vector: [f64; 3]) -> f64 {
@@ -524,11 +575,15 @@ fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn collect_exact<T: Clone + Default>(count: usize, values: impl Iterator<Item = T>) -> Arc<[T]> {
-    let mut array: Arc<[T]> = std::iter::repeat_n(T::default(), count).collect();
-    for (slot, value) in Arc::make_mut(&mut array).iter_mut().zip(values) {
-        *slot = value;
-    }
+#[expect(
+    clippy::expect_used,
+    reason = "every caller passes one value for each triangle or for each corner of a triangle"
+)]
+fn collect_exact<T>(count: usize, mut values: impl Iterator<Item = T>) -> Arc<[T]> {
+    let array = (0..count)
+        .map(|_| values.next().expect("internal error: too few values"))
+        .collect();
+    assert!(values.next().is_none(), "internal error: too many values");
     array
 }
 
@@ -559,12 +614,12 @@ fn to_u32(name: &str, count: usize) -> Result<u32> {
     Err(Error::new(ErrorKind::TooLarge, OPERATION, problem))
 }
 
-fn to_index(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
     use super::{
         Faces, Interpolation, MaterialSlots, Mesh, MeshBuilder, Sidedness, VertexData, Winding,
         to_u32,
@@ -825,6 +880,80 @@ mod tests {
     #[test]
     fn build_counts_shallow_concave_corners() {
         assert_eq!(rotated_grid(0.01).concave_face_count(), 2500);
+    }
+
+    #[test]
+    fn build_finds_a_concave_corner_among_repeated_points() {
+        let arrow = [(-2.0, -2.0), (0.0, -1.0), (2.0, -2.0), (0.0, 2.0)];
+        for repeated in 0..4 {
+            for copies in 1..4 {
+                let (x, y) = arrow[repeated];
+                for copy in [(x, y), (x + 1.0e-7, y)] {
+                    let mut face = arrow.to_vec();
+                    face.splice(repeated..repeated, vec![copy; copies]);
+                    for _ in 0..face.len() {
+                        face.rotate_left(1);
+                        let mesh = polygon(&face).build().unwrap();
+                        assert_eq!(mesh.concave_face_count(), 1, "{face:?}");
+                        let reversed: Vec<(f32, f32)> = face.iter().rev().copied().collect();
+                        let clockwise = polygon(&reversed).winding(Winding::Clockwise);
+                        assert_eq!(clockwise.build().unwrap().concave_face_count(), 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_ignores_repeated_points_in_convex_faces() {
+        let square = [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        for rotation in 0..square.len() {
+            let mut face = square;
+            face.rotate_left(rotation);
+            assert_eq!(polygon(&face).build().unwrap().concave_face_count(), 0);
+        }
+        let single_point = [(1.0, 1.0); 5];
+        let mesh = polygon(&single_point).build().unwrap();
+        assert_eq!(mesh.concave_face_count(), 0);
+    }
+
+    #[test]
+    fn build_checks_a_large_face_in_linear_time() {
+        const STEP: f32 = 0.75;
+        const CORNER: f32 = 1.0e6;
+        const STEPS: u16 = 60_000;
+        let mut face: Vec<(f32, f32)> = (0..STEPS)
+            .flat_map(|step| {
+                let position = CORNER + f32::from(step) * STEP;
+                [(position, position), (position + STEP, position)]
+            })
+            .collect();
+        let end = CORNER + f32::from(STEPS) * STEP;
+        face.extend([(end, end), (CORNER, end)]);
+
+        let mut faces = vec![face.clone()];
+        for repeated in [0, face.len() / 2, face.len() - 1] {
+            let mut longer = face.clone();
+            longer.splice(repeated..repeated, vec![face[repeated]; usize::from(STEPS)]);
+            faces.push(longer);
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for face in faces {
+                let mesh = polygon(&face).build().unwrap();
+                sender.send(mesh.concave_face_count()).unwrap();
+            }
+        });
+        for _ in 0..4 {
+            assert_eq!(receiver.recv_timeout(Duration::from_secs(60)), Ok(0));
+        }
+    }
+
+    #[test]
+    fn build_keeps_the_sidedness() {
+        let builder = square_and_triangle().sidedness(Sidedness::Double);
+        assert_eq!(builder.build().unwrap().sidedness(), Sidedness::Double);
     }
 
     #[test]
