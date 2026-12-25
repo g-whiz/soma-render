@@ -6,3 +6,10 @@ lib.rs:19: documentation comment on an item that is not public
 lib.rs:22: documentation comment on an item that is not public
 lib.rs:24: documentation comment on an item that is not public
 lib.rs:28: documentation comment on an item that is not public
+lib.rs:32: documentation comment on an item that is not public
+lib.rs:35: documentation comment on an item that is not public
+lib.rs:38: documentation comment on an item that is not public
+lib.rs:41: documentation comment on an item that is not public
+lib.rs:44: documentation comment on an item that is not public
+lib.rs:47: documentation comment on an item that is not public
+lib.rs:54: documentation comment on an item that is not public

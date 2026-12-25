@@ -1,5 +1,5 @@
-use super::check::require;
 use crate::Result;
+use crate::error::require;
 use crate::math::Affine3;
 
 /// A transform from the space of an item to the space of the world.

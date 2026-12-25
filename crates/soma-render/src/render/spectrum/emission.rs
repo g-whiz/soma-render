@@ -1,8 +1,8 @@
 use super::sigmoid::SigmoidSpectrum;
 use crate::Result;
+use crate::error::require;
 use crate::math::Rgb;
 use crate::render::grid::round;
-use crate::scene::check::require;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::render) struct EmissionSpectrum {

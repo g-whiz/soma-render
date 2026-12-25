@@ -4,6 +4,8 @@
 //! because creating one can take seconds. [`adapters`] lists the GPUs to
 //! choose from, and [`GpuOptions`] says which one to use.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::marker::PhantomData;
@@ -74,7 +76,7 @@ pub struct GpuOptions {
 pub struct GpuContext {
     device: Device,
     adapter_kind: AdapterKind,
-    kernels: kernel::KernelCache<slango::Module>,
+    kernels: RefCell<HashMap<String, kernel::Loaded>>,
     files: kernel::ShaderFiles,
     thread_bound: PhantomData<*const ()>,
 }
@@ -115,14 +117,16 @@ impl GpuContext {
         let support = device.ray_tracing_support();
         check_features(
             device.adapter_name(),
-            support.acceleration_structures(),
-            support.ray_queries(),
+            [
+                ("acceleration structures", support.acceleration_structures()),
+                ("ray queries", support.ray_queries()),
+            ],
         )?;
         let adapter_kind = kind_of(device.adapter_name(), &adapters()?);
         Ok(Self {
             device,
             adapter_kind,
-            kernels: kernel::KernelCache::new(),
+            kernels: RefCell::default(),
             files,
             thread_bound: PhantomData,
         })
@@ -214,24 +218,22 @@ pub fn adapters() -> Result<Vec<Adapter>> {
     } else {
         slang_rhi::DeviceType::Vulkan
     };
-    let listed = slang_rhi::adapters(platform).map(|adapters| {
-        let describe = |adapter: &slang_rhi::Adapter| Adapter {
-            name: adapter.name().to_owned(),
-            kind: match adapter.adapter_type() {
-                AdapterType::Software => AdapterKind::Software,
-                _ => AdapterKind::Hardware,
-            },
-        };
-        adapters.iter().map(describe).collect()
-    });
-    require_adapters(listed)
+    let listed = slang_rhi::adapters(platform).map_err(|error| listing_error(&error))?;
+    let describe = |adapter: &slang_rhi::Adapter| Adapter {
+        name: adapter.name().to_owned(),
+        kind: match adapter.adapter_type() {
+            AdapterType::Software => AdapterKind::Software,
+            _ => AdapterKind::Hardware,
+        },
+    };
+    require_adapters(listed.iter().map(describe).collect())
 }
 
-fn require_adapters<E: StdError + 'static>(
-    listed: std::result::Result<Vec<Adapter>, E>,
-) -> Result<Vec<Adapter>> {
-    let adapters = listed
-        .map_err(|error| Error::new(ErrorKind::GpuFailure, LIST, UNLISTED).caused_by(&error))?;
+fn listing_error(error: &(dyn StdError + 'static)) -> Error {
+    Error::new(ErrorKind::GpuFailure, LIST, UNLISTED).caused_by(error)
+}
+
+fn require_adapters(adapters: Vec<Adapter>) -> Result<Vec<Adapter>> {
     if adapters.is_empty() {
         return Err(Error::new(ErrorKind::NoGpu, LIST, NONE_FOUND));
     }
@@ -250,44 +252,52 @@ fn kind_of(name: &str, adapters: &[Adapter]) -> AdapterKind {
 }
 
 fn creation_error(adapter: Option<&str>, error: &slango::Error) -> Error {
-    let listed = Device::adapter_names(DeviceType::Platform).ok();
-    let (kind, detail) = creation_failure(error.kind(), adapter, listed.as_deref());
+    let (kind, detail) = if error.kind() == slango::ErrorKind::NoAdapter {
+        let listed = Device::adapter_names(DeviceType::Platform).map_err(|error| chain(&error));
+        no_adapter(adapter, listed.as_deref())
+    } else {
+        refused()
+    };
     Error::new(kind, CREATE, detail).caused_by(error)
 }
 
-fn creation_failure(
-    kind: slango::ErrorKind,
+fn chain(error: &(dyn StdError + 'static)) -> String {
+    std::iter::successors(Some(error), |&error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+fn refused() -> (ErrorKind, String) {
+    (
+        ErrorKind::GpuFailure,
+        "the driver refused the connection".to_owned(),
+    )
+}
+
+fn no_adapter(
     adapter: Option<&str>,
-    listed: Option<&[String]>,
+    listed: std::result::Result<&[String], &String>,
 ) -> (ErrorKind, String) {
-    match (kind, listed, adapter) {
-        (slango::ErrorKind::NoAdapter, None, _) => (ErrorKind::GpuFailure, UNLISTED.to_owned()),
-        (slango::ErrorKind::NoAdapter, Some([]), _) => (ErrorKind::NoGpu, NONE_FOUND.to_owned()),
-        (slango::ErrorKind::NoAdapter, Some(names), Some(wanted))
-            if !names.iter().any(|name| name.contains(wanted)) =>
-        {
+    match (listed, adapter) {
+        (Err(cause), _) => (ErrorKind::GpuFailure, format!("{UNLISTED}: {cause}")),
+        (Ok([]), _) => (ErrorKind::NoGpu, NONE_FOUND.to_owned()),
+        (Ok(names), Some(wanted)) if !names.iter().any(|name| name.contains(wanted)) => {
             (ErrorKind::NoGpu, format!("no GPU matches `{wanted}`"))
         }
-        _ => (
-            ErrorKind::GpuFailure,
-            "the driver refused the connection".to_owned(),
-        ),
+        _ => refused(),
     }
 }
 
-fn check_features(adapter: &str, acceleration_structures: bool, ray_queries: bool) -> Result<()> {
-    let missing = if !acceleration_structures {
-        "acceleration structures"
-    } else if !ray_queries {
-        "ray queries"
-    } else {
-        return Ok(());
-    };
-    Err(Error::new(
-        ErrorKind::GpuUnsupported,
-        CREATE,
-        format!("the GPU `{adapter}` has no {missing}"),
-    ))
+fn check_features(adapter: &str, features: [(&str, bool); 2]) -> Result<()> {
+    match features.iter().find(|(_, supported)| !supported) {
+        None => Ok(()),
+        Some((missing, _)) => Err(Error::new(
+            ErrorKind::GpuUnsupported,
+            CREATE,
+            format!("the GPU `{adapter}` has no {missing}"),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -296,47 +306,48 @@ mod tests {
     use std::io;
 
     use super::{
-        Adapter, AdapterKind, check_features, creation_failure, kind_of, require_adapters,
+        Adapter, AdapterKind, chain, check_features, kind_of, listing_error, no_adapter,
+        require_adapters,
     };
     use crate::ErrorKind;
 
     #[test]
-    fn check_features_names_what_the_gpu_lacks() {
-        for (acceleration_structures, ray_queries, missing) in [
-            (false, false, "acceleration structures"),
-            (false, true, "acceleration structures"),
-            (true, false, "ray queries"),
+    fn check_features_names_the_first_feature_that_the_gpu_lacks() {
+        for (first, second, missing) in [
+            (false, false, "first"),
+            (false, true, "first"),
+            (true, false, "second"),
         ] {
-            let error =
-                check_features("Example", acceleration_structures, ray_queries).unwrap_err();
+            let features = [("first", first), ("second", second)];
+            let error = check_features("Example", features).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::GpuUnsupported);
             assert_eq!(
                 error.to_string(),
                 format!("cannot create the GPU context: the GPU `Example` has no {missing}")
             );
         }
-        check_features("Example", true, true).unwrap();
+        check_features("Example", [("first", true), ("second", true)]).unwrap();
     }
 
     #[test]
-    fn require_adapters_tells_an_empty_list_from_a_failed_one() {
+    fn require_adapters_rejects_an_empty_list() {
         let adapters = vec![Adapter {
             name: "Example".to_owned(),
             kind: AdapterKind::Hardware,
         }];
-        assert_eq!(
-            require_adapters(Ok::<_, io::Error>(adapters.clone())).unwrap(),
-            adapters
-        );
+        assert_eq!(require_adapters(adapters.clone()).unwrap(), adapters);
 
-        let empty = require_adapters(Ok::<_, io::Error>(Vec::new())).unwrap_err();
+        let empty = require_adapters(Vec::new()).unwrap_err();
         assert_eq!(empty.kind(), ErrorKind::NoGpu);
         assert_eq!(
             empty.to_string(),
             "cannot list the GPUs: no GPU was found, or the driver of the GPU does not load"
         );
+    }
 
-        let failed = require_adapters(Err(io::Error::other("no instance"))).unwrap_err();
+    #[test]
+    fn listing_error_keeps_the_cause() {
+        let failed = listing_error(&io::Error::other("no instance"));
         assert_eq!(failed.kind(), ErrorKind::GpuFailure);
         assert_eq!(
             failed.to_string(),
@@ -365,70 +376,40 @@ mod tests {
     }
 
     #[test]
-    fn creation_failure_blames_the_driver_only_for_a_gpu_that_is_listed() {
+    fn chain_joins_the_text_of_every_source() {
+        let error = listing_error(&io::Error::other("no instance"));
+        assert_eq!(
+            chain(&error),
+            "cannot list the GPUs: the graphics library failed: no instance"
+        );
+    }
+
+    #[test]
+    fn no_adapter_blames_the_driver_only_for_a_gpu_that_is_listed() {
         const NO_GPU: &str = "no GPU was found, or the driver of the GPU does not load";
         const REFUSED: &str = "the driver refused the connection";
-        const FAILED: &str = "the graphics library failed";
+        const FAILED: &str = "the graphics library failed: no instance";
 
         let names = ["Example 4070".to_owned(), "llvmpipe".to_owned()];
-        let no_adapter = slango::ErrorKind::NoAdapter;
-        let request = slango::ErrorKind::DeviceRequest;
-        for (error, adapter, listed, kind, detail) in [
-            (no_adapter, None, None, ErrorKind::GpuFailure, FAILED),
+        let cause = "no instance".to_owned();
+        for (adapter, listed, kind, detail) in [
+            (None, Err(&cause), ErrorKind::GpuFailure, FAILED),
+            (Some("4070"), Err(&cause), ErrorKind::GpuFailure, FAILED),
+            (None, Ok(&names[..0]), ErrorKind::NoGpu, NO_GPU),
+            (Some("4070"), Ok(&names[..0]), ErrorKind::NoGpu, NO_GPU),
             (
-                no_adapter,
-                Some("4070"),
-                None,
-                ErrorKind::GpuFailure,
-                FAILED,
-            ),
-            (
-                no_adapter,
-                None,
-                Some(&names[..0]),
-                ErrorKind::NoGpu,
-                NO_GPU,
-            ),
-            (
-                no_adapter,
-                Some("4070"),
-                Some(&names[..0]),
-                ErrorKind::NoGpu,
-                NO_GPU,
-            ),
-            (
-                no_adapter,
                 Some("4090"),
-                Some(&names[..]),
+                Ok(&names[..]),
                 ErrorKind::NoGpu,
                 "no GPU matches `4090`",
             ),
-            (
-                no_adapter,
-                Some("4070"),
-                Some(&names[..]),
-                ErrorKind::GpuFailure,
-                REFUSED,
-            ),
-            (
-                no_adapter,
-                None,
-                Some(&names[..]),
-                ErrorKind::GpuFailure,
-                REFUSED,
-            ),
-            (
-                request,
-                None,
-                Some(&names[..]),
-                ErrorKind::GpuFailure,
-                REFUSED,
-            ),
+            (Some("4070"), Ok(&names[..]), ErrorKind::GpuFailure, REFUSED),
+            (None, Ok(&names[..]), ErrorKind::GpuFailure, REFUSED),
         ] {
             assert_eq!(
-                creation_failure(error, adapter, listed),
+                no_adapter(adapter, listed),
                 (kind, detail.to_owned()),
-                "{error:?} {adapter:?} {listed:?}"
+                "{adapter:?} {listed:?}"
             );
         }
     }

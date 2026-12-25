@@ -38,7 +38,8 @@ there are findings, and 2 if a file cannot be read, is not valid UTF-8,
 or the setup is broken, after checking every readable file."""
 
 SAFETY_HEADING = re.compile(r"^///\s*#+\s+Safety\s*$", re.MULTILINE)
-QUALIFIERS = {"async", "const", "extern", "safe", "unsafe"}
+QUALIFIERS = {"async", "const", "extern", "unsafe"}
+RESTRICTED = (["crate"], ["self"], ["super"])
 ITEMS = {"const", "fn", "mod", "static", "trait", "type"}
 MARKER = re.compile(r"\b(TODO|FIXME)\b")
 SAFETY = "// SAFETY:"
@@ -60,22 +61,27 @@ def block_message(token):
     return "block comment, which is neither API documentation nor a safety comment"
 
 
-def private_item(source, index, depth):
+def documented_item(source, index):
     tokens = source.tokens
+    lines = []
     while index < len(tokens):
         token = tokens[index]
         if token.kind == "comment":
+            if token.doc == "outer" and token.style == "line":
+                lines.append(source.text[token.start:token.end])
             index += 1
-        elif rust_lexer.is_punct(source, token, "#"):
-            after = rust_lexer.skip_attribute(source, index, False)
-            if after is None:
-                return False
-            index = after
-        else:
+            continue
+        after = rust_lexer.skip_attribute(source, index, False) if rust_lexer.is_punct(source, token, "#") else None
+        if after is None:
             break
-    words = [source.text[token.start:token.end] for token in tokens[index:index + 6]]
+        index = after
+    return "\n".join(lines), index
+
+
+def private_item(source, index, depth):
+    words = [source.text[token.start:token.end] for token in source.tokens[index:index + 6]]
     if words[:2] == ["pub", "("]:
-        return True
+        return words[2:3] == ["in"] or (words[2:3] in RESTRICTED and words[3:4] == [")"])
     if depth:
         return False
     for word in words:
@@ -93,17 +99,14 @@ def private_documentation(source):
     tokens = source.tokens
     while index < len(tokens):
         token = tokens[index]
+        if token.doc == "outer" and token.style == "line":
+            body, index = documented_item(source, index)
+            if private_item(source, index, depth) and not SAFETY_HEADING.search(body):
+                findings.append((source.line(token.start), "documentation comment on an item that is not public"))
+            continue
         if token.kind == "punct":
             depth += {"{": 1, "}": -1}.get(source.text[token.start], 0)
-        if token.doc != "outer" or token.style != "line":
-            index += 1
-            continue
-        first = token
-        while index < len(tokens) and tokens[index].doc == "outer" and tokens[index].style == "line":
-            index += 1
-        body = source.text[first.start:tokens[index - 1].end]
-        if private_item(source, index, depth) and not SAFETY_HEADING.search(body):
-            findings.append((source.line(first.start), "documentation comment on an item that is not public"))
+        index += 1
     return findings
 
 

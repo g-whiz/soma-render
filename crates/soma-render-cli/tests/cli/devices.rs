@@ -32,10 +32,14 @@ mod gpu {
         let adapters = adapters().unwrap();
         assert_eq!(names.lines().count(), adapters.len());
         for (line, adapter) in names.lines().zip(adapters) {
-            let label = line.strip_prefix(&adapter.name).unwrap();
-            let is_software = adapter.kind == AdapterKind::Software;
-            assert_eq!(label == " (software renderer)", is_software, "{line}");
+            assert!(!adapter.name.trim().is_empty(), "{names}");
+            let label = match adapter.kind {
+                AdapterKind::Hardware => "",
+                AdapterKind::Software => " (software renderer)",
+            };
+            assert_eq!(line, format!("{}{label}", adapter.name));
         }
+        assert!(names.ends_with('\n'), "{names}");
         assert_eq!(output.stderr, b"");
     }
 }

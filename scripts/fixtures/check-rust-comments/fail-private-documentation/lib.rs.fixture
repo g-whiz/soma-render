@@ -28,3 +28,29 @@ mod inner {
 /// A private function after an attribute that holds an item: `fn`.
 #[expect(dead_code, reason = "pub fn {")]
 fn attributed() {}
+
+/// A private static.
+static COUNT: u32 = 0;
+
+/// A private type alias.
+type Count = u32;
+
+/// A private trait.
+trait Hidden {}
+
+/// A private asynchronous function.
+async fn waiting() {}
+
+/// A private function with a foreign interface.
+extern "C" fn foreign() {}
+
+/// A private function with documentation on both sides of an attribute.
+#[inline]
+/// Its second line is not reported again.
+fn split() {}
+
+/// A structure with a field that is visible in this module.
+pub struct Mixed(
+    /// The visible field.
+    pub(self) u8,
+);

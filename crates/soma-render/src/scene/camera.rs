@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use super::Transform;
-use super::check::{is_positive, is_zero_or_more, require};
+use super::check::{is_positive, is_zero_or_more};
 use crate::Result;
+use crate::error::require;
 
 /// A camera, which looks along its local -Z axis with +Y up.
 ///

@@ -117,12 +117,11 @@ fn run() -> Result<ExitCode, Failure> {
 
 fn print_message(message: &clap::Error) -> Result<ExitCode, Failure> {
     let printed = message.print().and_then(|()| io::stdout().flush());
-    if !message.use_stderr() {
-        printed.map_err(Failure::Output)?;
+    if message.use_stderr() {
+        return Ok(ExitCode::from(2));
     }
-    Ok(ExitCode::from(
-        u8::try_from(message.exit_code()).unwrap_or(2),
-    ))
+    printed.map_err(Failure::Output)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn devices() -> Result<(), Failure> {
