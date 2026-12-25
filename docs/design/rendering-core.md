@@ -49,7 +49,9 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `render::upload` | private | Scene data on the GPU |
 | `render::material` | private | Translating a `MaterialGraph` |
 | `render::light` | private | Light records, size factors, and the dome image |
-| `render::spectrum` | private | Fitting spectra to RGB, and the constants of the film |
+| `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, and the constants of the film |
+| `render::albedo` | private | The tables of COR-74 |
+| `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo` |
 
 Every call to `slango` is in `gpu` or `render`, which limits the effect of `RSK-2`. No public signature names a type of `slango`.
 
@@ -442,11 +444,23 @@ COR-33. The method of Jakob and Hanika converts RGB to a spectrum. It finds a si
 
 The fit uses the colour matching functions and the matrix of COR-30 and the D65 table of COR-73. It does not use the tables in the reference code, because a fit to other functions than those of the film would not return the given RGB value.
 
-`render::spectrum` computes the coefficients on the CPU when a scene is uploaded. Equal components give a constant reflectance. Reflectances of exactly 0 and 1 have no finite constant coefficient, so the magnitude of that coefficient is limited to $10^6$, which an `f32` evaluates to 0 and 1. A reflectance outside the range 0 to 1 is an `InvalidMaterial` error.
+The variable of the polynomial is the wavelength scaled to the range 0 to 1, and the coefficient of the square comes first:
+
+$$x = (a \, t + b) \, t + c, \quad t = \frac{\lambda - \lambda_a}{\lambda_b - \lambda_a}, \quad R(\lambda) = \frac{1}{2} + \frac{x}{2 \sqrt{1 + x^2}}$$
+
+The scaled variable keeps the evaluation in `f32` accurate. `SigmoidSpectrum` in the kernel has to use the same variable and the same order of $a$, $b$, and $c$, or the coefficients give a different spectrum.
+
+`render::spectrum` computes the coefficients on the CPU when a scene is uploaded. A colour with a component outside the range 0 to 1 is an `InvalidValue` error.
+
+Equal components give a constant reflectance. Reflectances of exactly 0 and 1 have no finite constant coefficient, so the magnitude of that coefficient is limited to $10^6$, at which the evaluation in `f32` gives 0 and 1.
+
+The coefficients of a colour that is not grey are limited to a magnitude of 500, because a steeper curve can match the given colour at the integration points but not in the integral itself. The fit starts from the constant curve of a grey and can keep it, so a colour whose mean is within about $10^{-6}$ of 0 or 1 can exceed the limit.
+
+With this limit the fit does not reach some saturated colours close to black, such as (0.005, 0, 0.001), and their complements close to white. Each component of a fitted reflectance differs from the given one by at most 0.001.
 
 COR-34. An emission of the colour $c$ with the largest component $c_{\max}$ becomes $2 c_{\max} \, R(\lambda) \, D(\lambda)$, where $R$ is the reflectance fitted to $c / (2 c_{\max})$ and $D$ is D65, normalized as in COR-30. An emission with a colour temperature uses the blackbody spectrum in place of $D$, scaled to the luminance of (1, 1, 1). The RGB build multiplies the colour by the RGB value of that spectrum, with negative components set to zero.
 
-When $c_{\max}$ is 0, the emission is black, and the renderer stores a scale of 0 without a division. The scene model rejects a light colour with a negative component, and a negative component in the emission colour of a material is an `InvalidMaterial` error.
+When $c_{\max}$ is 0, the emission is black, and the renderer stores a scale of 0 without a division. An emission colour is an `InvalidValue` error when a component is negative or not a number, or when $2 c_{\max}$ is not finite in `f32`. A temperature gives the same error when its blackbody has no visible light to normalize, as at 0 K or below.
 
 In `M1`, only an image can carry an RGB emission with a negative component. That component is clamped at 0 before the conversion (COR-49), which changes the light of such an image.
 
@@ -604,15 +618,23 @@ COR-74. Let $E(\mu)$ be the directional albedo of the dielectric specular lobe, 
 
 $$f_d = \frac{\rho}{\pi} \, \frac{(1 - E(\mu_o)) \, (1 - E(\mu_i))}{2 \int_0^1 (1 - E(\mu)) \, \mu \, d\mu}$$
 
-The lobe is reciprocal, and with $\rho = 1$ the diffuse and specular lobes together reflect all light. A scaling by the Fresnel term of a smooth surface alone would darken rough white objects at grazing angles, because it ignores the light that the rough lobe loses there. The diffuse lobe is zero where the denominator is zero, which happens at roughness 0 with a Fresnel term of 1.
+The lobe is reciprocal, and with $\rho = 1$ the diffuse and specular lobes together reflect all light. A scaling by the Fresnel term of a smooth surface alone would darken rough white objects at grazing angles, because it ignores the light that the rough lobe loses there. The denominator is above zero in every entry of its table, because the lower bound of the microfacet width keeps $E$ below 1 at grazing angles.
 
 $E$ is taken without `specular_color`. It depends on $\mu$, the roughness, and the index $\eta'$ of COR-76, in the form $t = (\eta' - 1) / (\eta' + 1)$. For an index of 1 or more, $t$ is the $\varepsilon$ of COR-76, so the shader does not compute it from $\eta'$.
 
 The table has 64 entries in $\sqrt{\mu}$, 64 in the roughness, and 32 in $t^{1/4}$, each evenly spaced from 0 to 1. The square root puts more entries at grazing angles, where $E$ changes fastest. The fourth root puts more entries just above an index of 1, where the Fresnel term at grazing angles jumps and even spacing in $t$ fails. The entries at $\mu = 0$ hold the limit for small $\mu$, and those at $t = 1$ hold the albedo of the lobe with a Fresnel term of 1.
 
-The shader interpolates linearly along the three axes. A second table holds the integral in the denominator, computed from the interpolated $E$ and interpolated along the other two axes, so the diffuse lobe matches the first table exactly. The white albedo then differs from 1 only by the interpolation error of $E$. For $\mu$ below 0.01 that error can exceed the tolerance of COR-69, which is a known limit.
+The shader interpolates linearly along the three axes. A second table holds the integral in the denominator, computed from the interpolated $E$ and interpolated along the other two axes, so the diffuse lobe matches the first table exactly. The white albedo then differs from 1 only by the interpolation error of $E$. That error stays within the tolerance of COR-69 for $\mu$ of at least 0.01 and an index $\eta'$ from 1.15 to 3.
 
-The tables are the same for every process and take seconds to compute, so the crate ships them as data. The first one has 512 KiB. A `just` recipe generates both by numerical integration over the visible normals of the lobe, with the same bound on the microfacet width as the kernel. A test recomputes a sample of the entries.
+Below that range of the index the error can exceed the tolerance, and above it the error grows as $t$ approaches 1. A `specular_weight` below 1 brings $\eta'$ closer to 1 and can reach the low indices, and a weight well above 1 can reach the high ones. `M1` accepts this limit, and `COQ-8` asks for another spacing.
+
+The tables are the same for every process and slow to compute, so the crate ships them as data. The first one takes 512 KiB in memory. Its entries at $t = 0$ are all zero, so the file leaves them out and the loader adds them.
+
+In the first table $\mu$ changes fastest, then the roughness, then $t$, and the second has the same order without $\mu$. Each file starts with the number of entries of the table along each axis, as `u32`, and then holds its values, as `f32`, all in little-endian order. The number for $t$ includes the entries that the first file leaves out.
+
+`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel. For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023]. In the stretched space of the GGX lobe, the directions reflected at these normals are distributed uniformly on the cap $z \ge -h$, where $h$ is the height of the stretched view direction. The normal is the half vector of the view direction and the reflected one.
+
+The generator uses only addition, subtraction, multiplication, division, and square roots, whose results IEEE 754 defines exactly. The files are therefore the same on every machine, and the test that recomputes a sample of the entries compares every bit.
 
 COR-75. `sample` picks one of the three lobes with a probability proportional to its weight. In the table, $B$ is `base_metalness`, $\kappa_j$ is `specular_color`, and $\rho_j$ is the diffuse albedo. $R_{m,j}$ is the metal Fresnel term after `specular_weight` and the clamp of COR-76. The means are over the wavelengths $\lambda_j$ of the path.
 
@@ -690,7 +712,7 @@ COR-50. `slango` 1.0.0 has no floating-point textures, so `domeTexels` is a stor
 
 COR-51. In the RGB build a texel holds its RGB value. In the spectral build it holds the three coefficients and the scale $2 c_{\max}$ of COR-34, without the illuminant. The shader evaluates the spectrum of each of the four texels and then filters the results, because an interpolated coefficient gives a different colour. The emission of the light supplies the illuminant, so the light at $\lambda$ is the product of the filtered result and the illuminant.
 
-Fitting each pixel would be slow, so the renderer first builds a table of coefficients, once for each process, and interpolates linearly in it. The largest component of $c / (2 c_{\max})$ is always $1/2$, so the table covers three faces of a cube, one for each component that can be the largest, with 33 by 33 entries for each face. It is used only for dome images, whose colours therefore have a small interpolation error in the spectral build.
+Fitting each pixel would be slow, so the renderer first builds a table of coefficients, once for each process, and interpolates linearly in it. The largest component of $c / (2 c_{\max})$ is always $1/2$, so the table covers three faces of a cube, one for each component that can be the largest, with 33 by 33 entries for each face. Only dome images use it. The interpolation changes each component of a pixel by at most 0.01 of the largest component of that pixel.
 
 COR-52. The dome is sampled by texel, and then uniformly in solid angle inside the texel. The weight of a texel is the integral of the bilinearly filtered luminance over its area in the image, times its solid angle. This integral is a fixed blend of the 3 by 3 texels centred on it.
 
@@ -909,7 +931,6 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `InvalidRenderTarget` | An unknown camera, a setting outside its range, or a diagnostic with the debug kernel |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
 | `UnsupportedMaterial` | COR-43 |
-| `InvalidMaterial` | COR-33 and COR-34 |
 | `UnsupportedLight` | COR-45 and COR-48 |
 | `InvalidImage` | COR-49 |
 | `UnknownNode`, `InvalidNode` | COR-59 to COR-61 |
@@ -929,7 +950,7 @@ These layers run in CI, without a GPU:
 | Layer | Oracle | What it catches |
 | --- | --- | --- |
 | Albedo tables | A sample of the entries, computed again (COR-74) | Shipped data that no longer matches the lobe |
-| Spectra and film constants | Integration on a finer grid in independent code | A fit that misses its RGB value, and a wrong white point |
+| Spectra and film constants | Integration on a finer grid in independent code, and published CIE values | A fit that misses its RGB value, a wrong white point, and wrong colour matching functions |
 | Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input ignored silently |
 | Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
 | Node files | Snapshots of the messages | An error that names the wrapper instead of the user's file |
@@ -950,11 +971,11 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 
 COR-69. The furnace test uses a distant light of 360 degrees, which covers every direction. A white diffuse surface then returns the radiance of the light, both without a specular lobe and with an untinted one at any roughness. Every other material returns at most that.
 
-Both comparisons allow a tolerance of 0.005 of the radiance of the light, which includes the interpolation error of COR-74. They use only hits whose cosine $\mu$ is at least 0.01.
+Both comparisons allow a tolerance of 0.005 of the radiance of the light, which includes the interpolation error of COR-74. They cover only the cosines $\mu$ and the indices $\eta'$ for which COR-74 meets the tolerance.
 
 COR-70. The spectral build has these tests of its own:
 
-- A constant reflectance under D65 renders with equal RGB components. An emission with equal energy at every wavelength is not neutral in this working space. Its expected chromaticity is computed from the functions of COR-30, whose fit moves it from (1/3, 1/3) by about 0.0003.
+- A constant reflectance under D65 renders with equal RGB components. An emission with equal energy at every wavelength is not neutral in this working space. Its expected chromaticity is computed from the functions of COR-30, whose fit moves it away from (1/3, 1/3).
 - An RGB reflectance and an RGB emission return to the same RGB value through the whole renderer, within a tolerance.
 - A metameric pair of tabulated reflectances looks alike under D65 and different under a blackbody of low temperature.
 - Images with 1, 4, and 8 wavelengths agree within their statistical error, including one with the dispersive dielectric of the tests.
@@ -975,6 +996,7 @@ COR-71. The dome light has these tests:
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
 | `COQ-5` | How does CI keep the built Slang library between runs (Section 18)? | Step 1 of Section 16 |
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | Step 6 of Section 16 |
+| `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
 
 ## 16. Order of Implementation
 
@@ -987,7 +1009,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
 7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, and the diagnostics, tested by the furnace.
-8. Add the specular and metal lobes, with the tables of COR-74 and the recipe that generates them.
+8. Add the specular and metal lobes, which read the tables of COR-74.
 9. Add the dome light.
 10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.
 
@@ -1012,6 +1034,7 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 ## 19. References
 
 - [CIE-D65] CIE, metadata of the data set for the standard illuminant D65, <https://files.cie.co.at/Publications-datasets/CIE_std_illum_D65.csv_metadata_v2.json>.
+- [DUPUY2023] Dupuy and Benyoub, "Sampling Visible GGX Normals with Spherical Caps", Computer Graphics Forum 42(8), 2023, <https://doi.org/10.1111/cgf.14867>.
 - [JAKOB2019] Jakob and Hanika, "A Low-Dimensional Function Space for Efficient Spectral Upsampling", Computer Graphics Forum 38(2), 2019, <https://rgl.epfl.ch/publications/Jakob2019Spectral>.
 - [JARZYNSKI2020] Jarzynski and Olano, "Hash Functions for GPU Rendering", Journal of Computer Graphics Techniques 9(3), 2020, <https://jcgt.org/published/0009/03/02/>.
 - [MITSUBA3] Mitsuba 3, the file `include/mitsuba/core/spectrum.h`, <https://github.com/mitsuba-renderer/mitsuba3>.

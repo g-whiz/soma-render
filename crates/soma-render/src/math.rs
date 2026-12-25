@@ -196,7 +196,7 @@ impl Affine3 {
         (rows, dot(x, rows[0]))
     }
 
-    fn apply_linear(&self, vector: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn apply_linear(&self, vector: [f64; 3]) -> [f64; 3] {
         let [x, y, z] = vector;
         [0, 1, 2].map(|row| self.x_axis[row] * x + self.y_axis[row] * y + self.z_axis[row] * z)
     }
