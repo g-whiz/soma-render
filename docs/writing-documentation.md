@@ -68,7 +68,7 @@ The configuration parser MUST return an error, and MUST NOT panic, when a config
 
 ### 3.1. Design Document Skeleton
 
-Design documents live in the directory `docs/design/`, which the first design document creates. A design document contains these sections in this order:
+Design documents live in the directory `docs/design/`. A design document contains these sections in this order:
 
 1. Title (REQUIRED). A level-one heading in title case.
 2. Metadata (REQUIRED). A small table directly under the title with the fields Status, Date, and Applies to.

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | All Rust code in this repository, and the agents that write or review it |
 
 ## 1. Scope
@@ -518,7 +518,9 @@ It fails `cargo doc` on any rustdoc lint warning, so the documentation command n
 
 The doctest command runs on the whole workspace, which skips packages without a library target. The form `cargo test --doc -p <package>` fails with "no library targets found" on a package that has only binary targets.
 
-An agent that changes `deny.toml` MUST keep the licence of the workspace's own crates in the licence allow-list, or `cargo deny check` rejects those crates. It MUST add the licence of a dependency only in the change that adds the dependency, because `unused-allowed-license = "deny"` fails the check on an entry that no crate uses.
+An agent MUST give each GPL crate of the workspace its own `exceptions` entry in `deny.toml`, or `cargo deny check` rejects the crate. The `allow` list holds only the permissive licences that dependencies use. An agent MUST NOT add a GPL licence to it, because every GPL dependency would then pass the check unnoticed. A third-party GPL crate needs the owner's explicit approval (`DEC-21` of `docs/design/architecture.md`) and its own `exceptions` entry.
+
+An agent MUST add the licence entry of a dependency only in the change that adds the dependency, because `unused-allowed-license = "deny"` and `unused-license-exception = "deny"` fail the check on an entry that no crate uses.
 
 An agent MUST give every path dependency between workspace members a version, because `cargo deny check` fails on the workspace otherwise, and Cargo refuses to package or publish a crate whose path dependency has no version. The setting `bans.allow-wildcard-paths = true` is no alternative, because it exempts only crates with `publish = false`.
 

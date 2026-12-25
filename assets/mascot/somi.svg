@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Somi, the Soma Render mascot</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="46%" r="72%">
+      <stop offset="0" stop-color="#3b3f86"/><stop offset=".55" stop-color="#23265c"/><stop offset="1" stop-color="#14163a"/>
+    </radialGradient>
+    <radialGradient id="glass" gradientUnits="userSpaceOnUse" cx="520" cy="640" r="430">
+      <stop offset="0" stop-color="#e4fcff"/><stop offset=".3" stop-color="#b4e8fb"/><stop offset=".52" stop-color="#6fb0e6"/><stop offset=".72" stop-color="#4777c8"/><stop offset="1" stop-color="#5d95de"/>
+    </radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffe9a0" stop-opacity=".7"/><stop offset=".6" stop-color="#fff8d8"/><stop offset="1" stop-color="#fffef6"/></linearGradient>
+    <radialGradient id="fade" gradientUnits="userSpaceOnUse" cx="730" cy="600" r="310"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#ddd"/><stop offset="1" stop-color="#000"/></radialGradient>
+    <linearGradient id="spectrum"><stop offset="0" stop-color="#a98bff"/><stop offset=".25" stop-color="#62c8ff"/><stop offset=".5" stop-color="#7df09a"/><stop offset=".72" stop-color="#ffe66b"/><stop offset="1" stop-color="#ff6b7d"/></linearGradient>
+    <mask id="fan" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect width="1024" height="1024" fill="url(#fade)"/></mask>
+    <radialGradient id="caustic"><stop offset="0" stop-color="#fffbe0"/><stop offset=".35" stop-color="#b8f4ff" stop-opacity=".8"/><stop offset="1" stop-color="#6fb8ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="shadow"><stop offset="0" stop-color="#080920" stop-opacity=".8"/><stop offset="1" stop-color="#080920" stop-opacity="0"/></radialGradient>
+    <linearGradient id="iris" x1="0" y1="0" x2="0" y2="1"><stop offset=".35" stop-color="#17133d"/><stop offset="1" stop-color="#5a48b8"/></linearGradient>
+    <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="7"/></filter>
+    <clipPath id="inside"><ellipse cx="512" cy="570" rx="232" ry="216"/></clipPath>
+    <g id="eye">
+      <ellipse rx="45" ry="55" fill="url(#iris)"/>
+      <ellipse cx="-13" cy="-20" rx="17" ry="19" fill="#fff"/>
+      <circle cx="16" cy="20" r="8" fill="#fff" opacity=".9"/>
+    </g>
+    <g id="limbs" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M296 540Q290 470 232 436Q222 412 248 412Q316 424 366 440z"/>
+      <path d="M346 440Q372 372 322 292Q326 268 348 280Q412 340 462 376z"/>
+      <path d="M430 390Q488 350 484 304Q474 250 436 206Q436 182 460 190Q500 228 518 278Q532 232 572 194Q598 188 594 214Q554 256 548 308Q552 356 604 390z"/>
+      <path d="M572 384Q650 346 676 268Q696 250 704 276Q700 370 690 440z"/>
+      <path d="M664 440Q730 420 782 376Q806 374 796 398Q738 466 730 540z"/>
+    </g>
+    <path id="axon" d="M400 690C340 790 240 806 176 772C100 730 108 610 184 606C226 606 232 654 200 664" fill="none" stroke-linecap="round"/>
+    <g id="mouth">
+      <path d="M-32 0Q0 8 32 0Q28 42 0 42T-32 0z" fill="#6b1d48" stroke="#2b1a4a" stroke-width="7" stroke-linejoin="round"/>
+      <path d="M-18 29Q0 12 18 29Q10 38 0 38T-18 29z" fill="#ff7d95"/>
+    </g>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <g transform="translate(-45 -78) scale(1.09)">
+  <ellipse cx="500" cy="806" rx="400" ry="70" fill="url(#shadow)"/>
+  <path d="M-100 350L300 486V572L-100 424z" fill="#ffe9a0" opacity=".45" filter="url(#soft)"/>
+  <path d="M-100 366L300 500V556L-100 406z" fill="url(#beam)"/>
+
+  <g mask="url(#fan)" filter="url(#soft)">
+    <path d="M700 550L1100 540V640L700 566z" fill="#ff6b7d"/>
+    <path d="M700 562L1100 630V720L700 580z" fill="#ffa958"/>
+    <path d="M700 576L1100 710V800L700 594z" fill="#ffe66b"/>
+    <path d="M700 590L1100 790V890L700 608z" fill="#7df09a"/>
+    <path d="M700 604L1100 880V1000L700 622z" fill="#62c8ff"/>
+    <path d="M700 618L1100 990V1100H1040L700 638z" fill="#a98bff"/>
+  </g>
+  <ellipse cx="540" cy="808" rx="290" ry="50" fill="url(#caustic)"/>
+  <path d="M400 822Q540 862 690 818Q540 842 400 822z" fill="#fffbe0" filter="url(#soft)"/>
+
+  <use href="#axon" stroke="#f2fdff" stroke-width="58"/>
+  <use href="#limbs" fill="#f2fdff" stroke="#f2fdff" stroke-width="48"/>
+  <ellipse cx="512" cy="570" rx="246" ry="230" fill="#f2fdff"/>
+  <use href="#axon" stroke="#5d95de" stroke-width="38"/>
+  <use href="#axon" stroke="#a5dcfa" stroke-width="12"/>
+  <use href="#limbs" fill="url(#glass)" stroke="url(#glass)" stroke-width="28"/>
+  <ellipse cx="512" cy="570" rx="236" ry="220" fill="url(#glass)"/>
+
+  <g clip-path="url(#inside)">
+    <path d="M270 484L760 552V640L270 562z" fill="#fffef0" opacity=".38"/>
+    <path d="M724 440Q776 580 690 720Q738 580 724 440z" fill="url(#spectrum)" filter="url(#soft)"/>
+    <path d="M300 670Q512 850 724 670Q670 780 512 780T300 670z" fill="#fff" opacity=".75"/>
+  </g>
+  <path d="M336 520Q350 440 424 400" fill="none" stroke="#fff" stroke-width="24" stroke-linecap="round" opacity=".9"/>
+  <circle cx="330" cy="566" r="11" fill="#fff" opacity=".9"/>
+  <g fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" opacity=".9">
+    <path d="M246 420Q276 428 298 446"/><path d="M337 290Q358 320 368 352"/><path d="M452 204Q488 244 498 300"/><path d="M690 280Q684 322 668 352"/><path d="M780 392Q756 416 734 430"/><path d="M122 690Q124 646 154 624"/>
+  </g>
+
+  <use href="#eye" transform="translate(418 570) scale(1.15)"/>
+  <use href="#eye" transform="translate(606 570) scale(1.15)"/>
+  <use href="#mouth" x="512" y="620"/>
+  <ellipse cx="340" cy="648" rx="30" ry="19" fill="#ff7fa0" opacity=".6"/>
+  <ellipse cx="684" cy="648" rx="30" ry="19" fill="#ff7fa0" opacity=".6"/>
+  </g>
+</svg>

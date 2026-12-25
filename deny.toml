@@ -8,10 +8,12 @@ unused-ignored-advisory = "deny"
 ignore = []
 
 [licenses]
-allow = ["GPL-3.0-or-later"]
+allow = []
+exceptions = [{ crate = "soma-render", allow = ["GPL-3.0-or-later"] }]
 confidence-threshold = 0.8
 include-dev = true
 unused-allowed-license = "deny"
+unused-license-exception = "deny"
 
 [bans]
 multiple-versions = "deny"

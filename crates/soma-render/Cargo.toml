@@ -1,6 +1,6 @@
 [package]
-name = "project-template"
-description = "Placeholder library of the Rust project template."
+name = "soma-render"
+description = "An extensible path tracer in Rust and Slang."
 publish = false
 version.workspace = true
 authors.workspace = true

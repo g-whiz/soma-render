@@ -1,6 +1,6 @@
 # Agent Instructions
 
-This repository is a template for Rust projects. A new project starts from a copy of it and follows the section Starting a New Project.
+Soma Render is a free and open source path tracer for the GPU, written in Rust and Slang. It is extensible with Slang, and graphics researchers are its first users.
 
 Best Current Practice (BCP) 14 defines the key words in the next paragraph.
 
@@ -13,7 +13,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
    The agent MUST NOT mirror a fact into several documents, because the copies diverge. It states the fact once and cites that place. A change also removes the text that it makes redundant, and documents stay lean under Section 3.8 of the writing guide.
 2. **Documentation follows the writing guide.** The agent MUST write every document and all rustdoc documentation in accordance with `docs/writing-documentation.md` (the writing guide) and `docs/avoiding-claudelish.md`, because readers depend on their conventions. A README also follows `docs/writing-readmes.md`.
 3. **Rust code follows the coding standard.** The agent MUST write all Rust code in accordance with `docs/rust-coding-standards.md` (the coding standard), because a reviewer rejects code that breaks it. Before writing Rust, the agent reads the sections that its Section 1.2 names.
-4. **Deterministic checks belong to tools.** The agent MUST leave every check that a tool can perform to that tool, and MUST NOT send anything that a tool can find to an agent for review, because a reviewer misses what a tool reports every time.
+4. **Deterministic checks belong to tools.** The agent MUST leave every check that a tool can perform to that tool, and MUST NOT ask another agent to review for it, because a reviewer misses what a tool reports every time.
 
    An agent that checks by hand something a tool could check adds the tool check in the same change, or proposes it in its report. A new rule that a tool can check goes into the tool configuration (Section 16 of the coding standard, Section 3.5 of the writing guide).
 5. **Comments follow the writing guide.** Rust source contains only API documentation on public items, `# Safety` sections, and `// SAFETY:` comments, and never a `TODO` or a `FIXME` (Section 7.2 of the writing guide). In the `justfile`, the scripts, and the configuration files, the only comments are text addressed to a human, such as help and usage text.
@@ -25,38 +25,21 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
    A continuous integration (CI) workflow MUST verify the SHA-256 checksum of every file that its own steps download, when upstream publishes one, and MUST stop before it uses a file whose checksum differs, because a tampered file runs with the permissions of the job. A workflow pins every action to a full commit SHA and grants its token read access only.
 8. **Every action is a `just` recipe.** Every command, build step, and check is a recipe with a help comment in the root `justfile`, which is one flat file with `[group]` attributes and no `just` modules. The agent invokes no script under `scripts/` directly when a recipe wraps it. Every shell script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and all shell is `shellcheck`-clean.
 9. **No attribution.** No commit, pull request, issue, or file contains a generated-by line, a `Co-Authored-By` trailer, or a link to an agent session.
-10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`, and the first of each creates its directory. The agent writes a README only when the owner asks for one.
+10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`, which the first research document creates. The agent writes a README only when the owner asks for one.
 11. **Work in a worktree.** Files change only in a git worktree under `.worktrees/`, never in the main checkout. Branches are named `feature/<short-description>`, lowercase and hyphenated. The agent commits and pushes its branch without asking, opens no pull request, and never force-pushes.
 
-    The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
+    The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. Once GPU tests exist, the agent also waits until they pass as `DEC-22` of `docs/design/architecture.md` requires. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
 12. **Canadian English and ASCII punctuation.** All prose, including API documentation, commit messages, and recipe help text, uses Canadian English spelling and ASCII punctuation (Section 8 of the writing guide).
 13. **Consult the references before inventing a pattern.** Before it uses a design pattern or makes a design choice that the coding standard does not cover, the agent MUST look the topic up in `docs/rust-references.md` (its Section 1.1 gives the steps), read the sources from the highest tier down, and extend the standard in the same change (its Section 16), because a reviewer cannot check code against a rule that does not exist.
 14. **Code cites no project document.** The agent MUST NOT cite, in a code file, a Markdown file under `docs/`, a section of one, or a rule identifier that one defines, such as `LINT-1`, because a reader of a published crate does not see the documents. This covers API documentation, comments, `reason` strings, error and panic messages, help and usage text, and configuration files.
 
     Code also MUST NOT hold project history wording, such as "this version" or a milestone, and it MUST state a reason in plain words where a citation would have carried it. `check-doc-references` finds the citations, and history wording stays a judgement rule.
 
-## Starting a New Project
-
-Change these files in a copy of the template:
-
-1. In the root `Cargo.toml`, set `members` and `repository`. Set `authors`, `version`, `rust-version`, and `license` if they differ.
-2. In `crates/project-template/`, rename the directory, and set the package name and the `description` in its `Cargo.toml`. Replace the content of `src/lib.rs`, whose doctest calls the crate as `project_template::`. Keep `publish = false` until the change that publishes the crate, because Clippy then requires more manifest fields (Section 4.5 of the coding standard).
-3. Regenerate `Cargo.lock` after the rename. `just check-clippy` does this, because Cargo updates the file when it builds.
-4. For another licence, change `LICENSE`, the `license` field, and the `allow` list in `deny.toml` together, and the documents that name it. The template starts with GPL-3.0-or-later.
-5. In `deny.toml`, add the licence of each dependency in the change that adds the dependency. An entry that no crate uses fails `just check-deny`.
-6. In `.github/workflows/ci.yml`, install the system libraries that a dependency needs, in every job that builds the workspace.
-7. In `AGENTS.md`, replace the opening paragraph with the name and purpose of the project, update the sections Project Status, Repository Layout, and Technology Decisions, and then delete this section.
-8. In each clone, run this command once to install the git hooks:
-
-   ```sh
-   just hooks-install
-   ```
-
 ## Project Status
 
-As of 2026-12-24, the workspace holds one crate, `project-template`, a placeholder library with one function, `count_words`. It has no dependencies and is not published. The checks, the git hooks, and the CI workflow exist.
+As of 2026-12-24, the workspace holds one crate, `soma-render`, an unpublished library with crate documentation, a `VERSION` constant, and one test. It has no renderer code and no dependencies. The checks, the git hooks, the CI workflow, and the architecture and roadmap documents exist.
 
-These do not exist: a README, a design document, a research document, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, a design document of a component, a research document, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -65,6 +48,8 @@ A change that alters what exists updates this section in the same short form, wi
 | Path | Contents |
 | --- | --- |
 | `crates/` | One directory for each crate of the workspace |
+| `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |
+| `docs/design/roadmap.md` | The milestones and the Octane parity track |
 | `docs/writing-documentation.md` | The writing guide, for documents and API documentation |
 | `docs/avoiding-claudelish.md` | The habits of machine-written prose to avoid |
 | `docs/writing-readmes.md` | The rules for a README, once the project has one |
@@ -81,7 +66,7 @@ Each crate with integration tests has one test binary, `tests/<suite>/main.rs` (
 
 - The crates build on stable Rust only, in edition 2024 with Cargo resolver 3.
 - The minimum supported Rust version (MSRV) is 1.99, which `rust-version` in the root `Cargo.toml` declares.
-- The licence is GPL-3.0-or-later.
+- Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n` is a proposal, and the agent MUST NOT present it as decided, because the owner has not approved it.
 - `just` runs every command, and CI runs the same recipes on Linux.
 - CI installs the latest version of each tool.
 - Nothing is published without the owner's explicit go-ahead.
@@ -90,10 +75,12 @@ Section 4 of the coding standard governs the lints and the tools.
 
 ## Development Workflow
 
+Run `just hooks-install` once in each clone. It installs the git hooks.
+
 1. Start from the design document that covers the change, if one exists. A new component gets its design document first, on a branch that merges before its code.
 2. Make the change in a worktree with the document updates of Hard Rule 1, and fix what the checks report.
 3. Commit in small commits, each with one group of related changes. The subject line is in the imperative mood and has at most 72 characters, such as `Add the configuration parser`, and the body says why.
-4. Push the branch, and wait for the CI run of its last commit. Every CI check is a `just` recipe, so a failure reproduces locally with the same command.
+4. Push the branch, and wait for the CI result that Hard Rule 11 requires. Every CI check is a `just` recipe, so a failure reproduces locally with the same command.
 5. The agent MUST fix every review finding labelled Important before the merge, because such a finding is a defect that would reach `main`. It lists the deferred nits in its report.
 6. Run `just merge BRANCH` from the main checkout. It squash-merges the branch, removes the worktree and the branch, pushes `main`, and deletes the branch on `origin`. The subject of the squash commit is that of the first commit, or the one that `--message SUBJECT` gives.
 
