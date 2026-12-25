@@ -17,6 +17,12 @@ allow = [
     "Zlib",
 ]
 exceptions = [
+    { crate = "exr", allow = [
+        "BSD-3-Clause",
+    ] },
+    { crate = "lebe", allow = [
+        "BSD-3-Clause",
+    ] },
     { crate = "soma-render", allow = [
         "GPL-3.0-or-later",
     ] },
