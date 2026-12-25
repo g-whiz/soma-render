@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/soma-render"]
+members = ["crates/soma-render", "crates/soma-render-cli"]
 
 [workspace.package]
 authors = ["George Gianacopoulos"]
@@ -11,7 +11,13 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/g-whiz/soma-render"
 
 [workspace.dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+insta = "1.49.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+slang-compiler = { version = "1.0.0", features = ["vendored"] }
+slango = { version = "1.0.0", default-features = false, features = ["rhi"] }
+soma-render = { version = "0.1.0", path = "crates/soma-render" }
+tempfile = "3.27.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

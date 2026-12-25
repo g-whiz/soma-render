@@ -1,2 +1,6 @@
 [profile.default]
 retries = 0
+default-filter = "not test(/(^|::)gpu::gpu_/)"
+
+[profile.gpu]
+default-filter = "test(/(^|::)gpu::gpu_/)"

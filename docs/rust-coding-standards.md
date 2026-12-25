@@ -461,7 +461,7 @@ The configuration of the tools that need one exists in the repository: `deny.tom
 | `cargo test --doc` | Doctests (Section 7.5 of the writing guide) | Run by the check |
 | `cargo doc` | The rustdoc lints (Section 7 of the writing guide) | Run by the check |
 | `cargo deny` | Licences that the project accepts, security advisories, banned and duplicate crates, and the allowed sources of crates, configured in `deny.toml` as this section requires | Run by the check |
-| `cargo insta` | Reviewing changes to snapshot tests (TEST-2) | Run by hand, once a crate has snapshot tests |
+| `cargo insta` | Reviewing changes to snapshot tests (TEST-2) | Run by hand |
 | `cargo semver-checks` | Breaking changes to the public API against the last release | Not run until the first release |
 | `cargo hack` | That every combination of Cargo features compiles (DEP-1), with `--feature-powerset`, and that the workspace builds with the toolchain of `rust-version` (DEP-4) | Run outside the check, by CI in every run of the workflow |
 | `cargo machete` | Unused dependencies | Run by the check |
@@ -508,7 +508,9 @@ These command lines are those of the recipes. The arguments `--lcov --output-pat
 
 The command for `cargo semver-checks` is chosen with the first release, because the tool fails on a crate that has no published version.
 
-The CI job `coverage` runs the `coverage` recipe on Linux and uploads the report as an artifact, which is the only result of the job. Every command that runs nextest passes `--no-tests=warn`, because nextest otherwise fails a run that selects no test, and only a command-line option or an environment variable changes that.
+The CI job `coverage` runs the `coverage` recipe on Linux and uploads the report as an artifact, which is the only result of the job. Every command of the check and of CI that runs nextest passes `--no-tests=warn`, because nextest otherwise fails a run that selects no test, and only a command-line option or an environment variable changes that.
+
+The recipe `test-gpu` runs outside the check and CI. It passes `--no-tests=fail`, so that a filter that selects no test does not look like success.
 
 `cargo fmt --all` alone formats only the files that the module tree of each crate reaches, so it skips a file that a crate includes with `include!`. The file list after `--` makes rustfmt read every Rust file of the repository, including those. The recipes `fmt` and `check-fmt` compute the list, and each fails with its own message when `git ls-files` fails or lists no Rust file.
 

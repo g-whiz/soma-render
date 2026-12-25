@@ -28,7 +28,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`. The agent writes a README only when the owner asks for one.
 11. **Work in a worktree.** Files change only in a git worktree under `.worktrees/`, never in the main checkout. Branches are named `feature/<short-description>`, lowercase and hyphenated. The agent commits and pushes its branch without asking, opens no pull request, and never force-pushes.
 
-    The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. Once GPU tests exist, the agent also waits until they pass as `DEC-22` of `docs/design/architecture.md` requires. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
+    The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. The agent also waits until the GPU tests pass as `DEC-22` of `docs/design/architecture.md` requires. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
 12. **Canadian English and ASCII punctuation.** All prose, including API documentation, commit messages, and recipe help text, uses Canadian English spelling and ASCII punctuation (Section 8 of the writing guide).
 13. **Consult the references before inventing a pattern.** Before it uses a design pattern or makes a design choice that the coding standard does not cover, the agent MUST look the topic up in `docs/rust-references.md` (its Section 1.1 gives the steps), read the sources from the highest tier down, and extend the standard in the same change (its Section 16), because a reviewer cannot check code against a rule that does not exist.
 14. **Code cites no project document.** The agent MUST NOT cite, in a code file, a Markdown file under `docs/`, a section of one, or a rule identifier that one defines, such as `LINT-1`, because a reader of a published crate does not see the documents. This covers API documentation, comments, `reason` strings, error and panic messages, help and usage text, and configuration files.
@@ -37,9 +37,11 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds one crate, `soma-render`, an unpublished library with the scene model in its modules `math` and `scene`. It has no renderer code, and its only dependency is `proptest`, for tests. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+As of 2026-12-25, the workspace holds two unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. `soma-render-cli` has the tool `soma` with the command `soma devices`.
 
-These do not exist: a README, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+
+These do not exist: a README, a kernel of the renderer, a USD reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -48,6 +50,7 @@ A change that alters what exists updates this section in the same short form, wi
 | Path | Contents |
 | --- | --- |
 | `crates/` | One directory for each crate of the workspace |
+| `crates/soma-render/slang/soma/` | The Slang sources that the library embeds |
 | `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |
 | `docs/design/roadmap.md` | The milestones and the Octane parity track |
 | `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |
@@ -90,6 +93,8 @@ Run `just hooks-install` once in each clone. It installs the git hooks.
 ## Validating Changes
 
 Run `just check` before every merge. It needs network access, because `cargo deny` fetches the advisory database. `just fmt` formats Rust and TOML files, and `just --list` shows the narrower recipes. `just check` leaves out `check-features`, `check-msrv`, and `coverage`, which CI runs.
+
+`just test-gpu` runs the GPU tests that Hard Rule 11 requires, and it needs a machine with a GPU. Section 18 of `docs/design/rendering-core.md` lists the tools that the first build needs.
 
 A checker and its fixtures change together. The recipe of its self-test, such as `just check-prose-self-test`, compares the findings on the fixtures with the expected ones.
 

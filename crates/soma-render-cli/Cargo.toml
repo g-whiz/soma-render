@@ -1,0 +1,24 @@
+[package]
+name = "soma-render-cli"
+description = "The command-line tool of the path tracer Soma Render."
+publish = false
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "soma"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+soma-render.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

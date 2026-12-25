@@ -212,6 +212,11 @@ check-doctest:
 test:
     CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile default --no-tests=warn
 
+# Run the tests that need a GPU, which the default tests leave out, failing when the machine has no GPU with a driver
+[group('rust')]
+test-gpu:
+    CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile gpu --no-tests=fail
+
 # Check licences, security advisories, duplicate crates, and crate sources with cargo-deny, which needs network access
 [group('checks')]
 check-deny:

@@ -1,8 +1,10 @@
 //! An extensible path tracer in Rust and Slang.
 //!
-//! Use this crate to describe a scene and to edit it. The crate holds the
-//! scene model, which is the set of types that say what is rendered. It needs
-//! no graphics processing unit (GPU).
+//! Use this crate to describe a scene, to edit it, and to connect to a
+//! graphics processing unit (GPU). The module [`scene`] holds the scene model,
+//! which is the set of types that say what is rendered, and it needs no GPU.
+//! The module [`gpu`] holds the connection to a GPU. The crate
+//! `soma-render-cli` has the command-line tool, which is built on this one.
 //!
 //! This example builds a scene with one triangle and places it in the world:
 //!
@@ -53,10 +55,25 @@
 //! # Platform support
 //!
 //! The scene model behaves the same on every platform with the Rust standard
-//! library.
+//! library. The module [`gpu`] is tested on Linux with Vulkan, on a GPU with
+//! ray queries.
+//!
+//! # Slang
+//!
+//! The crate compiles its shaders with Slang, which its dependency `slango`
+//! builds from source and links statically. The first build in a target
+//! directory takes minutes and needs `git`, `cmake`, `ninja`, a C++20 compiler,
+//! Python 3, libclang, and network access. The program needs only the Vulkan
+//! loader and a driver when it runs.
+//!
+//! Aborts of the process, instead of errors, happen when a C++ exception
+//! escapes from Slang or when Slang overflows the stack, which some invalid
+//! shader code of a user causes.
 
 mod error;
+pub mod gpu;
 pub mod math;
+mod node;
 pub mod scene;
 
 pub use error::{Error, ErrorKind, Result};

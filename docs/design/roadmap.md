@@ -58,7 +58,7 @@ Deliverables, for which COR-72 gives the order of the work:
 - An HDR image file.
 - One user-written Slang texture that replaces a built-in one.
 
-As designed, `M1` needs no feature that slang-rust 1.0.0 lacks. A generated wrapper module selects the user texture and the colour type of `DEC-7` (COR-7). One part of that method is untested, and the first step of COR-72 tests it. The dome image (COR-50) and the image output (PRP-8) use storage buffers instead of HDR textures.
+As designed, `M1` needs no feature that slang-rust 1.0.0 lacks. A generated wrapper module selects the user texture and the colour type of `DEC-7` (COR-7). The dome image (COR-50) and the image output (PRP-8) use storage buffers instead of HDR textures.
 
 Indirect dispatch would let the wavefront schedule size each stage by the number of live paths. Without it, a stage can run at full size and skip finished paths.
 

@@ -25,12 +25,28 @@ pub enum ErrorKind {
     StillReferenced,
     /// A count does not fit in a [`u32`].
     TooLarge,
+    /// No graphics processing unit (GPU) matches the request, or the machine
+    /// has no driver for one.
+    NoGpu,
+    /// The GPU lacks a feature that the renderer needs.
+    GpuUnsupported,
+    /// The GPU or its driver failed in a way that no other kind describes.
+    GpuFailure,
+    /// The renderer cannot write its Slang files to a temporary directory.
+    TemporaryFiles,
+    /// The path, the type name, or the code of a Slang file from a user is
+    /// not usable.
+    InvalidNode,
+    /// A shader of the renderer does not compile, which is a defect of this
+    /// crate.
+    Shader,
 }
 
 /// The error type of every fallible function of this crate.
 ///
 /// Call [`Error::kind`] to handle a failure in code, and print the error to
-/// show it to a person.
+/// show it to a person. When another library or the system reported the cause,
+/// [`source`](StdError::source) returns an error that holds its text.
 ///
 /// # Examples
 ///
@@ -46,6 +62,35 @@ pub struct Error {
     kind: ErrorKind,
     operation: &'static str,
     detail: String,
+    source: Option<Cause>,
+}
+
+#[derive(Debug)]
+struct Cause {
+    text: String,
+    source: Option<Box<Self>>,
+}
+
+impl Cause {
+    fn new(error: &(dyn StdError + 'static)) -> Self {
+        Self {
+            text: error.to_string(),
+            source: error.source().map(|source| Box::new(Self::new(source))),
+        }
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl StdError for Cause {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        let source = self.source.as_deref()?;
+        Some(source)
+    }
 }
 
 impl Error {
@@ -54,7 +99,13 @@ impl Error {
             kind,
             operation,
             detail: detail.into(),
+            source: None,
         }
+    }
+
+    pub(crate) fn caused_by(mut self, error: &(dyn StdError + 'static)) -> Self {
+        self.source = Some(Cause::new(error));
+        self
     }
 
     /// Returns the category of this error.
@@ -70,7 +121,34 @@ impl fmt::Display for Error {
     }
 }
 
-impl StdError for Error {}
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        let source = self.source.as_ref()?;
+        Some(source)
+    }
+}
 
 /// The result type of every fallible function of this crate.
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as StdError;
+
+    use super::{Error, ErrorKind};
+
+    #[test]
+    fn caused_by_keeps_the_text_of_every_source() {
+        let inner = Error::new(ErrorKind::GpuFailure, "wait", "the device is lost")
+            .caused_by(&std::io::Error::other("the cable is loose"));
+        let outer = Error::new(ErrorKind::Shader, "load", "it is broken").caused_by(&inner);
+
+        let first = outer.source().unwrap();
+        let second = first.source().unwrap();
+
+        assert_eq!(outer.to_string(), "cannot load: it is broken");
+        assert_eq!(first.to_string(), "cannot wait: the device is lost");
+        assert_eq!(second.to_string(), "the cable is loose");
+        assert!(second.source().is_none());
+    }
+}

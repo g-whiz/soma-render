@@ -14,7 +14,7 @@ This document specifies how `soma-render` turns a scene into an image on the GPU
 
 A paragraph labelled `COR-n` is a proposal that the owner has not decided. The unlabelled text, code blocks, and tables of Sections 3 to 14 are part of these proposals. Only what a cited `DEC` label states is decided. Section 15 lists the open questions, labelled `COQ-n`.
 
-The Rust and Slang blocks illustrate a planned API, and no compiler has checked them. They omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
+The Rust and Slang blocks illustrate the API, and no compiler has checked them. Where the code exists, it is authoritative. The blocks omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
 
 ## 2. Terminology
 
@@ -109,6 +109,7 @@ COR-7. The renderer generates one wrapper for each kernel and combination of col
 
 ```slang
 import "/tmp/soma-example/soma/path_tracing.slang";
+import "/tmp/soma-example/soma/texture.slang";
 import "/tmp/nodes/stripes.slang";
 
 export struct SceneColor : IColor = Spectral<4>;
@@ -129,14 +130,30 @@ void intersect(uint3 thread : SV_DispatchThreadID, uniform uint width, uniform u
 
 The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
-These limits of `slango` 1.0.0 shape the wrapper:
+A `ParameterBlock` of the wrapper can have a type that an imported module declares. The type can also hold an acceleration structure, but no test covers that case.
+
+These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
 - The wrapper itself has to declare the entry points.
+- The wrapper imports the files of the renderer by absolute path, and the kernel before the node file, because of the order in which Slang resolves an import.
+- An import without `__exported` does not pass on the names that the imported file itself imports, so the wrapper imports `texture.slang` when it names `ITexture`.
 - A resource has to be in a `ParameterBlock` or be a parameter of its own, because a plain structure cannot hold one.
 - A structure used in a `ParameterBlock` does not inherit from anything, because that crashes the process.
 - A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own and loads on first use.
 
-COR-8. A context keeps each loaded module and uses it again for the same wrapper text while no node file has changed, because `slango` compiles every import again on each load. When a later release can compose modules in memory, only `gpu::kernel` changes.
+Slang resolves an import in this order:
+
+1. A module that is already loaded under the same name.
+2. The directory of the importing file. For a source without an absolute path, this is the working directory of the process. The wrapper is such a source, and a node file is not.
+3. The search path.
+
+With a relative import in the wrapper, a file in the working directory could therefore replace a kernel.
+
+The files of the renderer import each other as `soma.name`, such as `soma.texture`, and the wrapper imports the kernel first, so these names are loaded before Slang reads the node file. Both are needed. A file `soma/texture.slang` beside a node file then cannot replace the one of the renderer, and a node file can import a neighbour that has the same name as a file of the renderer.
+
+COR-8. A context keeps each loaded module and uses it again while the text of the wrapper and the text of the node file stay the same, because `slango` compiles every import again on each load. When a later release can compose modules in memory, only `gpu::kernel` changes.
+
+A change in a file that the node file imports has no effect until the text of the node file changes or the caller creates a new context.
 
 ### 4.3. Buffers
 
@@ -783,6 +800,8 @@ public struct Stripes : ITexture
 
 The interface is generic over the colour type, so one node file works in both colour builds.
 
+A node file imports the interface as `import soma.texture;`. The quoted form `import "soma/texture.slang";` takes a file of that name beside the node file instead, if one exists.
+
 COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
 
 ```rust
@@ -803,11 +822,15 @@ impl NodeLibrary {
 
 This answers `OPQ-3` for `M1` alone: a node library is one Slang file and a type name. New node names, inputs that a node declares itself, several textures in one scene, and a library of many files wait for `M2`, which can use dynamic dispatch when slang-rust offers it.
 
-COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII letters, digits, and underscores. It resolves the path to an absolute one, and rejects a path that is not UTF-8 or that contains a quotation mark, a backslash, or a control character. Both go into the generated source, so another value could add code to the wrapper or break it.
+COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII letters, digits, and underscores and does not start with a digit. It resolves the path to an absolute one. It rejects a path that has no absolute form, such as an empty one, that is not UTF-8, or that contains a quotation mark, a backslash, or a control character. The type name and the path go into the generated source, so another value could add code to the wrapper or break it.
+
+The file name needs the extension `.slang`, because Slang adds it to any other name and would open another file.
+
+`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. A type alias of `SceneTexture` in the node file still aborts the process, and no check of names can find it.
 
 COR-61. `NodeLibrary::check` compiles in three steps with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. `Render::new` runs the same steps first, with the kernels that it needs and the `ShaderFiles` of its context:
 
-1. It compiles the node file alone. An error gives the text of Slang unchanged, with its file, line, and column.
+1. It loads `soma.texture` and then compiles the node file alone in the same session. Without that order, a file beside the node file could replace `soma.texture` (COR-7). An error in the node file gives the text of Slang unchanged, with its file, line, and column.
 2. It compiles a small module that exports the named type as `ITexture`. An error means that the type is missing, misspelled, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message, such as ``the file `stripes.slang` has no public type `Stripes` that implements `ITexture` ``.
 3. It compiles the path tracing kernel with the node for the colour build that `color` selects, and the debug kernel with the node for `Rgb`, the only colour type of that kernel. An error here gives the lines that name the user's file first, and the full text through `Error::shader_log`.
 
@@ -891,7 +914,7 @@ The first interrupt from the keyboard cancels the pass, writes the image of the 
 | 1 | The scene, a material, a light, or a node file has an error, or the scene is too large (`SceneTooLarge`) |
 | 2 | The command line is wrong, or its values give an `InvalidRenderTarget` error |
 | 3 | No suitable GPU, not enough GPU memory, or a failure of the GPU |
-| 4 | An output file cannot be written |
+| 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written |
 | 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
 | 130 | Interrupted. The image exists if at least one pass was complete |
 
@@ -901,10 +924,11 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 
 | `ErrorKind` | Condition |
 | --- | --- |
-| `NoGpu` | No adapter matches |
+| `NoGpu` | No adapter matches, or the machine has none |
 | `GpuUnsupported` | The adapter lacks a feature that the renderer needs |
 | `OutOfGpuMemory` | An allocation failed (COR-11) |
 | `GpuFailure` | Any other failure of the GPU layer (COR-12) |
+| `TemporaryFiles` | The files of COR-6 cannot be written, or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
 | `SceneTooLarge` | A limit of COR-14 or COR-45 |
 | `InvalidRenderTarget` | An unknown camera, a setting outside its range, or a diagnostic with the debug kernel |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
@@ -973,14 +997,14 @@ COR-71. The dome light has these tests:
 | `COQ-2` | Does Adobe's `openpbr-bsdf` compile to SPIR-V through `slango`, so that it can check the lobes in the RGB build? | Step 8 of Section 16 |
 | `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | Step 6 of Section 16 |
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
-| `COQ-5` | How does CI keep the built Slang library between runs (Section 18)? | Step 1 of Section 16 |
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | Step 6 of Section 16 |
+| `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists | Step 5 of Section 16 |
 
 ## 16. Order of Implementation
 
 COR-72. Each step leaves `just check` passing and ends with a result that a person can look at or a test that did not exist before:
 
-1. Add the dependencies, `GpuContext`, the wrapper, and `soma devices`. A test runs a compute shader whose types come from a node file. This step also settles whether a wrapper can use a `ParameterBlock` whose type an imported module declares, which is untested.
+1. Add the dependencies, `GpuContext`, the wrapper, and `soma devices`. A test runs a compute shader whose types come from a node file.
 2. Upload points, triangles, and instances. `soma render` writes `depth` and `normal-geometric` of a USD scene to an EXR file.
 3. Add the other geometry channels, the identifiers, the regions, and the PNG preview.
 4. Add the translation of materials, `Checker`, the material channels, and the views.
@@ -1003,7 +1027,9 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 
 `slango` builds Slang from source on the first build in a target directory. That needs `git`, CMake 3.22 or newer, Ninja, a C++20 compiler, Python 3, libclang, and network access. No option selects a prebuilt library, and `cargo check` and Clippy need the native build too.
 
-Each CI job builds the workspace in a target directory of its own, with a time limit of 60 minutes. Without a cache, every job repeats the native build, which can take a large part of that limit. The change of step 1 installs the tools in every job and settles `COQ-5`.
+Each CI job caches its whole target directory, because it would otherwise repeat the native build in every run. The directory holds the folder `slang-src` with the built Slang. The file `CACHEDIR.TAG` has to stay in the cache, because the build ignores that folder without it.
+
+The cache key consists of the name of the job or its recipe, a hash of the versions of `rustc`, the C++ compiler, CMake, and libclang, and a hash of `Cargo.lock`. When only `Cargo.lock` changes, the job starts from its newest cache for the same tool versions. It then builds Slang again only when the change updates a crate that builds Slang.
 
 A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
 

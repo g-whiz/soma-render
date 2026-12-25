@@ -1,0 +1,13 @@
+---
+source: crates/soma-render-cli/tests/cli/usage.rs
+expression: "transcript(&soma(&[\"devices\", \"all\"]).output().unwrap())"
+---
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument 'all' found
+
+Usage: soma devices
+
+For more information, try '--help'.
+--- end

@@ -1,3 +1,4 @@
+use soma_render::gpu::GpuOptions;
 use soma_render::math::{Affine3, Rgb, Vec2, Vec3, Vec4};
 use soma_render::scene::{
     Camera, CameraId, Cameras, Change, Changes, Emission, Image, Input, Instance, InstanceId,
@@ -23,7 +24,7 @@ assert_all! {
     MaterialGraph, MaterialId, MaterialSlots, Materials<'_>, Mesh, MeshBuilder, Node, Normalization,
     Object, ObjectId, Objects<'_>, OutputRef, Revision, Scene, SceneEdit<'_>, SceneMetadata,
     SceneTime, Sidedness, TimeCode, Transform, UpAxis, Value, VertexData<Vec3>, Visibility, Winding,
-    Error, ErrorKind,
+    Error, ErrorKind, GpuOptions,
 }
 
 #[test]
