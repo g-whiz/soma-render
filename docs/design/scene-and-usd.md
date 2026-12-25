@@ -14,7 +14,7 @@ These subjects belong to `docs/design/rendering-core.md`: uploading a scene to t
 
 A paragraph labelled `SCN-n` is a proposal that the owner has not decided. The code blocks and tables of Sections 3 to 6 are part of these proposals. The labels do not follow the order of the text.
 
-The Rust blocks illustrate a planned API. They omit derives, documentation, and lint exceptions, which the coding standard governs. A type shown without fields has private fields.
+The Rust blocks of Section 4 show the API in outline, and those of Section 5 illustrate a planned API. They omit derives, documentation, and lint exceptions, which the coding standard governs. A type shown without fields has private fields.
 
 ## 2. Terminology
 
@@ -52,13 +52,13 @@ SCN-2. The public modules of `soma-render` that this document owns are `math` an
 | `soma-render-usd` | `geometry`, `material`, `light`, `camera` | Reading the prims of one kind |
 | `soma-render-usd` | `convert` | Converting vectors, matrices, and times between the types of `openusd` and those of `soma-render` |
 
-SCN-3. No public item of `soma-render-usd` names a type of `openusd`, not even as the source of an error. A new release of `openusd` then changes private code only. The reader has no trait, because one reader exists and SIMP-1 of `docs/rust-coding-standards.md` asks for two implementations first. The interface of PRP-4 is the function of Section 5.1 and the types of Section 4.
+SCN-3. No public item of `soma-render-usd` names a type of `openusd`, not even as the source of an error. A new release of `openusd` then changes private code only. The reader has no trait, because the design has only one reader and SIMP-1 of `docs/rust-coding-standards.md` asks for two implementations first. The interface of PRP-4 is the function of Section 5.1 and the types of Section 4.
 
 ## 4. Scene Model
 
 ### 4.1. General Rules
 
-SCN-4. Every type of the scene model is owned data and is `Send` and `Sync`. Large arrays are `Arc<[T]>`, so a caller can hand a scene to another thread, or clone it, without copying its arrays.
+SCN-4. Every type of the scene model is owned data and is `Send` and `Sync`. The arrays of meshes and the bytes of images are `Arc<[T]>`. A clone of a scene shares them, and copies the lists of items and the material graphs.
 
 SCN-5. A type with private fields checks its values in its constructor. The scene checks the values of a type with public fields when the caller adds it, and checks the references between items at the commit (Section 4.8). Code that receives a `&Scene` can therefore rely on every invariant in this document without checking it again.
 
@@ -76,9 +76,20 @@ pub struct Affine3 {
     pub z_axis: [f64; 3],
     pub translation: [f64; 3],
 }
+
+impl Affine3 {
+    pub const IDENTITY: Self;
+}
+
+impl Mul for Affine3 {
+    type Output = Self;
+    fn mul(self, right: Self) -> Self;
+}
 ```
 
 SCN-6. Coordinates are right-handed, and a transform acts on column vectors, so $p' = M p + t$, where the axes of `Affine3` are the columns of $M$. USD stores matrices in row-major order and multiplies row vectors, so the first three rows of a USD matrix are the three axes, and its fourth row is the translation.
+
+SCN-78. The product `a * b` of two `Affine3` values applies `b` first and then `a`.
 
 SCN-7. Transforms are `f64` and vertex data is `f32`. The renderer can then subtract the camera position before it rounds to `f32`, so an object far from the origin keeps its precision.
 
@@ -102,7 +113,7 @@ impl ObjectId {
 
 SCN-10. Every identifier type has `get`, like `ObjectId`. The scene assigns identifiers, separately for each type, counting up from 1. It never reuses one, not even after its item is removed, its edit is dropped, or its commit fails, so a stale identifier finds nothing instead of finding another item. The value 0 is free to mean "no item" in a debug channel.
 
-SCN-11. An identifier is stable for the lifetime of its scene. Reading the same file twice with the same options gives the same identifiers, because the reader visits prims in a fixed order. After a file changes, only names connect the items of the old scene to those of the new one.
+SCN-11. An identifier is stable for the lifetime of its scene. It is valid only in the scene that assigned it, and in a clone of that scene if its item existed at the time of the clone. Reading the same file twice with the same options gives the same identifiers, because the reader visits prims in a fixed order. After a file changes, only names connect the items of the old scene to those of the new one.
 
 SCN-47. Every item with an identifier has a name of the type `Arc<str>`. The reader uses the prim path. These names are for people and need not be unique, unlike the names of nodes (SCN-23).
 
@@ -146,18 +157,24 @@ pub enum Winding { CounterClockwise, Clockwise }
 pub enum Sidedness { Single, Double }
 ```
 
-SCN-13. `MeshBuilder::build` splits a face of $n$ corners into $n - 2$ triangles that all start at its first corner. The result is wrong for some concave faces, so the mesh counts the faces with a concave corner, and the reader reports a count above zero. Faces with fewer than three corners produce no triangle.
+SCN-13. `MeshBuilder::build` splits a face of $n$ corners into $n - 2$ triangles that all start at its first corner. The result is wrong for some concave faces, so the mesh counts the faces with a concave corner (SCN-76), and the reader reports a count above zero. Faces with fewer than three corners produce no triangle.
 
-SCN-76. The face normal is the Newell normal of the polygon. A corner is concave when the cross product of its two edges points against that normal. A face whose normal is zero is degenerate and has no concave corner. `build` keeps its triangles, so the mapping from triangles to source faces stays complete.
+SCN-76. The face normal is the Newell normal of the polygon. A corner is concave when the cross product of its two edges points against that normal by more than a tolerance (SCN-79). The count includes faces that the split handles correctly, and it misses a face that crosses itself while all its corners turn the same way.
+
+SCN-79. The tolerance of SCN-76 allows for the `f32` rounding of the points. It scales with the largest absolute coordinate of the face, because the rounding of a point grows with its distance from the origin, so a shallow dent in a small face far from the origin can count as straight. Consecutive points of the face that are equal up to this rounding count as one corner, so a repeated point does not hide a concave corner.
+
+SCN-77. A face whose normal is zero is degenerate and has no concave corner. `build` keeps its triangles, so the mapping from triangles to source faces stays complete.
 
 SCN-14. `MeshBuilder::build` establishes these invariants, and returns an error for input that cannot meet them:
 
 - Every index in `triangles` is below the number of points.
 - `source_faces` has one entry for each triangle, which is the index of its source face.
-- `VertexData::PerPoint` has one value for each point, and `VertexData::PerCorner` has three for each triangle. `build` expands `Constant` and `PerFace` to `PerCorner`.
+- `VertexData::PerPoint` has one value for each point, and `VertexData::PerCorner` has three for each triangle. `build` expands `Constant` to `PerPoint`, and `PerFace` to `PerCorner`.
 - Every number is finite.
 - Every triangle is counterclockwise when seen from the front in object space. `build` reverses clockwise input, together with its corner data.
 - Every material slot in `MaterialSlots::PerTriangle` is below its `count`.
+
+SCN-82. `build` allocates each array of the mesh once, at its exact size, because growing the arrays while filling them took more time and memory in a measurement on a large mesh.
 
 SCN-48. The defaults of the builder are counterclockwise winding, single-sided, one material slot, and no normals or UV coordinates. A mesh without normals is shaded with the geometric normal of each triangle. `build` keeps authored normals at their authored length.
 
@@ -181,6 +198,7 @@ pub struct Transform { /* private */ }
 impl Transform {
     pub fn new(matrix: Affine3) -> Result<Self>;
     pub fn matrix(&self) -> &Affine3;
+    pub fn inverse(&self) -> Affine3;
 }
 
 pub struct Instance {
@@ -198,7 +216,9 @@ SCN-16. Instances are flat: each one places one object with one transform from o
 
 SCN-50. The copies that one USD point instancer makes share its name, and `element` holds the index of the copy. A scene with many copies then stores the name once.
 
-SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. The renderer can then always invert a transform.
+SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. `Transform::inverse` therefore cannot fail.
+
+SCN-80. `Transform::new` also rejects a matrix whose determinant is so small that the rounding of `f64` hides its sign. The tolerance scales with the sum of the absolute values of the terms of the determinant, so a small uniform scale is accepted. Some matrices that have an inverse are rejected.
 
 SCN-18. The field of `Transform` is private so that the type can later hold several motion samples (`DEC-18`), with `matrix` as the sample at the time of the frame. `M1` stores one matrix and has no API for motion.
 
@@ -330,6 +350,10 @@ pub enum UpAxis { Y, Z }
 
 SCN-54. Instances, materials, lights, and cameras have the same pair of accessors as objects, and their iterators are `Instances`, `Materials`, `Lights`, and `Cameras`. The item of `Objects<'a>` is `(ObjectId, &'a Object)`, and the others follow the same form. Each iterator runs in ascending order of the identifier.
 
+SCN-83. The scene stores the items of each type in vectors sorted by identifier. Identifiers count up (SCN-10), so a new item goes at the end of the vectors. In a measurement with millions of instances, a `BTreeMap` took longer to load, iterate over, and search, and it needed more memory.
+
+SCN-84. A commit that removes an object scans all instances for references to it. The design accepts the cost of the scan, because a reference count for each object would be more state to keep correct.
+
 ```rust
 pub struct SceneEdit<'a> { /* private */ }
 
@@ -412,7 +436,9 @@ pub enum Change {
 }
 ```
 
-SCN-27. `Changes` holds the net effect of one commit, without duplicates, and the item of its `Iter` is `Change`. An item that the edit both added and removed does not appear, and an added item appears only as added. The variants separate what costs different work on the GPU. For example, `InstanceMoved` needs a new top-level acceleration structure, and `ObjectMeshReplaced` also needs a new bottom-level one.
+SCN-27. `Changes` holds the net effect of one commit, without duplicates, and the item of its `Iter` is `Change`. A value that the edit sets back to one equal to the committed value is no change. An item that the edit both added and removed does not appear, and an added item appears only as added.
+
+SCN-81. The metadata comes first in `Changes`, and then materials, objects, instances, lights, and cameras, each in ascending order of the identifier. The variants of `Change` separate what costs different work on the GPU. For example, `InstanceMoved` needs a new top-level acceleration structure, and `ObjectMeshReplaced` also needs a new bottom-level one.
 
 SCN-28. A `Revision` holds a number and the identity of its scene, and two revisions are equal only when both match. Each commit that changes something increases the number by one. `Clone` on `Scene` gives the clone a new identity, so revisions of two scenes never compare equal.
 
@@ -665,7 +691,7 @@ SCN-44. The tests have these layers:
 | Layer | Oracle | What it catches |
 | --- | --- | --- |
 | Unit tests of the scene model | The invariants of Section 4 | Wrong triangulation, and invalid input that a constructor accepts |
-| Property tests of edits | A scene built from nothing that has the same content | A change that `Changes` omits, and a failed commit that alters the scene |
+| Property tests of edits | A simple model of the materials, objects, instances, lights, cameras, and metadata | A change that `Changes` omits, repeats, or puts in the wrong order, and a failed commit that alters the scene |
 | Conformance tests of the reader | Stored summaries made with C++ OpenUSD | A wrong transform, default, binding, or composition result |
 | Malformed files | The documented error kind, file, and position | A panic, a wrong kind, and a missing location |
 | Mutation tests | The reader returns a value or an error, within limits on time and memory | A panic, an endless loop, and an allocation without a bound |
