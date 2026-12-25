@@ -1,0 +1,1724 @@
+{
+ "12": {
+  "cameras": [],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/InstanceA/Tri",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/InstanceB/Tri",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     2.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Blue/Inner/Tri",
+    "transform": [
+     0.8137976813493738,
+     0.5438381424823255,
+     -0.2048741287028622,
+     -0.46984631039295416,
+     0.823172944645501,
+     0.3187957775971679,
+     0.34202014332566877,
+     -0.16317591116653482,
+     0.9254165783983234,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Nested/Inner/Tri",
+    "transform": [
+     0.8137976813493738,
+     0.5438381424823255,
+     -0.2048741287028622,
+     -0.46984631039295416,
+     0.823172944645501,
+     0.3187957775971679,
+     0.34202014332566877,
+     -0.16317591116653482,
+     0.9254165783983234,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     12.5,
+     7.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     0.00042724609375,
+     0.0,
+     -1.99957275390625,
+     0.0,
+     2.0,
+     0.0,
+     1.99957275390625,
+     0.0,
+     0.00042724609375,
+     3.0,
+     0.0,
+     7.0
+    ]
+   },
+   {
+    "element": 3,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     2.0,
+     0.0,
+     0.0,
+     0.0,
+     3.0,
+     9.0,
+     1.0,
+     7.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     20.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     40.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     20.0,
+     100.0,
+     0.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       11.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     40.0,
+     100.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [],
+  "metres_per_unit": 1.0,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Y"
+ },
+ "default": {
+  "cameras": [],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/InstanceA/Tri",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/InstanceB/Tri",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     2.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Blue/Inner/Tri",
+    "transform": [
+     0.8137976813493738,
+     0.5438381424823255,
+     -0.2048741287028622,
+     -0.46984631039295416,
+     0.823172944645501,
+     0.3187957775971679,
+     0.34202014332566877,
+     -0.16317591116653482,
+     0.9254165783983234,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Nested/Inner/Tri",
+    "transform": [
+     0.8137976813493738,
+     0.5438381424823255,
+     -0.2048741287028622,
+     -0.46984631039295416,
+     0.823172944645501,
+     0.3187957775971679,
+     0.34202014332566877,
+     -0.16317591116653482,
+     0.9254165783983234,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.5,
+     7.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     0.00042724609375,
+     0.0,
+     -1.99957275390625,
+     0.0,
+     2.0,
+     0.0,
+     1.99957275390625,
+     0.0,
+     0.00042724609375,
+     3.0,
+     0.0,
+     7.0
+    ]
+   },
+   {
+    "element": 3,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Scatter",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     2.0,
+     0.0,
+     0.0,
+     0.0,
+     3.0,
+     9.0,
+     1.0,
+     7.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     20.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 0,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     40.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     20.0,
+     100.0,
+     0.0
+    ]
+   },
+   {
+    "element": 1,
+    "materials": [
+     {
+      "nodes": {
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "color": [
+           1.0,
+           0.0,
+           0.0
+          ]
+         },
+         "roughness": {
+          "float": 0.30000001192092896
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0
+      ]
+     ]
+    },
+    "name": "/World/Outer",
+    "transform": [
+     1.6275953626987476,
+     1.087676284964651,
+     -0.4097482574057244,
+     -0.9396926207859083,
+     1.646345889291002,
+     0.6375915551943357,
+     0.6840402866513375,
+     -0.32635182233306964,
+     1.8508331567966467,
+     40.0,
+     100.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [],
+  "metres_per_unit": 1.0,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Y"
+ }
+}

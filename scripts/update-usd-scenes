@@ -1,0 +1,398 @@
+#!/usr/bin/env -S python3 -I
+import json
+import math
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+USAGE = "usage: update-usd-scenes USD_CORE_DIRECTORY SCENE_DIRECTORY"
+TIMES = {"default": None, "12": 12.0}
+LENGTH_PER_CAMERA_UNIT = 0.1
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(USAGE, file=sys.stderr)
+        return 2
+    sys.path.insert(0, sys.argv[1])
+    from pxr import Sdf, Usd, UsdUtils
+
+    scenes = Path(sys.argv[2])
+    for source in sorted(scenes.glob("*.usda")):
+        stage = Usd.Stage.Open(str(source))
+        expected = {
+            name: Reference(stage, time).scene()
+            for name, time in TIMES.items()
+        }
+        text = json.dumps(expected, indent=1, sort_keys=True) + "\n"
+        source.with_suffix(".json").write_text(text, encoding="ascii")
+
+        layer = Sdf.Layer.CreateAnonymous(".usdc")
+        layer.TransferContent(Sdf.Layer.FindOrOpen(str(source)))
+        layer.Export(str(source.with_suffix(".usdc")))
+
+        package = source.with_suffix(".usdz")
+        package.unlink(missing_ok=True)
+        if not UsdUtils.CreateNewUsdzPackage(str(source), str(package)):
+            print(f"cannot create {package}", file=sys.stderr)
+            return 1
+        remove_dates(package)
+        print(f"{source.name}: updated the expected scene and the binary forms")
+    return 0
+
+
+def remove_dates(package: Path) -> None:
+    """Writes the package again without file dates, so that every run gives the same bytes."""
+    alignment, header_size, padding_id = 64, 30, 0x1986
+    with zipfile.ZipFile(package) as archive:
+        entries = [(name, archive.read(name)) for name in archive.namelist()]
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_STORED) as archive:
+        for name, content in entries:
+            start = archive.fp.tell() + header_size + len(name.encode()) + 4
+            padding = -start % alignment
+            entry = zipfile.ZipInfo(name)
+            entry.extra = struct.pack("<HH", padding_id, padding) + bytes(padding)
+            archive.writestr(entry, content)
+
+
+def numbers(values) -> list[float]:
+    return [float(value) for value in values]
+
+
+def token(attribute, time=None) -> str:
+    return str(attribute.Get() if time is None else attribute.Get(time))
+
+
+class Reference:
+    """The parts of a composed stage that a renderer needs, at one time."""
+
+    def __init__(self, stage, time) -> None:
+        from pxr import Usd, UsdGeom
+
+        self.stage = stage
+        self.time = Usd.TimeCode.Default() if time is None else Usd.TimeCode(time)
+        self.transforms = UsdGeom.XformCache(self.time)
+        self.is_z_up = UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z
+        self.instances = []
+        self.lights = []
+        self.cameras = []
+
+    def scene(self) -> dict:
+        from pxr import Usd, UsdGeom
+
+        prims = iter(
+            Usd.PrimRange.Stage(self.stage, Usd.TraverseInstanceProxies())
+        )
+        for prim in prims:
+            imageable = UsdGeom.Imageable(prim)
+            if imageable and self.is_invisible(imageable):
+                prims.PruneChildren()
+                continue
+            if prim.IsA(UsdGeom.PointInstancer):
+                prims.PruneChildren()
+            if imageable and not self.is_rendered(imageable):
+                continue
+            world = self.transforms.GetLocalToWorldTransform(prim)
+            if prim.IsA(UsdGeom.PointInstancer):
+                for index, matrix, mesh in self.copies(prim):
+                    self.add_instance(str(prim.GetPath()), index, matrix * world, mesh)
+            elif prim.IsA(UsdGeom.Mesh):
+                self.add_instance(str(prim.GetPath()), None, world, prim)
+            elif prim.IsA(UsdGeom.Camera):
+                self.add_camera(prim, world)
+            else:
+                self.add_light(prim, world)
+        has_range = self.stage.HasAuthoredTimeCodeRange()
+        start, end = self.stage.GetStartTimeCode(), self.stage.GetEndTimeCode()
+        return {
+            "up_axis": "Z" if self.is_z_up else "Y",
+            "metres_per_unit": UsdGeom.GetStageMetersPerUnit(self.stage),
+            "time_codes_per_second": self.stage.GetTimeCodesPerSecond(),
+            "time_range": [start, end] if has_range else None,
+            "instances": self.instances,
+            "lights": self.lights,
+            "cameras": self.cameras,
+        }
+
+    def is_invisible(self, imageable) -> bool:
+        return token(imageable.GetVisibilityAttr(), self.time) == "invisible"
+
+    def is_rendered(self, imageable) -> bool:
+        return str(imageable.ComputePurpose()) in ("default", "render")
+
+    def transform(self, matrix) -> list[float]:
+        return [float(matrix[row][column]) for row in range(4) for column in range(3)]
+
+    def copies(self, prim) -> list:
+        from pxr import UsdGeom
+
+        instancer = UsdGeom.PointInstancer(prim)
+        targets = instancer.GetPrototypesRel().GetForwardedTargets()
+        indices = instancer.GetProtoIndicesAttr().Get(self.time)
+        mask = instancer.ComputeMaskAtTime(self.time)
+        matrices = instancer.ComputeInstanceTransformsAtTime(
+            self.time,
+            self.time,
+            UsdGeom.PointInstancer.ExcludeProtoXform,
+            UsdGeom.PointInstancer.IgnoreMask,
+        )
+        copies = []
+        for index, prototype in enumerate(indices):
+            if mask and not mask[index]:
+                continue
+            root = self.stage.GetPrimAtPath(targets[prototype])
+            for matrix, mesh in self.prototype(root):
+                copies.append((index, matrix * matrices[index], mesh))
+        return copies
+
+    def prototype(self, root) -> list:
+        from pxr import Gf, Usd, UsdGeom
+
+        found = []
+
+        def visit(prim, parent) -> None:
+            if self.is_invisible(UsdGeom.Imageable(prim)):
+                return
+            local = Gf.Matrix4d(1)
+            if prim.IsA(UsdGeom.Xformable):
+                local = UsdGeom.Xformable(prim).GetLocalTransformation(self.time)
+            space = local * parent
+            if prim.IsA(UsdGeom.PointInstancer):
+                for _, matrix, mesh in self.copies(prim):
+                    found.append((matrix * space, mesh))
+                return
+            if prim.IsA(UsdGeom.Mesh):
+                found.append((space, prim))
+            condition = Usd.TraverseInstanceProxies(Usd.PrimIsActive)
+            for child in prim.GetFilteredChildren(condition):
+                if child.IsA(UsdGeom.Imageable):
+                    visit(child, space)
+
+        visit(root, Gf.Matrix4d(1))
+        return found
+
+    def add_instance(self, name, element, world, prim) -> None:
+        mesh, materials = self.mesh(prim)
+        self.instances.append(
+            {
+                "name": name,
+                "element": element,
+                "transform": self.transform(world),
+                "mesh": mesh,
+                "materials": materials,
+            }
+        )
+
+    def mesh(self, prim) -> tuple[dict, list]:
+        from pxr import UsdGeom, UsdShade
+
+        schema = UsdGeom.Mesh(prim)
+        points = schema.GetPointsAttr().Get(self.time) or []
+        counts = schema.GetFaceVertexCountsAttr().Get(self.time) or []
+        indices = schema.GetFaceVertexIndicesAttr().Get(self.time) or []
+        is_left_handed = token(schema.GetOrientationAttr()) == "leftHanded"
+
+        corners, faces = [], []
+        start = 0
+        for face, count in enumerate(counts):
+            for last in range(2, count):
+                fan = (0, last, last - 1) if is_left_handed else (0, last - 1, last)
+                corners.extend(start + corner for corner in fan)
+                faces.append(face)
+            start += count
+
+        def spread(interpolation, values, value_indices) -> list:
+            if value_indices:
+                values = [values[index] for index in value_indices]
+            position = {
+                "constant": lambda corner, face: 0,
+                "uniform": lambda corner, face: face,
+                "vertex": lambda corner, face: indices[corner],
+                "varying": lambda corner, face: indices[corner],
+                "faceVarying": lambda corner, face: corner,
+            }[interpolation]
+            return [
+                numbers(values[position(corner, faces[number // 3])])
+                for number, corner in enumerate(corners)
+            ]
+
+        primvars = UsdGeom.PrimvarsAPI(prim)
+        normals = primvars.GetPrimvar("normals")
+        if normals.HasAuthoredValue():
+            normals = spread(
+                normals.GetInterpolation(),
+                normals.Get(self.time),
+                normals.GetIndices(self.time),
+            )
+        elif schema.GetNormalsAttr().HasAuthoredValue():
+            values = schema.GetNormalsAttr().Get(self.time)
+            normals = spread(schema.GetNormalsInterpolation(), values, None)
+        else:
+            normals = None
+        uvs = primvars.GetPrimvar("st")
+        if uvs.HasAuthoredValue():
+            uvs = spread(
+                uvs.GetInterpolation(), uvs.Get(self.time), uvs.GetIndices(self.time)
+            )
+        else:
+            uvs = None
+
+        slots = [None] * len(counts)
+        materials = []
+        for subset in UsdShade.MaterialBindingAPI(prim).GetMaterialBindSubsets():
+            for face in subset.GetIndicesAttr().Get(self.time):
+                slots[face] = len(materials)
+            materials.append(self.material(subset.GetPrim()))
+        if not materials or None in slots:
+            slots = [len(materials) if slot is None else slot for slot in slots]
+            materials.append(self.material(prim))
+
+        mesh = {
+            "positions": [numbers(points[indices[corner]]) for corner in corners],
+            "source_faces": faces,
+            "normals": normals,
+            "uvs": uvs,
+            "slots": [slots[face] for face in faces],
+            "double_sided": bool(schema.GetDoubleSidedAttr().Get()),
+        }
+        return mesh, materials
+
+    def material(self, prim) -> dict | None:
+        from pxr import UsdShade
+
+        api = UsdShade.MaterialBindingAPI(prim)
+        material, _ = api.ComputeBoundMaterial(UsdShade.Tokens.full)
+        if not material:
+            return None
+        surface = None
+        for context in ("mtlx", ""):
+            output = material.GetSurfaceOutput(context) if context else material.GetSurfaceOutput()
+            if output and output.HasConnectedSource():
+                surface = self.source(output)
+                break
+        nodes = {}
+        pending = [surface.pop("shader")]
+        while pending:
+            shader = UsdShade.Shader(pending.pop())
+            name = shader.GetPrim().GetName()
+            if name in nodes:
+                continue
+            inputs = {}
+            for shader_input in shader.GetInputs():
+                source = self.source(shader_input)
+                if source is None:
+                    continue
+                inputs[shader_input.GetBaseName()] = source
+                if "shader" in source:
+                    pending.append(source.pop("shader"))
+            nodes[name] = {"definition": shader.GetShaderId(), "inputs": inputs}
+        return {"surface": surface, "nodes": nodes}
+
+    def source(self, consumer) -> dict | None:
+        from pxr import UsdShade
+
+        producers = UsdShade.Utils.GetValueProducingAttributes(consumer)
+        if not producers:
+            return None
+        producer = producers[0]
+        prim = producer.GetPrim()
+        if UsdShade.Utils.GetType(producer.GetName()) == UsdShade.AttributeType.Output:
+            if prim.IsA(UsdShade.Shader):
+                name = UsdShade.Utils.GetBaseNameAndType(producer.GetName())[0]
+                return {"shader": prim, "node": prim.GetName(), "output": str(name)}
+        return self.value(producer)
+
+    def value(self, attribute) -> dict:
+        value = attribute.Get(self.time)
+        kind = str(attribute.GetTypeName())
+        if kind == "asset":
+            return {"image": self.image(value)}
+        if kind in ("token", "string"):
+            return {"text": str(value)}
+        if kind in ("bool", "int"):
+            return {kind: value}
+        if kind == "float":
+            return {"float": float(value)}
+        name = "color" if kind == "color3f" else f"vec{len(value)}"
+        return {name: numbers(value)}
+
+    def image(self, asset) -> dict:
+        path = Path(asset.resolvedPath)
+        return {"name": path.name, "size": path.stat().st_size}
+
+    def add_camera(self, prim, world) -> None:
+        from pxr import UsdGeom
+
+        camera = UsdGeom.Camera(prim)
+        if token(camera.GetProjectionAttr(), self.time) != "perspective":
+            return
+
+        def length(attribute) -> float:
+            return attribute.Get(self.time) * LENGTH_PER_CAMERA_UNIT
+
+        f_stop = camera.GetFStopAttr().Get(self.time)
+        focus_distance = camera.GetFocusDistanceAttr().Get(self.time)
+        self.cameras.append(
+            {
+                "name": str(prim.GetPath()),
+                "transform": self.transform(world),
+                "focal_length": length(camera.GetFocalLengthAttr()),
+                "aperture": [
+                    length(camera.GetHorizontalApertureAttr()),
+                    length(camera.GetVerticalApertureAttr()),
+                ],
+                "aperture_offset": [
+                    length(camera.GetHorizontalApertureOffsetAttr()),
+                    length(camera.GetVerticalApertureOffsetAttr()),
+                ],
+                "clipping_range": numbers(camera.GetClippingRangeAttr().Get(self.time)),
+                "lens": [f_stop, focus_distance] if f_stop > 0 else None,
+            }
+        )
+
+    def add_light(self, prim, world) -> None:
+        from pxr import Gf, UsdLux
+
+        kind = prim.GetTypeName()
+
+        def read(name):
+            return prim.GetAttribute(f"inputs:{name}").Get(self.time)
+
+        if kind == "SphereLight" and read("radius") > 0:
+            shape = {"sphere": read("radius")}
+        elif kind == "RectLight":
+            shape = {"rect": [read("width"), read("height")]}
+        elif kind == "DistantLight":
+            shape = {"distant": read("angle")}
+        elif kind in ("DomeLight", "DomeLight_1"):
+            if read("texture:format") not in ("automatic", "latlong"):
+                return
+            texture = read("texture:file")
+            shape = {"dome": self.image(texture) if texture and texture.path else None}
+            if kind == "DomeLight_1":
+                pole = token(prim.GetAttribute("poleAxis"))
+                if pole == "Z" or (pole == "scene" and self.is_z_up):
+                    world = Gf.Matrix4d(Gf.Rotation(Gf.Vec3d(1, 0, 0), 90), Gf.Vec3d(0)) * world
+        else:
+            return
+        light = UsdLux.LightAPI(prim)
+        has_temperature = light.GetEnableColorTemperatureAttr().Get(self.time)
+        exposure = light.GetExposureAttr().Get(self.time)
+        self.lights.append(
+            {
+                "name": str(prim.GetPath()),
+                "transform": self.transform(world),
+                "shape": shape,
+                "color": numbers(light.GetColorAttr().Get(self.time)),
+                "scale": light.GetIntensityAttr().Get(self.time) * math.pow(2, exposure),
+                "temperature": light.GetColorTemperatureAttr().Get(self.time)
+                if has_temperature
+                else None,
+                "normalize": light.GetNormalizeAttr().Get(self.time),
+            }
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -14,7 +14,7 @@ These subjects belong to `docs/design/rendering-core.md`: uploading a scene to t
 
 A paragraph labelled `SCN-n` is a proposal that the owner has not decided. The code blocks and tables of Sections 3 to 6 are part of these proposals. The labels do not follow the order of the text.
 
-The Rust blocks of Section 4 show the API in outline, and those of Section 5 illustrate a planned API. They omit derives, documentation, and lint exceptions, which the coding standard governs. A type shown without fields has private fields.
+The Rust blocks show the API in outline. They omit derives, documentation, and lint exceptions, which the coding standard governs. A type shown without fields has private fields.
 
 ## 2. Terminology
 
@@ -45,12 +45,18 @@ SCN-2. The public modules of `soma-render` that this document owns are `math` an
 | --- | --- | --- |
 | `soma-render` | `math` | `Vec2`, `Vec3`, `Vec4`, `Affine3`, `Rgb` |
 | `soma-render` | `scene` | Every other type of Section 4 except the error types of Section 4.10, in private submodules |
-| `soma-render-usd` | `read` | `read_scene`, `ReadOptions`, `Strictness`, and `ReadOutcome` |
+| `soma-render-usd` | `read` | `read_scene`, `ReadOptions`, `Strictness`, and `ReadOutcome`, and the code that opens the stage and reads its metadata |
 | `soma-render-usd` | `error`, `diagnostic`, `limits` | The public types of Sections 5.6 and 5.7 |
 | `soma-render-usd` | `resolver` | The asset resolver of Section 5.5 |
-| `soma-render-usd` | `walk` | Opening the stage, walking the prims, and collecting diagnostics |
+| `soma-render-usd` | `walk` | Walking the prims and placing the instances |
 | `soma-render-usd` | `geometry`, `material`, `light`, `camera` | Reading the prims of one kind |
-| `soma-render-usd` | `convert` | Converting vectors, matrices, and times between the types of `openusd` and those of `soma-render` |
+| `soma-render-usd` | `instancer` | Expanding point instancers |
+| `soma-render-usd` | `skinning` | The warning about skinning (SCN-97) |
+| `soma-render-usd` | `draw_mode` | The warning about draw modes (SCN-98) |
+| `soma-render-usd` | `composition` | Diagnostics for composition problems and missing materials |
+| `soma-render-usd` | `convert` | Reading attribute values, and converting them to the types of `soma-render` |
+| `soma-render-usd` | `problem` | The internal error type, which holds a diagnostic or an exceeded limit |
+| `soma-render-usd` | `text` | Escaping and shortening text for messages |
 
 SCN-3. No public item of `soma-render-usd` names a type of `openusd`, not even as the source of an error. A new release of `openusd` then changes private code only. The reader has no trait, because the design has only one reader and SIMP-1 of `docs/rust-coding-standards.md` asks for two implementations first. The interface of PRP-4 is the function of Section 5.1 and the types of Section 4.
 
@@ -515,15 +521,19 @@ These limits of `openusd` shape the design:
 
 SCN-33. The reader does not enable the Cargo feature `mmap` of `openusd`, and `soma-render-cli` does not enable it either, because Cargo unifies the features of a build. A file that changes while it is mapped into memory causes undefined behaviour, and the reader cannot prevent that.
 
-SCN-67. A release that contains the reader carries `third-party/LICENSE` and `third-party/NOTICE.txt` of both crates, because the parts that come from OpenUSD are under the permissive Tomorrow Open Source Technology License 1.0 (TOST-1.0). The manifests of both crates declare only MIT, so `cargo deny` does not reveal this, and the Software Package Data Exchange (SPDX) licence list has no identifier for the licence.
+SCN-67. A release that contains the reader carries `LICENSE` and `NOTICE.txt` from `crates/soma-render-usd/third-party/`, because the parts of `openusd` and `openusd-schemas` that come from OpenUSD are under the permissive Tomorrow Open Source Technology License 1.0 (TOST-1.0). Both crates ship the same two texts, so the reader has one copy. The manifests of both crates declare only MIT, so `cargo deny` does not reveal this, and the Software Package Data Exchange (SPDX) licence list has no identifier for the licence.
 
 ### 5.3. Reading the Stage
 
-SCN-34. The reader walks the prims with its own loop, through `Prim::filtered_children`, and stops at a limit of Section 5.7. It does not use `Stage::traverse`, because the callback of that function cannot stop the walk, and a small file can compose to a large number of prims.
+SCN-34. The reader walks the prims with its own loop, through `Prim::filtered_children_from`, and stops at a limit of Section 5.7. It does not use `Stage::traverse`, because the callback of that function cannot stop the walk, and a small file can compose to a large number of prims.
 
-SCN-55. The walk visits active, loaded, defined, and non-abstract prims, with every payload loaded. It reads the meshes of a USD prototype once. It resolves materials and visibility for each placement, because a binding or a visibility above an instance also applies inside it. Placements with the same materials share an object, and other placements get an object of their own that shares the arrays of the mesh.
+SCN-55. Outside the prototypes of point instancers (SCN-90), the walk visits active, loaded, defined, and non-abstract prims, with every payload loaded. It reads the meshes of a USD prototype once. It resolves materials and visibility for each placement, because a binding or a visibility above an instance also applies inside it. Placements with the same materials share an object, and other placements get an object of their own that shares the arrays of the mesh.
 
-SCN-56. The walk of nested point instancers keeps the chain of prims that it is expanding. It reports a prim that contains itself with the kind `InstancerCycle`, and leaves out the inner copy.
+SCN-90. The reader reads the prims below a point instancer only as its prototypes. A prototype can be a `class` or lie below one, so the walk of a prototype starts at the prim that the instancer names, whatever its specifier. Below that prim, it visits active and loaded prims with the specifier `def`. An inactive prototype has no copies.
+
+SCN-56. The reader expands each prototype once, into a list of placements, and keeps nested point instancers on an explicit stack instead of the call stack. It reports a point instancer that contains itself with the kind `InstancerCycle`, and leaves out the inner copy.
+
+SCN-91. A transform that is invalid or has no inverse leaves out only the affected copy of a point instancer, or only the affected meshes of that copy. An instancer can have millions of copies, so the reader gives at most one such diagnostic of each kind for an instancer. The diagnostic holds the number of affected copies and the first cause.
 
 SCN-57. The reader collects the composition diagnostics after the walk, because `openusd` composes each prim, and adds its diagnostics, only when the walk reads it.
 
@@ -531,7 +541,7 @@ SCN-35. The reader resolves these USD rules, so that the scene model holds only 
 
 | Subject | Rule |
 | --- | --- |
-| Transform | The transform to world space at the requested time. A matrix with a projective part is invalid. Section 5.4 covers a matrix without an inverse |
+| Transform | The transform to world space at the requested time. A matrix with a projective part is invalid. A prim whose own transform is invalid is left out with everything below it. Section 5.4 covers a matrix without an inverse |
 | Winding and sidedness | `orientation` maps to `winding`: `rightHanded` is `CounterClockwise`, and `leftHanded` is `Clockwise`. `doubleSided` maps to `sidedness` |
 | Visibility | Invisible prims are left out |
 | Purpose | The purposes `default` and `render` are read. `proxy` and `guide` are left out |
@@ -550,26 +560,64 @@ SCN-74. The pole of a `DomeLight` is its local +Y axis, whatever the up axis of 
 
 SCN-36. The reader flattens the networks of UsdShade into one `MaterialGraph`. A connection through a node graph or a material interface becomes a direct connection or a value. The texts of `info:id` stay as authored, so a UsdPreviewSurface network and an OpenPBR network both reach the renderer.
 
+SCN-92. A material is invalid as a whole when an attribute has only dangling connections, when its connections form a cycle, when a shader has no `info:id`, or when a number is not finite. Its meshes then use the default material. A shader without `info:id` is unsupported instead of invalid when its `info:implementationSource` is `sourceAsset` or `sourceCode` (SCN-37). An image that cannot be read leaves out only its input.
+
+SCN-93. When meshes are bound to a material that does not exist, the reader gives one diagnostic of the kind `InvalidData` for that material, and the meshes use the default material. The reader omits this diagnostic when the material could come from a `.mtlx` file that the scene names, because the warning about that file covers it (Section 5.4).
+
+SCN-94. The reader reports invalid stage metadata with the kind `InvalidData`. A `Lenient` read then replaces each invalid value: the up axis with Y, the metres per unit with 0.01, the time codes per second with 24, and the time range with none.
+
 ### 5.4. What M1 Leaves Out
 
-SCN-37. This content is valid USD that `M1` does not support. The reader reports it with a warning of the kind `Unsupported`, once for each prim, and then continues as the table says:
+SCN-95. The reader gives a diagnostic whenever it ignores content that changes the image, except the content that SCN-58 names, so a user can tell from the diagnostics what the image lacks.
+
+SCN-37. This content is valid USD that `M1` does not support. The reader reports it with a warning of the kind `Unsupported`. One warning names all the ignored settings of a light or a camera, all the ignored outputs of a material, or all the attributes of one prim that have several connections. The reader then continues as the table says:
 
 | Content | What the reader does |
 | --- | --- |
 | Subdivision surfaces | Reads the control mesh as polygons. Subdivision is the USD default, so a mesh needs `subdivisionScheme = "none"` to avoid the warning |
-| Shapes such as `Cube` and `Sphere`, curves, points, and volumes | Skips the prim |
+| Shapes such as `Cube` and `Sphere`, curves, points, volumes, generative procedurals, and prims of an unknown type | Skips the prim, and reads the prims below it |
 | Faces that SCN-13 counts as concave | Keeps the triangles |
+| Faces that `holeIndices` names | Fills the holes |
+| A primvar `st` that does not hold pairs of numbers | Reads the mesh without UV coordinates |
+| Subsets of the family `materialBind` that select elements other than faces | Ignores the subset |
 | A transform without an inverse, such as a scale of zero | Skips the instance, the light, or the camera |
+| Lights and cameras inside a prototype of a point instancer | Skips the light or the camera |
 | Disk, cylinder, and mesh lights | Skips the light. A mesh with a light stays as a mesh |
 | A sphere light with radius 0, or a rectangle light with a side of 0 | Skips the light |
 | Dome lights with another texture format | Skips the light |
-| Textures of rectangle lights, portals of dome lights, shaping, shadow settings, `treatAsPoint`, and the diffuse and specular multipliers | Ignores the setting, and warns only when it differs from its default |
+| Textures of rectangle lights, portals of dome lights, light filters, light linking, shaping, shadow settings, `treatAsPoint`, and the diffuse and specular multipliers | Ignores the setting, and warns only when it differs from its default |
+| Connected inputs of a light | Ignores the connection |
+| A material without a usable surface shader, such as one whose shader holds its own source code | Uses the default material |
 | A material input of a type that `Value` lacks | Leaves out the input |
+| Several connections on one attribute of a material | Follows the first valid one |
+| Connected displacement and volume outputs of a material, universal or for the render context `mtlx` | Ignores the output |
+| An authored colour space other than linear Rec. 709, unless it marks values that are not colours | Keeps the value. All images of a scene, including those of dome lights, share one warning, which holds the number of files and the path of the first |
 | Orthographic cameras | Skips the camera |
-| Skinning and blend shapes | Reads the mesh in its authored pose |
-| `.mtlx` files and UDIM textures | Leaves out the material or the input |
+| `clippingPlanes`, `exposure`, `exposure:iso`, `exposure:time`, `exposure:fStop`, and `exposure:responsivity` of a camera | Ignores the setting, and warns only when it differs from its default |
+| Skinning and blend shapes (SCN-97) | Reads the prim in its authored pose |
+| Models that `model:drawMode` replaces with a simpler shape (SCN-98) | Reads the full geometry. All replaced models of a scene share one warning, which holds the number of models and the path of the first |
+| `.mtlx` files | Leaves out the materials of the file |
+| UDIM textures | Leaves out the input, or the dome light |
 
-SCN-58. Primvars other than `st` and the normals are dropped without a diagnostic, because a file usually has many that no renderer needs. Motion samples and the shutter times are also dropped without one until motion blur exists.
+SCN-96. The reader enables the features `media`, `physics`, `proc`, `render`, and `ui` of `openusd-schemas` only to recognize the types of their prims. A prim of a known type that draws nothing, such as a physics joint, gives no warning.
+
+SCN-97. The reader warns about skinning only where UsdSkel would deform or move the prim, which can be a mesh, a light, or a point instancer. UsdSkel does so when all these conditions hold:
+
+- The prim lies below a `SkelRoot`.
+- The prim is bound to a valid skeleton.
+- The prim has joint indices and joint weights, or it is a mesh with blend shapes and their targets. On a prim other than a mesh, the joint indices have the interpolation `constant`.
+
+A prim inherits the skeleton, the joint indices, and the joint weights only from ancestors that apply `SkelBindingAPI`, up to the outermost `SkelRoot`. It never inherits blend shapes. An ancestor that is not imageable, or that UsdSkel could itself deform or move, stops the inheritance. A mesh, light, or point instancer that native instances share gives one warning.
+
+SCN-98. The draw mode of a prim is the `model:drawMode` of the nearest prim, itself or an ancestor, that belongs to the model hierarchy and authors a value other than `inherited`. Without such a prim, it is `default`.
+
+Any other draw mode replaces a model when `model:applyDrawMode` is true. When that attribute is not authored, it replaces only a model of the kind `component`. The attribute counts only on a prim that applies `GeomModelAPI`, but `model:drawMode` counts without it.
+
+OpenUSD has two implementations that differ when `model:applyDrawMode` is false. The reader follows the documentation of the schema, in which false keeps the full geometry.
+
+The reader does not count a model inside a replaced one, an invisible model, or a model with the purpose `guide` or `proxy`. One limit remains: when a point instancer lies in a replaced model but its prototypes lie outside it, the reader still counts the replaced models among those prototypes.
+
+SCN-58. Primvars other than `st` and the normals are dropped without a diagnostic, because a file usually has many that no renderer needs. This includes `displayColor` on a mesh without a material. Motion samples and the shutter times are also dropped without one until motion blur exists.
 
 ### 5.5. Assets
 
@@ -637,7 +685,7 @@ SCN-41. `read_scene` returns an `Error` for these failures, in both modes except
 | `InvalidPath` | The path of the root file is not valid UTF-8, which `openusd` requires |
 | `Syntax` | The root file is malformed |
 | `UnsupportedFormat` | The root file is not a USD file |
-| `InvalidOptions` | A directory in `asset_roots` does not exist |
+| `InvalidOptions` | An entry of `asset_roots` is not an existing directory |
 | `LimitExceeded` | A limit of Section 5.7 other than `max_diagnostics` was exceeded |
 | `InvalidScene` | `Strict` found at least one diagnostic of severity `Error` |
 
@@ -665,11 +713,11 @@ SCN-43. The limits have these defaults, and a value equal to its limit is allowe
 | Limit | Default | Counts |
 | --- | --- | --- |
 | `max_file_bytes` | 4 GiB | The size of one file |
-| `max_total_file_bytes` | 16 GiB | The size of all files that the reader opens |
+| `max_total_file_bytes` | 16 GiB | The size of all files that the reader opens, with each file counted once |
 | `max_scene_bytes` | 8 GiB | The arrays and image bytes of the resulting scene |
 | `max_prims` | 10,000,000 | The prims that the walk visits |
-| `max_instances` | 10,000,000 | The instances of the resulting scene |
-| `max_depth` | 256 | Nested prims, and nested point instancers |
+| `max_instances` | 10,000,000 | The instances of the resulting scene and, as a separate count, the copies that the reader prepares inside prototypes |
+| `max_depth` | 256 | Nested prims, nested point instancers, and the connections in a chain between material interfaces, each as a separate count |
 | `max_diagnostics` | 1,000 | The diagnostics kept (SCN-68). This limit does not end the read |
 
 SCN-63. The reader checks each count before it allocates memory for it, with checked arithmetic. These cases produce a diagnostic of the kind `InvalidData` and leave out the prim:
@@ -678,9 +726,8 @@ SCN-63. The reader checks each count before it allocates memory for it, with che
 - Counts whose sum differs from the number of indices, or overflows.
 - A primvar whose length does not fit its interpolation.
 - A number that is not finite, or that is outside the ranges of SCN-53 and not covered by Section 5.4.
-- A cycle in the connections of a material. The affected meshes use the default material.
 
-SCN-64. `openusd` reports a cycle of references as a composition diagnostic and drops the reference that closes it. The reader maps that to the kind `Composition`.
+SCN-64. `openusd` reports a cycle of references as a composition diagnostic and drops the reference that closes it. It also stops at 100 levels of composition arcs and reports that as a cycle. The reader maps both to the kind `Composition`, and its message names both causes.
 
 ## 6. Tests
 
@@ -699,7 +746,7 @@ SCN-44. The tests have these layers:
 
 SCN-45. A Python script reads each conformance scene with the package `usd-core` and writes the expected scene as JSON, which is committed. The script triangulates and flattens primvars itself, so it shares no code with the reader. The tests compare numbers within a tolerance.
 
-SCN-70. A `just` recipe regenerates the files, and it pins the version of `usd-core`. CI only compares, so it does not need Python bindings of USD.
+SCN-70. The recipe `just update-usd-scenes` writes the JSON files and the binary forms of the scenes again, and it pins the version of `usd-core`. CI only compares, so it does not need Python bindings of USD.
 
 SCN-46. Each conformance scene exists as `.usda`, `.usdc`, and `.usdz`, and is read at the default time and at a time code between two samples. The mutation tests use a fixed seed, so a failure repeats. A mutated file that caused a defect joins the malformed files.
 

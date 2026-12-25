@@ -14,12 +14,16 @@ allow = [
     "ISC",
     "MIT",
     "Unicode-3.0",
+    "Zlib",
 ]
 exceptions = [
     { crate = "soma-render", allow = [
         "GPL-3.0-or-later",
     ] },
     { crate = "soma-render-cli", allow = [
+        "GPL-3.0-or-later",
+    ] },
+    { crate = "soma-render-usd", allow = [
         "GPL-3.0-or-later",
     ] },
 ]
@@ -33,7 +37,11 @@ multiple-versions = "deny"
 multiple-versions-include-dev = true
 wildcards = "deny"
 allow-wildcard-paths = false
-skip = []
+skip = [
+    { crate = "syn@2", reason = "derive_more, strum and zerocopy, below openusd, still use version 2" },
+    { crate = "windows-link@0.2", reason = "openusd and zip require different versions of windows-sys" },
+    { crate = "windows-sys@0.61", reason = "openusd and zip require different versions of windows-sys" },
+]
 
 [sources]
 unknown-registry = "deny"

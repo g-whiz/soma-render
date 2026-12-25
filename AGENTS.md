@@ -37,11 +37,11 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds two unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. Its private module `render` computes spectra and loads the albedo tables of the specular lobe, and only tests use it. `soma-render-cli` has the tool `soma` with the command `soma devices`.
+As of 2026-12-25, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. Its private module `render` computes spectra and loads the albedo tables of the specular lobe, and only tests use it. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. `soma-render-cli` has the tool `soma` with the command `soma devices`.
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
-These do not exist: a README, a kernel of the renderer, a USD reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, a kernel of the renderer, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -51,6 +51,8 @@ A change that alters what exists updates this section in the same short form, wi
 | --- | --- |
 | `crates/` | One directory for each crate of the workspace |
 | `crates/soma-render/slang/soma/` | The Slang sources that the library embeds |
+| `crates/soma-render-usd/tests/data/scenes/` | The test scenes of the USD reader, with the binary forms and the expected results that `just update-usd-scenes` writes |
+| `crates/soma-render-usd/third-party/` | The licence texts for the OpenUSD code in `openusd` and `openusd-schemas` |
 | `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |
 | `docs/design/roadmap.md` | The milestones and the Octane parity track |
 | `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |

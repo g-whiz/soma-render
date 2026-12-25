@@ -1,0 +1,1510 @@
+{
+ "12": {
+  "cameras": [],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.6000000238418579
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Inherits",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Own",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     },
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.6000000238418579
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       2.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      1,
+      1,
+      0,
+      1
+     ],
+     "source_faces": [
+      0,
+      0,
+      1,
+      2
+     ],
+     "uvs": null
+    },
+    "name": "/World/Parts",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Group/Collected",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.6000000238418579
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Group/Excluded",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Strong/Overruled",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [],
+  "metres_per_unit": 1.0,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Y"
+ },
+ "default": {
+  "cameras": [],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.3499999940395355
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Inherits",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Own",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     },
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.3499999940395355
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       2.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       1.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      1,
+      1,
+      0,
+      1
+     ],
+     "source_faces": [
+      0,
+      0,
+      1,
+      2
+     ],
+     "uvs": null
+    },
+    "name": "/World/Parts",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Group/Collected",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Reader": {
+        "definition": "UsdPrimvarReader_float2",
+        "inputs": {
+         "varname": {
+          "text": "st"
+         }
+        }
+       },
+       "Surface": {
+        "definition": "UsdPreviewSurface",
+        "inputs": {
+         "diffuseColor": {
+          "node": "Tex",
+          "output": "rgb"
+         },
+         "metallic": {
+          "float": 1.0
+         },
+         "normal": {
+          "vec3": [
+           0.0,
+           0.0,
+           1.0
+          ]
+         },
+         "roughness": {
+          "float": 0.3499999940395355
+         }
+        }
+       },
+       "Tex": {
+        "definition": "UsdUVTexture",
+        "inputs": {
+         "file": {
+          "image": {
+           "name": "checker.png",
+           "size": 75
+          }
+         },
+         "scale": {
+          "vec4": [
+           1.0,
+           0.5,
+           0.5,
+           1.0
+          ]
+         },
+         "sourceColorSpace": {
+          "text": "sRGB"
+         },
+         "st": {
+          "node": "Reader",
+          "output": "result"
+         },
+         "wrapS": {
+          "text": "repeat"
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "surface"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Group/Excluded",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "element": null,
+    "materials": [
+     {
+      "nodes": {
+       "Mul": {
+        "definition": "ND_multiply_color3",
+        "inputs": {
+         "in1": {
+          "color": [
+           0.20000000298023224,
+           0.4000000059604645,
+           0.6000000238418579
+          ]
+         },
+         "in2": {
+          "color": [
+           0.5,
+           0.5,
+           0.5
+          ]
+         }
+        }
+       },
+       "Surface": {
+        "definition": "ND_open_pbr_surface_surfaceshader",
+        "inputs": {
+         "base_color": {
+          "node": "Mul",
+          "output": "out"
+         },
+         "base_metalness": {
+          "float": 0.25
+         },
+         "coat_weight": {
+          "float": 0.5
+         },
+         "samples": {
+          "int": 3
+         },
+         "specular_ior": {
+          "float": 1.4500000476837158
+         },
+         "thin_walled": {
+          "bool": true
+         }
+        }
+       }
+      },
+      "surface": {
+       "node": "Surface",
+       "output": "out"
+      }
+     }
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Strong/Overruled",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [],
+  "metres_per_unit": 1.0,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Y"
+ }
+}
