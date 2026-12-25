@@ -76,6 +76,7 @@ mod error;
 pub mod gpu;
 pub mod math;
 mod node;
+mod render;
 pub mod scene;
 
 pub use error::{Error, ErrorKind, Result};

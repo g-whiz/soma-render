@@ -217,6 +217,11 @@ test:
 test-gpu:
     CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile gpu --no-tests=fail
 
+# Compute the tables of the specular albedo again and write them to the source tree
+[group('rust')]
+update-specular-albedo:
+    cargo nextest run --package soma-render --lib --release --run-ignored only -E 'test(=render::albedo::generate::write_tables)'
+
 # Check licences, security advisories, duplicate crates, and crate sources with cargo-deny, which needs network access
 [group('checks')]
 check-deny:

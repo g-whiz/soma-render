@@ -37,7 +37,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds two unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. `soma-render-cli` has the tool `soma` with the command `soma devices`.
+As of 2026-12-25, the workspace holds two unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. Its private module `render` computes spectra and loads the albedo tables of the specular lobe, and only tests use it. `soma-render-cli` has the tool `soma` with the command `soma devices`.
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 

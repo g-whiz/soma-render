@@ -1,6 +1,6 @@
 use crate::{Error, ErrorKind, Result};
 
-pub(super) fn require(is_met: bool, operation: &'static str, problem: &str) -> Result<()> {
+pub(crate) fn require(is_met: bool, operation: &'static str, problem: &str) -> Result<()> {
     if is_met {
         Ok(())
     } else {
