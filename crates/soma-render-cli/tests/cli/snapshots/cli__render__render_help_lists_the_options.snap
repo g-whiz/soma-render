@@ -1,0 +1,25 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: "transcript(&soma(&[\"render\", \"--help\"]).output().unwrap())"
+---
+status: 0
+--- stdout
+Render a USD scene to an EXR file
+
+Usage: soma render [OPTIONS] --output <FILE> --aov <NAMES> <SCENE>
+
+Arguments:
+  <SCENE>  The USD file with the scene
+
+Options:
+      --output <FILE>     The EXR file to write, which replaces an existing file
+      --aov <NAMES>       The channels to write, separated by commas [possible values: depth, normal-geometric]
+      --camera <NAME>     The prim path of the camera, which is needed when the scene has several
+      --resolution <WxH>  The width and the height of the image in pixels [default: 1280x720]
+      --time <CODE>       The time code at which animated values are read [default: the values without animation]
+      --lenient           Leave out broken content of the scene instead of failing
+      --asset-root <DIR>  Another directory from which the scene can open files, which can be repeated
+      --adapter <TEXT>    A part of the name of the GPU to use, as `soma devices` prints it
+  -h, --help              Print help
+--- stderr
+--- end

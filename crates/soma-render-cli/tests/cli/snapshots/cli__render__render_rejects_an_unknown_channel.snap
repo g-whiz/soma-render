@@ -1,0 +1,14 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'depht' for '--aov <NAMES>'
+  [possible values: depth, normal-geometric]
+
+  tip: a similar value exists: 'depth'
+
+For more information, try '--help'.
+--- end

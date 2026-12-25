@@ -16,9 +16,11 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 soma-render.workspace = true
+soma-render-usd.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

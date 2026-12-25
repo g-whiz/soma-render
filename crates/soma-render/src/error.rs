@@ -30,8 +30,18 @@ pub enum ErrorKind {
     NoGpu,
     /// The GPU lacks a feature that the renderer needs.
     GpuUnsupported,
+    /// The GPU does not provide the memory that the scene and the image need.
+    OutOfGpuMemory,
     /// The GPU or its driver failed in a way that no other kind describes.
     GpuFailure,
+    /// The scene has more instances, points, or triangles than a GPU can
+    /// address.
+    SceneTooLarge,
+    /// The camera, the size, or the channels of the image to render are not
+    /// usable.
+    InvalidRenderTarget,
+    /// The image was read before the first pass was complete.
+    NoCompletePass,
     /// The renderer cannot write its Slang files to a temporary directory.
     TemporaryFiles,
     /// The path, the type name, or the code of a Slang file from a user is
@@ -40,6 +50,8 @@ pub enum ErrorKind {
     /// A shader of the renderer does not compile, which is a defect of this
     /// crate.
     Shader,
+    /// An image file cannot be written.
+    Output,
 }
 
 /// The error type of every fallible function of this crate.

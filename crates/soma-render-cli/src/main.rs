@@ -7,6 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use soma_render::ErrorKind;
+use soma_render::gpu::AdapterKind;
+
+mod render;
 
 /// Render scenes with the path tracer Soma Render
 #[derive(Parser)]
@@ -18,13 +21,18 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print the name of each GPU on a line of its own
+    /// Print the name of each GPU on a line of its own, and mark software renderers
     Devices,
+    /// Render a USD scene to an EXR file
+    Render(render::RenderArguments),
 }
 
 #[derive(Debug)]
 enum Failure {
     Renderer(soma_render::Error),
+    Scene(soma_render_usd::Error),
+    SoftwareRenderer(String),
+    Usage(String),
     Output(io::Error),
 }
 
@@ -32,6 +40,10 @@ impl Failure {
     fn exit_status(&self) -> u8 {
         match self {
             Self::Renderer(error) => exit_status(error.kind()),
+            Self::Scene(error) if error.kind() == soma_render_usd::ErrorKind::InvalidOptions => 2,
+            Self::Scene(_) => 1,
+            Self::SoftwareRenderer(_) => 3,
+            Self::Usage(_) => 2,
             Self::Output(_) => 4,
         }
     }
@@ -39,8 +51,12 @@ impl Failure {
 
 fn exit_status(kind: ErrorKind) -> u8 {
     match kind {
-        ErrorKind::NoGpu | ErrorKind::GpuUnsupported | ErrorKind::GpuFailure => 3,
-        ErrorKind::TemporaryFiles => 4,
+        ErrorKind::InvalidRenderTarget => 2,
+        ErrorKind::NoGpu
+        | ErrorKind::GpuUnsupported
+        | ErrorKind::OutOfGpuMemory
+        | ErrorKind::GpuFailure => 3,
+        ErrorKind::TemporaryFiles | ErrorKind::Output => 4,
         ErrorKind::Shader => 5,
         _ => 1,
     }
@@ -50,6 +66,12 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Renderer(error) => error.fmt(f),
+            Self::Scene(error) => error.fmt(f),
+            Self::SoftwareRenderer(name) => write!(
+                f,
+                "the default GPU `{name}` is a software renderer, which runs on the processor and is slow. The driver of a hardware GPU may not have loaded. To use the software renderer, name it with --adapter"
+            ),
+            Self::Usage(problem) => f.write_str(problem),
             Self::Output(_) => f.write_str("cannot write to standard output"),
         }
     }
@@ -59,6 +81,8 @@ impl StdError for Failure {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Renderer(error) => error.source(),
+            Self::Scene(error) => error.source(),
+            Self::SoftwareRenderer(_) | Self::Usage(_) => None,
             Self::Output(error) => Some(error),
         }
     }
@@ -86,6 +110,7 @@ fn run() -> Result<ExitCode, Failure> {
     };
     match arguments.command {
         Command::Devices => devices()?,
+        Command::Render(arguments) => render::render(arguments)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -101,10 +126,14 @@ fn print_message(message: &clap::Error) -> Result<ExitCode, Failure> {
 }
 
 fn devices() -> Result<(), Failure> {
-    let names = soma_render::gpu::adapter_names().map_err(Failure::Renderer)?;
+    let adapters = soma_render::gpu::adapters().map_err(Failure::Renderer)?;
     let mut output = io::stdout().lock();
-    for name in names {
-        writeln!(output, "{name}").map_err(Failure::Output)?;
+    for adapter in adapters {
+        let label = match adapter.kind {
+            AdapterKind::Hardware => "",
+            AdapterKind::Software => " (software renderer)",
+        };
+        writeln!(output, "{}{label}", adapter.name).map_err(Failure::Output)?;
     }
     output.flush().map_err(Failure::Output)
 }
@@ -115,6 +144,9 @@ fn report(output: &mut impl io::Write, failure: &Failure) -> io::Result<()> {
     while let Some(error) = source {
         writeln!(output, "caused by: {error}")?;
         source = error.source();
+    }
+    if let Failure::Scene(error) = failure {
+        render::write_diagnostics(output, error.diagnostics(), error.dropped())?;
     }
     Ok(())
 }
@@ -138,16 +170,25 @@ mod tests {
             (ErrorKind::StillReferenced, 1),
             (ErrorKind::TooLarge, 1),
             (ErrorKind::InvalidNode, 1),
+            (ErrorKind::SceneTooLarge, 1),
+            (ErrorKind::InvalidRenderTarget, 2),
             (ErrorKind::NoGpu, 3),
+            (ErrorKind::OutOfGpuMemory, 3),
             (ErrorKind::GpuUnsupported, 3),
             (ErrorKind::GpuFailure, 3),
             (ErrorKind::TemporaryFiles, 4),
+            (ErrorKind::Output, 4),
             (ErrorKind::Shader, 5),
         ] {
             assert_eq!(exit_status(kind), status, "{kind:?}");
         }
         let output = Failure::Output(io::Error::other("the disk is full"));
         assert_eq!(output.exit_status(), 4);
+        assert_eq!(Failure::Usage("no camera".into()).exit_status(), 2);
+        assert_eq!(
+            Failure::SoftwareRenderer("llvmpipe".into()).exit_status(),
+            3
+        );
     }
 
     #[test]

@@ -19,16 +19,23 @@ fn devices_without_a_driver_reports_that_no_gpu_was_found() {
 }
 
 mod gpu {
+    use soma_render::gpu::{AdapterKind, adapters};
+
     use crate::common::soma;
 
     #[test]
-    fn gpu_devices_prints_one_name_on_each_line() {
+    fn gpu_devices_prints_one_name_on_each_line_and_marks_software() {
         let output = soma(&["devices"]).output().unwrap();
         let names = String::from_utf8(output.stdout).unwrap();
 
         assert_eq!(output.status.code(), Some(0));
-        let expected = soma_render::gpu::adapter_names().unwrap().join("\n") + "\n";
-        assert_eq!(names, expected);
+        let adapters = adapters().unwrap();
+        assert_eq!(names.lines().count(), adapters.len());
+        for (line, adapter) in names.lines().zip(adapters) {
+            let label = line.strip_prefix(&adapter.name).unwrap();
+            let is_software = adapter.kind == AdapterKind::Software;
+            assert_eq!(label == " (software renderer)", is_software, "{line}");
+        }
         assert_eq!(output.stderr, b"");
     }
 }

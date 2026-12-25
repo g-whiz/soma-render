@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value '0x10' for '--resolution <WxH>': it is not two whole numbers above zero, such as 1280x720
+
+For more information, try '--help'.
+--- end

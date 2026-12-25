@@ -24,6 +24,6 @@ const _: () = assert!(usize::BITS >= u32::BITS);
     clippy::expect_used,
     reason = "the assertion above stops the build on a target where a u32 does not fit"
 )]
-pub(super) fn to_index(value: u32) -> usize {
+pub(crate) fn to_index(value: u32) -> usize {
     usize::try_from(value).expect("internal error: a usize holds every u32")
 }

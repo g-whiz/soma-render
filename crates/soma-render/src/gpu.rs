@@ -1,18 +1,19 @@
 //! The graphics processing unit (GPU) that renders.
 //!
 //! Create one [`GpuContext`] for a program and use it for every render,
-//! because creating one can take seconds. [`adapter_names`] lists the GPUs to
+//! because creating one can take seconds. [`adapters`] lists the GPUs to
 //! choose from, and [`GpuOptions`] says which one to use.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::marker::PhantomData;
 
+use slang_rhi::AdapterType;
 use slango::{AdapterSelection, Device, DeviceOptions, DeviceType};
 
 use crate::{Error, ErrorKind, Result};
 
-mod kernel;
+pub(crate) mod kernel;
 
 const CREATE: &str = "create the GPU context";
 const LIST: &str = "list the GPUs";
@@ -32,7 +33,7 @@ const UNLISTED: &str = "the graphics library failed";
 #[non_exhaustive]
 pub struct GpuOptions {
     /// A part of the name of the GPU to use, in the same case as in
-    /// [`adapter_names`], or `None` for the default one. When several names
+    /// [`adapters`], or `None` for the default one. When several names
     /// contain it, the first one is used.
     pub adapter: Option<String>,
 }
@@ -72,6 +73,7 @@ pub struct GpuOptions {
 /// ```
 pub struct GpuContext {
     device: Device,
+    adapter_kind: AdapterKind,
     kernels: kernel::KernelCache<slango::Module>,
     files: kernel::ShaderFiles,
     thread_bound: PhantomData<*const ()>,
@@ -116,8 +118,10 @@ impl GpuContext {
             support.acceleration_structures(),
             support.ray_queries(),
         )?;
+        let adapter_kind = kind_of(device.adapter_name(), &adapters()?);
         Ok(Self {
             device,
+            adapter_kind,
             kernels: kernel::KernelCache::new(),
             files,
             thread_bound: PhantomData,
@@ -133,6 +137,19 @@ impl GpuContext {
     pub fn adapter_name(&self) -> &str {
         self.device.adapter_name()
     }
+
+    /// Returns whether the GPU is hardware or a program.
+    ///
+    /// Use it to warn a person, because the default GPU of the system can be a
+    /// software renderer when the driver of the hardware does not load.
+    #[must_use]
+    pub fn adapter_kind(&self) -> AdapterKind {
+        self.adapter_kind
+    }
+
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
 }
 
 impl fmt::Debug for GpuContext {
@@ -143,10 +160,34 @@ impl fmt::Debug for GpuContext {
     }
 }
 
-/// Returns the name of each GPU of the machine, in the order in which
+/// One GPU of the machine, from [`adapters`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Adapter {
+    /// The name, as the driver reports it, for [`GpuOptions::adapter`].
+    pub name: String,
+    /// Whether the GPU is hardware or a program.
+    pub kind: AdapterKind,
+}
+
+/// Whether an [`Adapter`] is hardware or a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a GPU either is hardware or is imitated by software"
+)]
+pub enum AdapterKind {
+    /// The GPU is hardware, or its driver does not say what it is.
+    Hardware,
+    /// A program imitates a GPU on the processor of the computer, which is much
+    /// slower.
+    Software,
+}
+
+/// Returns each GPU of the machine, in the order in which
 /// [`GpuOptions::adapter`] searches them.
 ///
-/// Use it to let a person choose a GPU. The result has at least one name. A
+/// Use it to let a person choose a GPU. The result has at least one GPU. A
 /// software implementation of a GPU is listed too, when the machine has one.
 ///
 /// # Examples
@@ -154,8 +195,8 @@ impl fmt::Debug for GpuContext {
 /// This example needs a GPU driver, so it is compiled but not run:
 ///
 /// ```no_run
-/// for name in soma_render::gpu::adapter_names()? {
-///     println!("{name}");
+/// for adapter in soma_render::gpu::adapters()? {
+///     println!("{}: {:?}", adapter.name, adapter.kind);
 /// }
 /// # Ok::<(), soma_render::Error>(())
 /// ```
@@ -167,19 +208,45 @@ impl fmt::Debug for GpuContext {
 /// - [`ErrorKind::NoGpu`] when no GPU is found, because the machine has none
 ///   or because its driver does not load. The two cases look the same here.
 /// - [`ErrorKind::GpuFailure`] when the graphics library cannot list the GPUs.
-pub fn adapter_names() -> Result<Vec<String>> {
-    require_names(Device::adapter_names(DeviceType::Platform))
+pub fn adapters() -> Result<Vec<Adapter>> {
+    let platform = if cfg!(windows) {
+        slang_rhi::DeviceType::D3d12
+    } else {
+        slang_rhi::DeviceType::Vulkan
+    };
+    let listed = slang_rhi::adapters(platform).map(|adapters| {
+        let describe = |adapter: &slang_rhi::Adapter| Adapter {
+            name: adapter.name().to_owned(),
+            kind: match adapter.adapter_type() {
+                AdapterType::Software => AdapterKind::Software,
+                _ => AdapterKind::Hardware,
+            },
+        };
+        adapters.iter().map(describe).collect()
+    });
+    require_adapters(listed)
 }
 
-fn require_names<E: StdError + 'static>(
-    listed: std::result::Result<Vec<String>, E>,
-) -> Result<Vec<String>> {
-    let names = listed
+fn require_adapters<E: StdError + 'static>(
+    listed: std::result::Result<Vec<Adapter>, E>,
+) -> Result<Vec<Adapter>> {
+    let adapters = listed
         .map_err(|error| Error::new(ErrorKind::GpuFailure, LIST, UNLISTED).caused_by(&error))?;
-    if names.is_empty() {
+    if adapters.is_empty() {
         return Err(Error::new(ErrorKind::NoGpu, LIST, NONE_FOUND));
     }
-    Ok(names)
+    Ok(adapters)
+}
+
+fn kind_of(name: &str, adapters: &[Adapter]) -> AdapterKind {
+    let is_hardware = adapters
+        .iter()
+        .any(|adapter| adapter.name == name && adapter.kind == AdapterKind::Hardware);
+    if is_hardware {
+        AdapterKind::Hardware
+    } else {
+        AdapterKind::Software
+    }
 }
 
 fn creation_error(adapter: Option<&str>, error: &slango::Error) -> Error {
@@ -228,7 +295,9 @@ mod tests {
     use std::error::Error as StdError;
     use std::io;
 
-    use super::{check_features, creation_failure, require_names};
+    use super::{
+        Adapter, AdapterKind, check_features, creation_failure, kind_of, require_adapters,
+    };
     use crate::ErrorKind;
 
     #[test]
@@ -250,27 +319,49 @@ mod tests {
     }
 
     #[test]
-    fn require_names_tells_an_empty_list_from_a_failed_one() {
-        let names = vec!["Example".to_owned()];
+    fn require_adapters_tells_an_empty_list_from_a_failed_one() {
+        let adapters = vec![Adapter {
+            name: "Example".to_owned(),
+            kind: AdapterKind::Hardware,
+        }];
         assert_eq!(
-            require_names(Ok::<_, io::Error>(names.clone())).unwrap(),
-            names
+            require_adapters(Ok::<_, io::Error>(adapters.clone())).unwrap(),
+            adapters
         );
 
-        let empty = require_names(Ok::<_, io::Error>(Vec::new())).unwrap_err();
+        let empty = require_adapters(Ok::<_, io::Error>(Vec::new())).unwrap_err();
         assert_eq!(empty.kind(), ErrorKind::NoGpu);
         assert_eq!(
             empty.to_string(),
             "cannot list the GPUs: no GPU was found, or the driver of the GPU does not load"
         );
 
-        let failed = require_names(Err(io::Error::other("no instance"))).unwrap_err();
+        let failed = require_adapters(Err(io::Error::other("no instance"))).unwrap_err();
         assert_eq!(failed.kind(), ErrorKind::GpuFailure);
         assert_eq!(
             failed.to_string(),
             "cannot list the GPUs: the graphics library failed"
         );
         assert_eq!(failed.source().unwrap().to_string(), "no instance");
+    }
+
+    #[test]
+    fn kind_of_takes_an_adapter_for_hardware_only_when_the_list_says_so() {
+        let adapters = [
+            ("Example", AdapterKind::Hardware),
+            ("llvmpipe", AdapterKind::Software),
+        ]
+        .map(|(name, kind)| Adapter {
+            name: name.to_owned(),
+            kind,
+        });
+        for (name, kind) in [
+            ("Example", AdapterKind::Hardware),
+            ("llvmpipe", AdapterKind::Software),
+            ("other", AdapterKind::Software),
+        ] {
+            assert_eq!(kind_of(name, &adapters), kind, "{name}");
+        }
     }
 
     #[test]
@@ -343,10 +434,8 @@ mod tests {
     }
 
     mod gpu {
-        use slang_rhi::{AdapterType, DeviceType};
-
         use crate::ErrorKind;
-        use crate::gpu::{GpuContext, GpuOptions, adapter_names};
+        use crate::gpu::{AdapterKind, GpuContext, GpuOptions, adapters};
 
         #[test]
         fn gpu_new_uses_hardware_unless_software_is_allowed() {
@@ -354,18 +443,7 @@ mod tests {
 
             let context = GpuContext::new(&GpuOptions::default()).unwrap();
             let name = context.adapter_name();
-            let api = if cfg!(windows) {
-                DeviceType::D3d12
-            } else {
-                DeviceType::Vulkan
-            };
-            let software = slang_rhi::adapters(api)
-                .unwrap()
-                .iter()
-                .find(|adapter| adapter.name() == name)
-                .unwrap()
-                .adapter_type()
-                == AdapterType::Software;
+            let software = context.adapter_kind() == AdapterKind::Software;
 
             let kind = if software { "software renderer" } else { "GPU" };
             println!("the GPU tests run on the {kind} `{name}`");
@@ -379,7 +457,8 @@ mod tests {
         fn gpu_new_uses_the_adapter_with_a_matching_name() {
             let default = GpuContext::new(&GpuOptions::default()).unwrap();
             let name = default.adapter_name().to_owned();
-            assert!(adapter_names().unwrap().contains(&name), "{name}");
+            let listed = adapters().unwrap();
+            assert!(listed.iter().any(|adapter| adapter.name == name), "{name}");
 
             let options = GpuOptions {
                 adapter: Some(name.clone()),

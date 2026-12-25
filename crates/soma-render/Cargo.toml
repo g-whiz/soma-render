@@ -10,13 +10,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+exr.workspace = true
+slang-rhi.workspace = true
 slango.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 slang-compiler.workspace = true
-slang-rhi.workspace = true
 
 [lints]
 workspace = true
