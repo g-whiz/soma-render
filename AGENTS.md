@@ -37,11 +37,11 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. It can load a kernel together with a node file, but only its tests do so, and it renders nothing. Its private module `render` computes spectra and loads the albedo tables of the specular lobe, and only tests use it. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. `soma-render-cli` has the tool `soma` with the command `soma devices`.
+As of 2026-12-25, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` renders the channels `depth` and `normal-geometric` with the debug kernel, and its module `output` writes them to an EXR file. Only tests use the code for spectra, for the albedo tables of the specular lobe, and for node files. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. `soma-render-cli` has the tool `soma` with the commands `soma devices` and `soma render`.
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
-These do not exist: a README, a kernel of the renderer, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, the path tracer, rendering of materials and lights, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
