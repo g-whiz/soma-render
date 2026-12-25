@@ -212,6 +212,20 @@ check-doctest:
 test:
     CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile default --no-tests=warn
 
+# Write the expected scenes and the binary forms of the USD test scenes again with C++ OpenUSD, which needs network access and Python 3.13 on x86-64 Linux
+[group('rust')]
+update-usd-scenes:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    wheel_url="https://files.pythonhosted.org/packages/49/d0/aade15c70521eb0e87b9e8b0ffbe2024633b37f7243d1b98482fc9fb6ec6/usd_core-26.11-cp313-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+    wheel_sha256="da42ec136033a69975655b44c65c75c6a494ddc8f1e6a52d57cb7cd2dc4603a8"
+    work="$(mktemp -d)"
+    trap 'rm -rf -- "${work}"' EXIT
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "${work}/usd-core.whl" "${wheel_url}"
+    printf '%s  %s\n' "${wheel_sha256}" "${work}/usd-core.whl" | sha256sum --check --strict -
+    python3 -I -m zipfile --extract "${work}/usd-core.whl" "${work}/usd-core"
+    python3 -I scripts/update-usd-scenes "${work}/usd-core" crates/soma-render-usd/tests/data/scenes
+
 # Check licences, security advisories, duplicate crates, and crate sources with cargo-deny, which needs network access
 [group('checks')]
 check-deny:

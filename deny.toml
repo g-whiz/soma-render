@@ -8,8 +8,15 @@ unused-ignored-advisory = "deny"
 ignore = []
 
 [licenses]
-allow = ["MIT"]
-exceptions = [{ crate = "soma-render", allow = ["GPL-3.0-or-later"] }]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]
+exceptions = [
+    { crate = "soma-render", allow = [
+        "GPL-3.0-or-later",
+    ] },
+    { crate = "soma-render-usd", allow = [
+        "GPL-3.0-or-later",
+    ] },
+]
 confidence-threshold = 0.8
 include-dev = true
 unused-allowed-license = "deny"
@@ -20,7 +27,11 @@ multiple-versions = "deny"
 multiple-versions-include-dev = true
 wildcards = "deny"
 allow-wildcard-paths = false
-skip = []
+skip = [
+    { crate = "syn@2", reason = "derive_more, strum and zerocopy, below openusd, still use version 2" },
+    { crate = "windows-link@0.2", reason = "openusd and zip require different versions of windows-sys" },
+    { crate = "windows-sys@0.61", reason = "openusd and zip require different versions of windows-sys" },
+]
 
 [sources]
 unknown-registry = "deny"

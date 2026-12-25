@@ -37,9 +37,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds one crate, `soma-render`, an unpublished library with the scene model in its modules `math` and `scene`. It has no renderer code, and its only dependency is `proptest`, for tests. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+As of 2026-12-25, the workspace holds two unpublished libraries. `soma-render` has the scene model in its modules `math` and `scene`, and its only dependency is `proptest`, for tests. `soma-render-usd` reads USD files into that model with the crates `openusd` and `openusd-schemas`. There is no renderer code. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
-These do not exist: a README, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, a command-line tool, a MaterialX reader, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -48,6 +48,8 @@ A change that alters what exists updates this section in the same short form, wi
 | Path | Contents |
 | --- | --- |
 | `crates/` | One directory for each crate of the workspace |
+| `crates/soma-render-usd/tests/data/scenes/` | The test scenes of the USD reader, with the binary forms and the expected results that `just update-usd-scenes` writes |
+| `crates/soma-render-usd/third-party/` | The licence texts for the OpenUSD code in `openusd` and `openusd-schemas` |
 | `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |
 | `docs/design/roadmap.md` | The milestones and the Octane parity track |
 | `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |

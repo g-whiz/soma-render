@@ -1,0 +1,123 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    expressionVariables = {
+        string PROP = "prop"
+    }
+    metersPerUnit = 1
+    subLayers = [
+        @./assets/base.usda@ (offset = 2; scale = 1)
+    ]
+    upAxis = "Y"
+)
+
+over "World"
+{
+    over "Ball"
+    {
+        point3f[] points = [(0, 0, 0), (3, 0, 0), (0, 3, 0)]
+    }
+
+    def Xform "Offset" (
+        prepend references = @./assets/prop.usda@ (offset = 2; scale = 2)
+    )
+    {
+        double3 xformOp:translate = (5, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def "Expression" (
+        references = @`"./assets/${PROP}.usda"`@
+    )
+    {
+        over "Looks"
+        {
+            over "Red"
+            {
+                over "Surface"
+                {
+                    color3f inputs:diffuseColor = (0, 1, 0)
+                }
+            }
+        }
+    }
+
+    def "Post" (
+        prepend payload = @./assets/post.usda@</Library/Post>
+    )
+    {
+        uniform bool doubleSided = 1
+    }
+
+    def Mesh "Styled" (
+        prepend inherits = </_class_Styled>
+        prepend specializes = </_class_Special>
+    )
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+
+    def Xform "Internal" (
+        prepend references = </World/Offset>
+    )
+    {
+        over "Tri" (
+            active = false
+        )
+        {
+        }
+    }
+
+    def Xform "Model" (
+        prepend variantSets = "shape"
+        variants = {
+            string shape = "round"
+        }
+    )
+    {
+        variantSet "shape" = {
+            "boxy" {
+                def Mesh "Geom"
+                {
+                }
+            }
+            "round" (
+                prepend variantSets = "detail"
+                variants = {
+                    string detail = "high"
+                }
+            ) {
+                def Mesh "Geom"
+                {
+                    uniform token subdivisionScheme = "none"
+                    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+                    int[] faceVertexCounts = [3]
+                    int[] faceVertexIndices = [0, 1, 2]
+                }
+                variantSet "detail" = {
+                    "high" {
+                        over "Geom"
+                        {
+                            point3f[] points = [(0, 0, 0), (4, 0, 0), (0, 4, 0)]
+                        }
+                    }
+                    "low" {
+                    }
+                }
+            }
+        }
+    }
+}
+
+class "_class_Styled"
+{
+    uniform token orientation = "leftHanded"
+}
+
+class "_class_Special"
+{
+    uniform token orientation = "rightHanded"
+    uniform token subdivisionScheme = "none"
+}
