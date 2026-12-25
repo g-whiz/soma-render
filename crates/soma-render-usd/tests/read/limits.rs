@@ -3,7 +3,7 @@ use std::fs;
 
 use soma_render_usd::{DiagnosticKind, ErrorKind, Limits, ReadOptions};
 
-use crate::common::{Files, TRIANGLE, lenient};
+use crate::common::{Files, TRIANGLE, findings, lenient, package};
 
 fn check_limit(files: &Files, name: &str, exact: impl Fn(&mut Limits, bool)) {
     let mut options = lenient();
@@ -64,12 +64,23 @@ fn max_scene_bytes_counts_arrays_and_images() {
         limits.max_scene_bytes = if fits { bytes } else { bytes - 1 };
     });
 
+    let normals =
+        "normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"faceVarying\")";
+    let subset = "def GeomSubset \"S\" { uniform token familyName = \"materialBind\"\n int[] indices = [0] }";
+    let files = Files::with_root(&triangle_with(&format!("{normals}\n{subset}")));
+    let bytes = 3 * 12 + 16 + 3 * 12 + 4;
+    check_limit(&files, "max_scene_bytes", |limits, fits| {
+        limits.max_scene_bytes = if fits { bytes } else { bytes - 1 };
+    });
+
     let files = Files::with_root(
         "def DomeLight \"A\" { asset inputs:texture:file = @./i.png@ }\ndef DomeLight \"B\" { asset inputs:texture:file = @./i.png@ }",
     );
     fs::write(files.path("i.png"), [0; 100]).unwrap();
+    let name = files.path("i.png").canonicalize().unwrap();
+    let bytes = 100 + 2 * u64::try_from(name.as_os_str().len()).unwrap();
     check_limit(&files, "max_scene_bytes", |limits, fits| {
-        limits.max_scene_bytes = if fits { 100 } else { 99 };
+        limits.max_scene_bytes = if fits { bytes } else { bytes - 1 };
     });
 }
 
@@ -215,6 +226,198 @@ fn max_depth_applies_to_connections_between_interfaces() {
     content += "float inputs:i20 = 1 }";
     let files = Files::with_root(&content);
     check_limit(&files, "max_depth", |limits, fits| {
-        limits.max_depth = if fits { 22 } else { 21 };
+        limits.max_depth = if fits { 21 } else { 20 };
     });
+}
+
+fn text_material(shader_count: usize, text: &str) -> Files {
+    let mut content = format!(
+        "def Mesh \"M\" {{ {TRIANGLE} rel material:binding = </Mat> }}\ndef Material \"Mat\" {{ token outputs:surface.connect = </Mat/S0.outputs:out>\n string inputs:t = \"{text}\"\n"
+    );
+    for shader in 0..shader_count {
+        let next = if shader + 1 < shader_count {
+            format!(
+                "token inputs:next.connect = </Mat/S{}.outputs:out>",
+                shader + 1
+            )
+        } else {
+            String::new()
+        };
+        writeln!(
+            content,
+            "def Shader \"S{shader}\" {{ uniform token info:id = \"id\"\n token outputs:out\n string inputs:t.connect = </Mat.inputs:t>\n {next} }}"
+        )
+        .unwrap();
+    }
+    Files::with_root(&(content + "}"))
+}
+
+#[test]
+fn max_scene_bytes_counts_the_texts_of_materials() {
+    let mesh = 3 * 12 + 16;
+    let names = ["/Mat", "/Mat/S0", "out", "id", "t"].concat().len();
+    let bytes = mesh + u64::try_from(names + 100).unwrap();
+    check_limit(
+        &text_material(1, &"x".repeat(100)),
+        "max_scene_bytes",
+        |limits, fits| {
+            limits.max_scene_bytes = if fits { bytes } else { bytes - 1 };
+        },
+    );
+}
+
+#[test]
+fn text_that_many_shaders_share_cannot_multiply_without_bound() {
+    let files = text_material(200, &"x".repeat(100_000));
+    let mut options = lenient();
+    options.limits.max_scene_bytes = 10_000_000;
+    let error = files.read(&options).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded);
+    assert!(error.to_string().contains("max_scene_bytes"), "{error}");
+}
+
+#[test]
+fn long_text_in_a_diagnostic_is_cut() {
+    let mut content = format!(
+        "class Mesh \"_c\" {{ {TRIANGLE} uniform token orientation = \"{}\" }}\n",
+        "x".repeat(1_000_000)
+    );
+    for prim in 0..20 {
+        writeln!(content, "def \"P{prim}\" (references = </_c>) {{ }}").unwrap();
+    }
+    writeln!(content, "def Cube \"{}\" {{ }}", "y".repeat(1_000_000)).unwrap();
+    let outcome = Files::with_root(&content).read(&lenient()).unwrap();
+    assert_eq!(outcome.diagnostics.len(), 21);
+    for diagnostic in &outcome.diagnostics {
+        assert!(diagnostic.message().len() <= 4096);
+        assert!(diagnostic.prim().unwrap().len() <= 4096);
+        assert!(diagnostic.to_string().len() <= 10_000);
+    }
+    let message = outcome.diagnostics[0].message();
+    assert!(message.contains("is not a valid orientation"), "{message}");
+}
+
+#[test]
+fn max_instances_counts_the_copies_of_an_empty_prototype() {
+    let nested = nested_instancers(2, 10).replace("class Mesh", "class Scope");
+    let files = Files::with_root(&nested);
+    check_limit(&files, "max_instances", |limits, fits| {
+        limits.max_instances = if fits { 10 } else { 9 };
+    });
+}
+
+#[test]
+fn too_many_copies_exceed_the_limit_before_their_transforms_are_read() {
+    let content = nested_instancers(1, 100).replace(
+        "point3f[] positions = [(0, 0, 0), ",
+        "point3f[] positions = [",
+    );
+    let files = Files::with_root(&content);
+    let mut options = lenient();
+    let outcome = files.read(&options).unwrap();
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [(DiagnosticKind::InvalidData, "/P")]
+    );
+    options.limits.max_instances = 99;
+    let error = files.read(&options).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded);
+}
+
+#[test]
+fn copies_that_are_masked_do_not_count() {
+    let mask = "int64[] invisibleIds = [0, 1, 2]\n int[] protoIndices";
+    let files = Files::with_root(&nested_instancers(1, 10).replacen("int[] protoIndices", mask, 1));
+    check_limit(&files, "max_instances", |limits, fits| {
+        limits.max_instances = if fits { 7 } else { 6 };
+    });
+}
+
+fn references(paths: &[&str]) -> String {
+    let mut content = String::new();
+    for (number, path) in paths.iter().enumerate() {
+        writeln!(
+            content,
+            "def \"R{number}\" (references = @{path}@</P>) {{ }}"
+        )
+        .unwrap();
+    }
+    content
+}
+
+#[test]
+fn max_total_file_bytes_counts_each_name_of_a_shared_package_entry() {
+    let layer = format!("#usda 1.0\ndef \"P\" {{ }}\n{}", " ".repeat(1000));
+    let names = ["a.usda", "b.usda", "c.usda"];
+    let files = Files::with_root(&references(&[
+        "./p.usdz[a.usda]",
+        "./p.usdz[b.usda]",
+        "./p.usdz[c.usda]",
+    ]));
+    fs::write(files.path("p.usdz"), package(&names, layer.as_bytes())).unwrap();
+    let entries = 3 * u64::try_from(layer.len()).unwrap();
+    let total = size(&files, "root.usda") + size(&files, "p.usdz") + entries;
+    check_limit(&files, "max_total_file_bytes", |limits, fits| {
+        limits.max_total_file_bytes = if fits { total } else { total - 1 };
+    });
+}
+
+#[test]
+fn max_total_file_bytes_counts_packages_inside_a_package() {
+    let layer = b"#usda 1.0\ndef \"P\" { }\n";
+    let inner = package(&["a.usda"], layer);
+    let files = Files::with_root(&references(&[
+        "./p.usdz[x.usdz[a.usda]]",
+        "./p.usdz[y.usdz[a.usda]]",
+    ]));
+    fs::write(files.path("p.usdz"), package(&["x.usdz", "y.usdz"], &inner)).unwrap();
+    let entries = 2 * u64::try_from(inner.len() + layer.len()).unwrap();
+    let total = size(&files, "root.usda") + size(&files, "p.usdz") + entries;
+    check_limit(&files, "max_total_file_bytes", |limits, fits| {
+        limits.max_total_file_bytes = if fits { total } else { total - 1 };
+    });
+}
+
+#[test]
+fn package_path_with_many_missing_levels_is_a_missing_asset() {
+    let path = format!("./p.usdz{}a.usda{}", "[x.usdz".repeat(500), "]".repeat(500));
+    let files = Files::with_root(&references(&[&path]));
+    let layer = b"#usda 1.0\ndef \"P\" { }\n";
+    fs::write(files.path("p.usdz"), package(&["a.usda"], layer)).unwrap();
+    let outcome = files.read(&lenient()).unwrap();
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [(DiagnosticKind::MissingAsset, "/R0")]
+    );
+}
+
+#[test]
+fn file_that_is_named_but_not_opened_does_not_count() {
+    let files =
+        Files::with_root("def RectLight \"L\" { asset inputs:texture:file = @./large.exr@ }");
+    fs::write(files.path("large.exr"), [0; 5000]).unwrap();
+    let mut options = lenient();
+    options.limits.max_file_bytes = 1000;
+    let outcome = files.read(&options).unwrap();
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [(DiagnosticKind::Unsupported, "/L")]
+    );
+}
+
+#[test]
+fn layer_above_a_limit_is_named_with_the_limit() {
+    let files = Files::with_root("def \"R\" (references = @./large.usda@</P>) { }");
+    files.write("large.usda", &" ".repeat(5000));
+    let mut options = lenient();
+    options.limits.max_file_bytes = 1000;
+    let error = files.read(&options).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded);
+    assert_eq!(
+        findings(error.diagnostics()),
+        [(DiagnosticKind::AssetRefused, "/R")]
+    );
+    let message = error.diagnostics()[0].message();
+    assert!(message.contains("large.usda"), "{message}");
+    assert!(message.contains("max_file_bytes"), "{message}");
 }

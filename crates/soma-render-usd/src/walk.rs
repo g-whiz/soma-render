@@ -1,59 +1,51 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use openusd::sdf::{Path, Specifier};
 use openusd::tf::Token;
-use openusd::usd::{ComposedStatus, Prim, PrimPredicate, PrimStatus, Stage, TimeCode};
+use openusd::usd::{ComposedStatus, Prim, PrimPredicate, PrimStatus, Stage};
 use openusd_schemas::geom::{
-    Imageable, ImageableExt as _, ImageableSchema as _, Purpose, PurposeInfo, XformQuery,
+    DrawMode, Imageable, ImageableExt as _, ImageableSchema as _, Purpose, PurposeInfo, XformQuery,
+    Xformable, XformableExt as _,
 };
-use openusd_schemas::shade::BindingCache;
+use openusd_schemas::skel::is_skinnable;
 use soma_render::math::Affine3;
-use soma_render::scene::{Instance, MaterialId, Mesh, ObjectId, SceneEdit, UpAxis, Visibility};
+use soma_render::scene::{Instance, SceneEdit, UpAxis, Visibility};
 
-use crate::convert::{affine, placement};
+use crate::convert::{affine, placement, token};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
-use crate::draw_mode::{ReplacedModels, is_replaced};
-use crate::geometry::ControlMesh;
+use crate::draw_mode::{ReplacedModels, model_state};
+use crate::geometry::Meshes;
 use crate::instancer::Expansion;
 use crate::limits::{Counter, LimitExceeded, Limits};
-use crate::material::UnconvertedImages;
+use crate::material::Materials;
 use crate::problem::{Attempt, Failure};
 use crate::resolver::Assets;
+use crate::skinning::{SkinBinding, SkinnedPrims};
+use crate::text::Short;
+use crate::time::{ReadTime, ReportedAttributes};
 
 pub(crate) struct Reader<'a> {
     pub(crate) stage: Stage,
-    pub(crate) time: Option<TimeCode>,
+    pub(crate) time: ReadTime,
     pub(crate) assets: Assets,
     pub(crate) diagnostics: Diagnostics,
     pub(crate) edit: SceneEdit<'a>,
     pub(crate) up_axis: UpAxis,
-    pub(crate) max_depth: u32,
-    pub(crate) prims: Counter,
     pub(crate) instances: Counter,
     pub(crate) prepared_instances: Counter,
     pub(crate) scene_bytes: Counter,
-    pub(crate) meshes: HashMap<Path, Option<Rc<ControlMesh>>>,
-    pub(crate) skinned: HashSet<Path>,
+    pub(crate) meshes: Meshes,
+    pub(crate) materials: Materials,
+    pub(crate) skinned: SkinnedPrims,
     pub(crate) replaced_models: ReplacedModels,
-    pub(crate) drawables: Vec<Drawable>,
-    pub(crate) drawable_index: HashMap<(Path, Vec<Option<MaterialId>>), usize>,
-    pub(crate) bindings: BindingCache,
-    pub(crate) materials: HashMap<Path, Option<MaterialId>>,
-    pub(crate) missing_materials: BTreeMap<Path, Path>,
-    pub(crate) images: HashMap<String, Arc<[u8]>>,
-    pub(crate) unconverted_images: UnconvertedImages,
+    pub(crate) reported_attributes: ReportedAttributes,
     pub(crate) prototypes: HashMap<Path, Rc<[Placement]>>,
     pub(crate) expanding: Vec<Path>,
+    max_depth: u32,
+    prims: Counter,
     classes: HashMap<Token, PrimClass>,
-}
-
-pub(crate) struct Drawable {
-    pub(crate) name: Arc<str>,
-    pub(crate) mesh: Mesh,
-    pub(crate) materials: Vec<Option<MaterialId>>,
-    pub(crate) object: Option<ObjectId>,
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +91,8 @@ pub(crate) struct Frame {
 struct Inherited {
     to_space: Affine3,
     purpose: PurposeInfo,
-    is_in_skel_root: bool,
+    skin_binding: Option<SkinBinding>,
+    draw_mode: DrawMode,
     is_in_replaced_model: bool,
 }
 
@@ -108,7 +101,8 @@ impl Default for Inherited {
         Self {
             to_space: Affine3::IDENTITY,
             purpose: PurposeInfo::default(),
-            is_in_skel_root: false,
+            skin_binding: None,
+            draw_mode: DrawMode::Default,
             is_in_replaced_model: false,
         }
     }
@@ -130,12 +124,13 @@ struct PrimClass {
     kind: PrimKind,
     is_imageable: bool,
     is_skel_root: bool,
+    is_skinnable: bool,
 }
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(
         stage: Stage,
-        time: Option<TimeCode>,
+        time: ReadTime,
         assets: Assets,
         limits: &Limits,
         diagnostics: Diagnostics,
@@ -154,16 +149,11 @@ impl<'a> Reader<'a> {
             instances: Counter::new("max_instances", limits.max_instances),
             prepared_instances: Counter::new("max_instances", limits.max_instances),
             scene_bytes: Counter::new("max_scene_bytes", limits.max_scene_bytes),
-            meshes: HashMap::new(),
-            skinned: HashSet::new(),
+            meshes: Meshes::default(),
+            materials: Materials::default(),
+            skinned: SkinnedPrims::default(),
             replaced_models: ReplacedModels::default(),
-            drawables: Vec::new(),
-            drawable_index: HashMap::new(),
-            bindings: BindingCache::default(),
-            materials: HashMap::new(),
-            missing_materials: BTreeMap::new(),
-            images: HashMap::new(),
-            unconverted_images: UnconvertedImages::default(),
+            reported_attributes: ReportedAttributes::default(),
             prototypes: HashMap::new(),
             expanding: Vec::new(),
             classes: HashMap::new(),
@@ -192,7 +182,7 @@ impl<'a> Reader<'a> {
         Self::children(&root, root.parent, &Target::World)
     }
 
-    pub(crate) fn prototype_walk(prim: Prim) -> Attempt<Walk> {
+    pub(crate) fn prototype_walk(&mut self, prim: Prim) -> Attempt<Walk> {
         let parent = prim.ancestors().nth(1).map(Imageable::from_prim);
         let purpose = match parent.transpose()?.flatten() {
             Some(parent) => parent.purpose_info()?,
@@ -203,9 +193,14 @@ impl<'a> Reader<'a> {
             purpose,
             ..Inherited::default()
         };
-        for ancestor in prim.ancestors().skip(1) {
-            inherited.is_in_skel_root |= ancestor.is_a("SkelRoot")?;
-            inherited.is_in_replaced_model |= is_replaced(&ancestor)?;
+        let ancestors: Vec<Prim> = prim.ancestors().skip(1).collect();
+        for ancestor in ancestors.iter().rev() {
+            let class = self.class(ancestor)?;
+            let binding = skin_binding(ancestor, class, inherited.skin_binding)?;
+            inherited.skin_binding = binding.filter(|_| class.passes_skin_binding());
+            let model = model_state(ancestor, inherited.draw_mode)?;
+            inherited.draw_mode = model.draw_mode;
+            inherited.is_in_replaced_model |= model.is_replaced;
         }
         let root = Frame {
             prim,
@@ -241,6 +236,8 @@ impl<'a> Reader<'a> {
                 if let Some(children) = self.settle(&frame.prim, children)? {
                     walk.frames.extend(children.into_iter().rev());
                 }
+                let reported = self.report_missed_samples();
+                self.settle(&frame.prim, reported)?;
                 walks.push(walk);
             } else if let Target::Prototype { path, placements } = walk.target {
                 self.prototypes.insert(path, placements.into());
@@ -258,53 +255,69 @@ impl<'a> Reader<'a> {
         let prim = &frame.prim;
         let class = self.class(prim)?;
         let mut inherited = frame.parent;
-        inherited.is_in_skel_root |= class.is_skel_root;
         if class.is_imageable {
             let imageable = Imageable::from_prim_unchecked(prim.clone());
-            let visibility = imageable.visibility_attr().get_at::<Token>(self.time)?;
-            if visibility.is_some_and(|visibility| visibility == "invisible") {
+            let visibility = token(&imageable.visibility_attr(), &self.time);
+            if self.settle(prim, visibility)?.as_deref() == Some("invisible") {
                 return Ok(Vec::new());
             }
             inherited.purpose = imageable.purpose_info_from(inherited.purpose)?;
         }
-        let query = XformQuery::for_prim(prim)?;
-        let local = affine(&query.local_transform(self.time)?)?;
+        let query = self.transform(prim)?;
+        let local = affine(&query.local_transform(self.time.code())?)?;
         inherited.to_space = if query.resets_xform_stack() {
             local
         } else {
             frame.parent.to_space * local
         };
 
-        if matches!(
+        let is_rendered = matches!(
             inherited.purpose.purpose,
             Purpose::Default | Purpose::Render
-        ) {
-            if !inherited.is_in_replaced_model
-                && self.settle(prim, is_replaced(prim))? == Some(true)
-            {
+        );
+        if !inherited.is_in_replaced_model
+            && let Some(model) = self.settle(prim, model_state(prim, inherited.draw_mode))?
+        {
+            inherited.draw_mode = model.draw_mode;
+            if is_rendered && model.is_replaced {
                 self.replaced_models.add(prim);
                 inherited.is_in_replaced_model = true;
             }
+        }
+        let binding = skin_binding(prim, class, inherited.skin_binding);
+        let binding = self.settle(prim, binding)?.flatten();
+        if is_rendered {
             let content = self.read_content(prim, class.kind, &inherited.to_space, walk);
-            if self.settle(prim, content)?.is_some() && inherited.is_in_skel_root {
-                let skinning = self.warn_about_skinning(prim);
+            if self.settle(prim, content)?.is_some()
+                && class.is_skinnable
+                && let Some(binding) = binding
+            {
+                let skinning = self.warn_about_skinning(prim, binding);
                 self.settle(prim, skinning)?;
             }
         }
+        inherited.skin_binding = binding.filter(|_| class.passes_skin_binding());
         if class.kind == PrimKind::PointInstancer {
             return Ok(Vec::new());
         }
         Self::children(frame, inherited, &walk.target)
     }
 
+    fn transform(&self, prim: &Prim) -> Attempt<XformQuery> {
+        let Some(transform) = Xformable::from_prim(prim.clone())? else {
+            return Ok(XformQuery::default());
+        };
+        let (operations, resets_stack) = transform.ordered_xform_ops()?;
+        for operation in &operations {
+            self.time.note_missed_samples(operation.attribute())?;
+        }
+        Ok(XformQuery::from_ops(operations, resets_stack))
+    }
+
     fn children(frame: &Frame, parent: Inherited, target: &Target) -> Attempt<Vec<Frame>> {
         let (predicate, only_definitions) = match target {
             Target::World => (PrimPredicate::DEFAULT_PROXIES, false),
-            Target::Prototype { .. } => {
-                let required = PrimStatus::ACTIVE | PrimStatus::LOADED;
-                let predicate = PrimPredicate::new(required, PrimStatus::empty());
-                (predicate.with_instance_proxies(true), true)
-            }
+            Target::Prototype { .. } => (prototype_predicate(), true),
         };
         let mut children = Vec::new();
         for (prim, status) in frame
@@ -330,6 +343,7 @@ impl<'a> Reader<'a> {
                 kind: PrimKind::Other,
                 is_imageable: false,
                 is_skel_root: false,
+                is_skinnable: false,
             });
         };
         if let Some(class) = self.classes.get(&type_name) {
@@ -354,6 +368,7 @@ impl<'a> Reader<'a> {
             kind,
             is_imageable: prim.is_a("Imageable")?,
             is_skel_root: prim.is_a("SkelRoot")?,
+            is_skinnable: is_skinnable(prim)?,
         };
         self.classes.insert(type_name, class);
         Ok(class)
@@ -372,17 +387,17 @@ impl<'a> Reader<'a> {
                 if is_light {
                     let message =
                         "the light of the mesh is ignored, because mesh lights are not supported";
-                    self.report(prim, DiagnosticKind::Unsupported, message);
+                    self.report(prim.path(), DiagnosticKind::Unsupported, message);
                 }
                 self.read_mesh(prim, to_space, &mut walk.target)
             }
             PrimKind::PointInstancer => {
-                walk.expansion = Some(self.read_point_instancer(prim, *to_space)?);
+                walk.expansion = Some(self.read_point_instancer(prim, *to_space, &walk.target)?);
                 Ok(())
             }
             PrimKind::OtherShape => Err(Failure::unsupported(format!(
                 "shapes of the type {} are not supported",
-                type_name(prim)?
+                Short(&type_name(prim)?)
             ))),
             _ if kind == PrimKind::Camera || is_light => match walk.target {
                 Target::Prototype { .. } => Err(Failure::unsupported(
@@ -396,7 +411,7 @@ impl<'a> Reader<'a> {
             )),
             PrimKind::UnknownType => Err(Failure::unsupported(format!(
                 "the type {} is unknown, so anything that the prim itself draws is left out",
-                type_name(prim)?
+                Short(&type_name(prim)?)
             ))),
             PrimKind::Camera | PrimKind::Other => Ok(()),
         }
@@ -410,15 +425,7 @@ impl<'a> Reader<'a> {
         element: Option<u32>,
     ) -> Attempt<()> {
         let transform = placement(to_world)?;
-        let Some(drawable) = self.drawables.get_mut(drawable) else {
-            return Ok(());
-        };
-        let object = match drawable.object {
-            Some(object) => object,
-            None => *drawable
-                .object
-                .insert(self.edit.add_object(drawable.to_object())?),
-        };
+        let object = self.meshes.object(drawable, &mut self.edit)?;
         self.instances.add(1)?;
         self.edit.add_instance(Instance {
             name: Arc::clone(name),
@@ -430,12 +437,12 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    pub(crate) fn report(&mut self, prim: &Prim, kind: DiagnosticKind, message: impl Into<String>) {
+    pub(crate) fn report(&mut self, prim: &Path, kind: DiagnosticKind, message: impl Into<String>) {
         self.diagnostics
-            .push(Diagnostic::new(kind, message).at_prim(prim.path().as_str()));
+            .push(Diagnostic::new(kind, message).at_prim(prim.as_str()));
     }
 
-    pub(crate) fn report_ignored(&mut self, prim: &Prim, owner: &str, settings: &[String]) {
+    pub(crate) fn report_ignored(&mut self, prim: &Path, owner: &str, settings: &[String]) {
         if !settings.is_empty() {
             let message = format!(
                 "these settings of the {owner} are not supported and are ignored: {}",
@@ -455,11 +462,31 @@ impl<'a> Reader<'a> {
             Err(Failure::Limit(exceeded)) => Err(exceeded),
             Err(Failure::Problem(problem)) => {
                 self.assets.check_limits()?;
-                self.report(prim, problem.kind, problem.message);
+                self.report(prim.path(), problem.kind, problem.message);
                 Ok(None)
             }
         }
     }
+}
+
+impl PrimClass {
+    fn passes_skin_binding(self) -> bool {
+        self.is_imageable && !self.is_skinnable
+    }
+}
+
+fn skin_binding(
+    prim: &Prim,
+    class: PrimClass,
+    parent: Option<SkinBinding>,
+) -> Attempt<Option<SkinBinding>> {
+    let parent = parent.or_else(|| class.is_skel_root.then(SkinBinding::default));
+    parent.map(|binding| binding.at(prim)).transpose()
+}
+
+pub(crate) fn prototype_predicate() -> PrimPredicate {
+    let required = PrimStatus::ACTIVE | PrimStatus::LOADED;
+    PrimPredicate::new(required, PrimStatus::empty()).with_instance_proxies(true)
 }
 
 pub(crate) fn type_name(prim: &Prim) -> Attempt<String> {

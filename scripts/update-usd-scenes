@@ -43,7 +43,6 @@ def main() -> int:
 
 
 def remove_dates(package: Path) -> None:
-    """Writes the package again without file dates, so that every run gives the same bytes."""
     alignment, header_size, padding_id = 64, 30, 0x1986
     with zipfile.ZipFile(package) as archive:
         entries = [(name, archive.read(name)) for name in archive.namelist()]
@@ -65,8 +64,6 @@ def token(attribute, time=None) -> str:
 
 
 class Reference:
-    """The parts of a composed stage that a renderer needs, at one time."""
-
     def __init__(self, stage, time) -> None:
         from pxr import Usd, UsdGeom
 

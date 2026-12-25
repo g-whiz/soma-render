@@ -1,24 +1,41 @@
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
-use std::sync::Arc;
 
+use openusd::sdf::{Path, Specifier};
 use openusd::tf::Token;
-use openusd::usd::{Attribute, Prim, PrimPredicate, SchemaBase as _, TimeCode};
+use openusd::usd::{Attribute, Prim, SchemaBase as _};
 use openusd::vt;
 use openusd_schemas::geom::{
     self, GprimSchema as _, MeshSchema as _, PointBasedExt as _, PointBasedSchema as _,
     PrimvarsAPI, SubsetSchema as _,
 };
 use soma_render::math::{Affine3, Vec2, Vec3};
-use soma_render::scene::{Interpolation, Mesh, Object, Sidedness, Winding};
+use soma_render::scene::{
+    Interpolation, MaterialId, Mesh, Object, ObjectId, SceneEdit, Sidedness, Winding,
+};
 
-use crate::convert::{flag, integers, token, value, vec2_array, vec3_array};
+use crate::convert::{flag, integers, optional, present, token, value, vec2_array, vec3_array};
 use crate::diagnostic::DiagnosticKind;
-use crate::limits::count;
+use crate::limits::{LimitExceeded, count};
 use crate::problem::{Attempt, Failure};
-use crate::walk::{Drawable, Placement, Reader, Target, path_in_prototype};
+use crate::text::Short;
+use crate::time::ReadTime;
+use crate::walk::{Placement, Reader, Target, path_in_prototype, prototype_predicate};
 
-pub(crate) struct ControlMesh {
+#[derive(Default)]
+pub(crate) struct Meshes {
+    controls: HashMap<Path, Option<Rc<ControlMesh>>>,
+    drawables: Vec<Drawable>,
+    indices: HashMap<(Path, Vec<Option<MaterialId>>), usize>,
+}
+
+struct Drawable {
+    object: Object,
+    id: Option<ObjectId>,
+}
+
+struct ControlMesh {
     mesh: Mesh,
     subset_names: Vec<Token>,
     has_rest: bool,
@@ -28,7 +45,6 @@ struct Topology {
     points: Vec<Vec3>,
     counts: Vec<u32>,
     indices: Vec<u32>,
-    triangle_count: u64,
 }
 
 struct FaceSlots {
@@ -41,13 +57,23 @@ type VertexValues<T> = Option<(Interpolation, Vec<T>)>;
 
 const UNASSIGNED: u32 = u32::MAX;
 
-impl Drawable {
-    pub(crate) fn to_object(&self) -> Object {
-        Object {
-            name: Arc::clone(&self.name),
-            mesh: self.mesh.clone(),
-            materials: self.materials.clone(),
-        }
+impl Meshes {
+    pub(crate) fn is_left_out(&self, key: &Path) -> bool {
+        matches!(self.controls.get(key), Some(None))
+    }
+
+    pub(crate) fn object(
+        &mut self,
+        drawable: usize,
+        edit: &mut SceneEdit<'_>,
+    ) -> Attempt<ObjectId> {
+        let drawable = &mut self.drawables[drawable];
+        Ok(match drawable.id {
+            Some(id) => id,
+            None => *drawable
+                .id
+                .insert(edit.add_object(drawable.object.clone())?),
+        })
     }
 }
 
@@ -76,12 +102,12 @@ impl Reader<'_> {
 
     fn drawable(&mut self, prim: &Prim) -> Attempt<Option<usize>> {
         let key = path_in_prototype(prim)?;
-        let control = if let Some(control) = self.meshes.get(&key) {
+        let control = if let Some(control) = self.meshes.controls.get(&key) {
             control.clone()
         } else {
             let control = self.control_mesh(prim);
             let control = self.settle(prim, control)?.map(Rc::new);
-            self.meshes.insert(key.clone(), control.clone());
+            self.meshes.controls.insert(key.clone(), control.clone());
             control
         };
         let Some(control) = control else {
@@ -96,15 +122,17 @@ impl Reader<'_> {
         if control.has_rest {
             materials.push(self.bound_material(prim)?);
         }
-        let index = match self.drawable_index.entry((key, materials)) {
+        let index = match self.meshes.indices.entry((key, materials)) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                let index = self.drawables.len();
-                self.drawables.push(Drawable {
-                    name: prim.path().as_str().into(),
-                    mesh: control.mesh.clone(),
-                    materials: entry.key().1.clone(),
-                    object: None,
+                let index = self.meshes.drawables.len();
+                self.meshes.drawables.push(Drawable {
+                    object: Object {
+                        name: prim.path().as_str().into(),
+                        mesh: control.mesh.clone(),
+                        materials: entry.key().1.clone(),
+                    },
+                    id: None,
                 });
                 *entry.insert(index)
             }
@@ -115,26 +143,25 @@ impl Reader<'_> {
     fn control_mesh(&mut self, prim: &Prim) -> Attempt<ControlMesh> {
         let schema = geom::Mesh::from_prim_unchecked(prim.clone());
         let topology = self.topology(&schema)?;
-        let winding = match token(&schema.orientation_attr(), self.time)?.as_str() {
+        let winding = match token(&schema.orientation_attr(), &self.time)?.as_str() {
             "rightHanded" => Winding::CounterClockwise,
             "leftHanded" => Winding::Clockwise,
             other => {
                 return Err(Failure::invalid(format!(
-                    "{other:?} is not a valid orientation"
+                    "{:?} is not a valid orientation",
+                    Short(other)
                 )));
             }
         };
-        let sidedness = if flag(&schema.double_sided_attr(), self.time)? {
+        let sidedness = if flag(&schema.double_sided_attr(), &self.time)? {
             Sidedness::Double
         } else {
             Sidedness::Single
         };
-        let normals = self.normals(&schema, &topology)?;
-        let uvs = self.uvs(prim, &topology)?;
+        let normals = self.normals(&schema)?;
+        let uvs = self.uvs(prim)?;
         let slots = self.face_slots(prim, topology.counts.len())?;
 
-        let bytes = scene_bytes(&topology, normals.as_ref(), uvs.as_ref(), slots.as_ref());
-        self.scene_bytes.check(bytes)?;
         let mut builder = Mesh::builder(topology.points, topology.counts, topology.indices)
             .winding(winding)
             .sidedness(sidedness);
@@ -144,29 +171,30 @@ impl Reader<'_> {
         if let Some((interpolation, values)) = uvs {
             builder = builder.uvs(interpolation, values);
         }
-        let mut control = ControlMesh {
-            mesh: Mesh::builder(Vec::new(), Vec::new(), Vec::new()).build()?,
-            subset_names: Vec::new(),
-            has_rest: true,
-        };
-        if let Some(slots) = slots {
-            let slot_count = slots.subset_names.len() + usize::from(slots.has_rest);
-            let slot_count = u32::try_from(slot_count)
-                .map_err(|_error| Failure::invalid("the mesh has too many face subsets"))?;
-            builder = builder.face_materials(slot_count, slots.slots);
-            control.subset_names = slots.subset_names;
-            control.has_rest = slots.has_rest;
+        let mut subset_names = Vec::new();
+        let mut has_rest = true;
+        if let Some(faces) = slots {
+            builder = builder.face_materials(faces.slot_count()?, faces.slots);
+            subset_names = faces.subset_names;
+            has_rest = faces.has_rest;
         }
-        control.mesh = builder.build()?;
+        let bytes = builder.mesh_bytes();
+        self.scene_bytes.check(bytes)?;
+        let mesh = builder.build()?;
         self.scene_bytes.add(bytes)?;
-        self.warn_about_mesh(&schema, &control.mesh)?;
-        Ok(control)
+        self.warn_about_mesh(&schema, &mesh)?;
+        Ok(ControlMesh {
+            mesh,
+            subset_names,
+            has_rest,
+        })
     }
 
     fn topology(&self, schema: &geom::Mesh) -> Attempt<Topology> {
-        let points = vec3_array(&schema.points_attr(), self.time)?.unwrap_or_default();
-        let counts = unsigned(&schema.face_vertex_counts_attr(), self.time)?;
-        let indices = unsigned(&schema.face_vertex_indices_attr(), self.time)?;
+        let points = schema.points_attr();
+        let points = present(&points, vec3_array(&points, &self.time)?)?;
+        let counts = unsigned(&schema.face_vertex_counts_attr(), &self.time)?;
+        let indices = unsigned(&schema.face_vertex_indices_attr(), &self.time)?;
         let corner_count: u64 = counts.iter().map(|&count| u64::from(count)).sum();
         if corner_count != count(indices.len()) {
             return Err(Failure::invalid(format!(
@@ -174,60 +202,54 @@ impl Reader<'_> {
                 indices.len()
             )));
         }
-        let triangle_count = counts
-            .iter()
-            .map(|&count| u64::from(count.saturating_sub(2)))
-            .sum();
         Ok(Topology {
             points,
             counts,
             indices,
-            triangle_count,
         })
     }
 
-    fn normals(&self, schema: &geom::Mesh, topology: &Topology) -> Attempt<VertexValues<Vec3>> {
+    fn normals(&self, schema: &geom::Mesh) -> Attempt<VertexValues<Vec3>> {
         let primvar = PrimvarsAPI::from_prim_unchecked(schema.prim().clone()).primvar("normals")?;
         if primvar.attribute().has_authored_value()? {
             let interpolation = to_interpolation(primvar.interpolation()?);
-            let Some(values) = vec3_array(primvar.attribute(), self.time)? else {
+            let Some(values) = vec3_array(primvar.attribute(), &self.time)? else {
                 return Ok(None);
             };
             let indices = self.primvar_indices(&primvar)?;
-            let values = topology.flatten("primvars:normals", interpolation, values, indices)?;
+            let values = flatten("primvars:normals", values, indices)?;
             return Ok(Some((interpolation, values)));
         }
         let attribute = schema.normals_attr();
-        let Some(values) = vec3_array(&attribute, self.time)? else {
+        let Some(values) = vec3_array(&attribute, &self.time)? else {
             return Ok(None);
         };
         let interpolation = to_interpolation(schema.normals_interpolation()?);
-        let values = topology.flatten("normals", interpolation, values, None)?;
         Ok(Some((interpolation, values)))
     }
 
-    fn uvs(&mut self, prim: &Prim, topology: &Topology) -> Attempt<VertexValues<Vec2>> {
+    fn uvs(&mut self, prim: &Prim) -> Attempt<VertexValues<Vec2>> {
         let primvar = PrimvarsAPI::from_prim_unchecked(prim.clone()).primvar("st")?;
         if !primvar.attribute().has_authored_value()? {
             return Ok(None);
         }
-        let Some(authored) = value(primvar.attribute(), self.time)? else {
+        let Some(authored) = value(primvar.attribute(), &self.time)? else {
             return Ok(None);
         };
         let Some(values) = vec2_array(authored) else {
             let message = "primvars:st is ignored, because it does not hold pairs of numbers";
-            self.report(prim, DiagnosticKind::Unsupported, message);
+            self.report(prim.path(), DiagnosticKind::Unsupported, message);
             return Ok(None);
         };
         let interpolation = to_interpolation(primvar.interpolation()?);
         let indices = self.primvar_indices(&primvar)?;
-        let values = topology.flatten("primvars:st", interpolation, values, indices)?;
+        let values = flatten("primvars:st", values, indices)?;
         Ok(Some((interpolation, values)))
     }
 
     fn primvar_indices(&self, primvar: &geom::Primvar) -> Attempt<Option<Vec<i32>>> {
         if primvar.is_indexed()? {
-            integers(&primvar.indices_attr(), self.time)
+            integers(&primvar.indices_attr(), &self.time)
         } else {
             Ok(None)
         }
@@ -235,8 +257,8 @@ impl Reader<'_> {
 
     fn face_slots(&mut self, prim: &Prim, face_count: usize) -> Attempt<Option<FaceSlots>> {
         let mut faces: Option<FaceSlots> = None;
-        for subset in prim.filtered_children(PrimPredicate::DEFAULT_PROXIES)? {
-            if !subset.is_a("GeomSubset")? {
+        for subset in prim.filtered_children(prototype_predicate())? {
+            if subset.specifier()? != Some(Specifier::Def) || !subset.is_a("GeomSubset")? {
                 continue;
             }
             let members = self.material_faces(&subset, face_count);
@@ -248,7 +270,7 @@ impl Reader<'_> {
                 subset_names: Vec::new(),
                 has_rest: true,
             });
-            let added = faces.add(&subset, &members);
+            let added = faces.add(subset.path(), &members);
             self.settle(&subset, added)?;
         }
         if let Some(faces) = &mut faces {
@@ -259,17 +281,23 @@ impl Reader<'_> {
 
     fn material_faces(&self, subset: &Prim, face_count: usize) -> Attempt<Option<Vec<usize>>> {
         let schema = geom::Subset::from_prim_unchecked(subset.clone());
-        let family = value(&schema.family_name_attr(), None)?;
-        if family.and_then(vt::Value::try_as_token).as_deref() != Some("materialBind") {
+        let family = optional(
+            &schema.family_name_attr(),
+            &self.time,
+            vt::Value::try_as_token,
+        )?;
+        if family.as_deref() != Some("materialBind") {
             return Ok(None);
         }
-        let element_type = token(&schema.element_type_attr(), None)?;
+        let element_type = token(&schema.element_type_attr(), &self.time)?;
         if element_type != "face" {
             return Err(Failure::unsupported(format!(
-                "the subset is ignored, because it selects elements of the type {element_type:?} and not faces"
+                "the subset is ignored, because it selects elements of the type {:?} and not faces",
+                Short(&element_type)
             )));
         }
-        let indices = integers(&schema.indices_attr(), self.time)?.unwrap_or_default();
+        let indices = schema.indices_attr();
+        let indices = present(&indices, integers(&indices, &self.time)?)?;
         indices
             .into_iter()
             .map(|index| {
@@ -284,55 +312,65 @@ impl Reader<'_> {
             .map(Some)
     }
 
-    fn warn_about_mesh(&mut self, schema: &geom::Mesh, mesh: &Mesh) -> Attempt<()> {
+    fn warn_about_mesh(&mut self, schema: &geom::Mesh, mesh: &Mesh) -> Result<(), LimitExceeded> {
         let prim = schema.prim();
-        let subdivision = token(&schema.subdivision_scheme_attr(), None)?;
-        if subdivision != "none" {
+        let subdivision = token(&schema.subdivision_scheme_attr(), &self.time);
+        if let Some(subdivision) = self.settle(prim, subdivision)?
+            && subdivision != "none"
+        {
             let message = format!(
-                "the mesh is read as polygons, because the subdivision scheme {subdivision:?} is not supported"
+                "the mesh is read as polygons, because the subdivision scheme {:?} is not supported",
+                Short(&subdivision)
             );
-            self.report(prim, DiagnosticKind::Unsupported, message);
+            self.report(prim.path(), DiagnosticKind::Unsupported, message);
         }
         let concave = mesh.concave_face_count();
         if concave > 0 {
             let message = format!("{concave} concave faces can be split into the wrong triangles");
-            self.report(prim, DiagnosticKind::Unsupported, message);
+            self.report(prim.path(), DiagnosticKind::Unsupported, message);
         }
-        let holes = integers(&schema.hole_indices_attr(), self.time)?;
-        if holes.is_some_and(|holes| !holes.is_empty()) {
+        let holes = integers(&schema.hole_indices_attr(), &self.time);
+        if let Some(Some(holes)) = self.settle(prim, holes)?
+            && !holes.is_empty()
+        {
             let message = "the holes of the mesh are filled, because holeIndices is not supported";
-            self.report(prim, DiagnosticKind::Unsupported, message);
+            self.report(prim.path(), DiagnosticKind::Unsupported, message);
         }
         Ok(())
     }
 }
 
 impl FaceSlots {
-    fn add(&mut self, subset: &Prim, members: &[usize]) -> Attempt<()> {
-        let is_taken =
-            |&&face: &&usize| self.slots.get(face).is_some_and(|&slot| slot != UNASSIGNED);
-        if let Some(face) = members.iter().find(is_taken) {
+    fn next_slot(&self) -> Attempt<u32> {
+        u32::try_from(self.subset_names.len())
+            .map_err(|_error| Failure::invalid("the mesh has too many face subsets"))
+    }
+
+    fn slot_count(&self) -> Attempt<u32> {
+        Ok(self.next_slot()?.saturating_add(u32::from(self.has_rest)))
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "the path of a child always ends in the name of the child"
+    )]
+    fn add(&mut self, subset: &Path, members: &[usize]) -> Attempt<()> {
+        if let Some(face) = members.iter().find(|&&face| self.slots[face] != UNASSIGNED) {
             return Err(Failure::invalid(format!(
                 "the subset names face {face}, which belongs to another subset"
             )));
         }
-        let Some(name) = subset.path().name() else {
-            return Ok(());
-        };
-        let slot = u32::try_from(self.subset_names.len())
-            .map_err(|_error| Failure::invalid("the mesh has too many face subsets"))?;
+        let slot = self.next_slot()?;
         for &face in members {
-            if let Some(entry) = self.slots.get_mut(face) {
-                *entry = slot;
-            }
+            self.slots[face] = slot;
         }
+        let name = subset.name().expect("internal error: a subset has a name");
         self.subset_names.push(name.into());
         Ok(())
     }
 
     fn finish(&mut self) -> Attempt<()> {
-        let rest = u32::try_from(self.subset_names.len())
-            .map_err(|_error| Failure::invalid("the mesh has too many face subsets"))?;
+        let rest = self.next_slot()?;
         self.has_rest = self.subset_names.is_empty();
         for slot in &mut self.slots {
             if *slot == UNASSIGNED {
@@ -344,44 +382,24 @@ impl FaceSlots {
     }
 }
 
-impl Topology {
-    fn flatten<T: Copy>(
-        &self,
-        name: &str,
-        interpolation: Interpolation,
-        values: Vec<T>,
-        indices: Option<Vec<i32>>,
-    ) -> Attempt<Vec<T>> {
-        let expected = match interpolation {
-            Interpolation::Constant => 1,
-            Interpolation::PerFace => self.counts.len(),
-            Interpolation::PerPoint => self.points.len(),
-            Interpolation::PerCorner => self.indices.len(),
-        };
-        let found = indices.as_ref().map_or(values.len(), Vec::len);
-        if found != expected {
-            return Err(Failure::invalid(format!(
-                "{name} holds {found} values instead of {expected}"
-            )));
-        }
-        let Some(indices) = indices else {
-            return Ok(values);
-        };
-        indices
-            .into_iter()
-            .map(|index| {
-                usize::try_from(index)
-                    .ok()
-                    .and_then(|index| values.get(index).copied())
-                    .ok_or_else(|| {
-                        Failure::invalid(format!(
-                            "{name} has the index {index} for {} values",
-                            values.len()
-                        ))
-                    })
-            })
-            .collect()
-    }
+fn flatten<T: Copy>(name: &str, values: Vec<T>, indices: Option<Vec<i32>>) -> Attempt<Vec<T>> {
+    let Some(indices) = indices else {
+        return Ok(values);
+    };
+    indices
+        .into_iter()
+        .map(|index| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| values.get(index).copied())
+                .ok_or_else(|| {
+                    Failure::invalid(format!(
+                        "{name} has the index {index} for {} values",
+                        values.len()
+                    ))
+                })
+        })
+        .collect()
 }
 
 fn to_interpolation(interpolation: geom::Interpolation) -> Interpolation {
@@ -393,9 +411,8 @@ fn to_interpolation(interpolation: geom::Interpolation) -> Interpolation {
     }
 }
 
-fn unsigned(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Vec<u32>> {
-    integers(attribute, time)?
-        .unwrap_or_default()
+fn unsigned(attribute: &Attribute, time: &ReadTime) -> Attempt<Vec<u32>> {
+    present(attribute, integers(attribute, time)?)?
         .into_iter()
         .map(|number| {
             u32::try_from(number).map_err(|_error| {
@@ -406,37 +423,4 @@ fn unsigned(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Vec<u32>> 
             })
         })
         .collect()
-}
-
-fn scene_bytes(
-    topology: &Topology,
-    normals: Option<&(Interpolation, Vec<Vec3>)>,
-    uvs: Option<&(Interpolation, Vec<Vec2>)>,
-    slots: Option<&FaceSlots>,
-) -> u64 {
-    let points = count(topology.points.len());
-    let corners = topology.triangle_count.saturating_mul(3);
-    let vertices = |interpolation| match interpolation {
-        Interpolation::Constant | Interpolation::PerPoint => points,
-        Interpolation::PerFace | Interpolation::PerCorner => corners,
-    };
-    let arrays = [
-        (points, count(size_of::<Vec3>())),
-        (topology.triangle_count, count(size_of::<[u32; 4]>())),
-        (
-            normals.map_or(0, |(interpolation, _)| vertices(*interpolation)),
-            count(size_of::<Vec3>()),
-        ),
-        (
-            uvs.map_or(0, |(interpolation, _)| vertices(*interpolation)),
-            count(size_of::<Vec2>()),
-        ),
-        (
-            slots.map_or(0, |_| topology.triangle_count),
-            count(size_of::<u32>()),
-        ),
-    ];
-    arrays.into_iter().fold(0, |total, (length, size)| {
-        total.saturating_add(length.saturating_mul(size))
-    })
 }

@@ -62,36 +62,47 @@ fn packages_match_the_reference_implementation() {
 
 #[test]
 fn supported_scenes_give_only_the_expected_warnings() {
-    let warnings = |name: &str| {
+    let check = |name: &str, unsupported: &[&str], no_default_value: &[&str]| {
         let path = data(&format!("scenes/{name}.usda"));
         let outcome = read_scene(path, &ReadOptions::default()).unwrap();
         assert!(outcome.dropped.is_none());
-        findings(&outcome.diagnostics)
+        let (without_value, others): (Vec<_>, Vec<_>) = findings(&outcome.diagnostics)
             .into_iter()
-            .map(|(kind, prim)| {
-                assert_eq!(kind, DiagnosticKind::Unsupported);
-                prim.to_owned()
-            })
-            .collect::<Vec<_>>()
+            .partition(|&(kind, _)| kind == DiagnosticKind::NoDefaultValue);
+        assert_eq!(
+            others,
+            unsupported
+                .iter()
+                .map(|&prim| (DiagnosticKind::Unsupported, prim))
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
+        assert_eq!(
+            without_value,
+            no_default_value
+                .iter()
+                .map(|&prim| (DiagnosticKind::NoDefaultValue, prim))
+                .collect::<Vec<_>>(),
+            "{name}"
+        );
     };
-    assert_eq!(
-        warnings("geometry"),
-        ["/World/Blinking/Subdivided", "/World/Cube"]
+    check(
+        "geometry",
+        &["/World/Blinking/Subdivided", "/World/Cube"],
+        &["/World/Animated", "/World/Blinking"],
     );
-    assert_eq!(warnings("composition").len(), 0);
-    assert_eq!(warnings("instances").len(), 0);
-    assert_eq!(warnings("materials").len(), 0);
-    assert_eq!(
-        warnings("lights"),
-        [
-            "/World/Orthographic",
-            "/World/Panel",
-            "/World/Angular",
-            "/World/Disk",
-            "/World/Point",
-            "/World/Emissive",
-        ]
-    );
+    check("composition", &[], &["/World"]);
+    check("instances", &[], &[]);
+    check("materials", &[], &[]);
+    let lights = [
+        "/World/Orthographic",
+        "/World/Panel",
+        "/World/Angular",
+        "/World/Disk",
+        "/World/Point",
+        "/World/Emissive",
+    ];
+    check("lights", &lights, &["/World/Main"]);
 }
 
 #[test]

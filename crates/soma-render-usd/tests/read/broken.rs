@@ -26,6 +26,9 @@ fn syntax_error_in_a_text_root_file_has_a_position() {
     let position = diagnostic.position().unwrap();
     assert_eq!(position.line.get(), 4);
     assert_eq!(position.column.get(), 30);
+    let message = diagnostic.message();
+    assert!(!message.contains("root.usda"), "{message}");
+    assert!(!message.contains("error:"), "{message}");
     assert!(error.source().is_some());
 }
 

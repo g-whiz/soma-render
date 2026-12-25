@@ -16,7 +16,8 @@ use crate::diagnostic::{
 use crate::error::{Error, ErrorKind, Result};
 use crate::limits::Limits;
 use crate::resolver::Assets;
-use crate::text::first_lines;
+use crate::text::{first_line, first_lines};
+use crate::time::ReadTime;
 use crate::walk::Reader;
 
 /// The settings of [`read_scene`].
@@ -36,7 +37,8 @@ use crate::walk::Reader;
 #[non_exhaustive]
 pub struct ReadOptions {
     /// The time at which animated values are read. The default is the time
-    /// that USD uses for values without animation.
+    /// that USD uses for values without animation. A value that exists only at
+    /// other times then gives a [`Diagnostic`].
     pub time: SceneTime,
     /// What happens when content of the scene is broken. The default is
     /// [`Strictness::Strict`].
@@ -71,7 +73,8 @@ pub struct ReadOutcome {
     pub scene: Scene,
     /// The problems of the scene. After a strict read, these are only warnings.
     pub diagnostics: Vec<Diagnostic>,
-    /// The number of problems that are missing from `diagnostics`, or [`None`]
+    /// The number of problems that are missing from
+    /// [`ReadOutcome::diagnostics`], or [`None`]
     /// when it holds all of them.
     pub dropped: Option<DroppedDiagnostics>,
 }
@@ -146,10 +149,10 @@ fn read_root(path: &Path, options: &ReadOptions) -> Result<ReadOutcome> {
             .with_source(error.to_string())
     };
     let mut scene = Scene::new(metadata).map_err(internal)?;
-    let time = match options.time {
+    let time = ReadTime::new(match options.time {
         SceneTime::Default => None,
         SceneTime::At(time) => Some(TimeCode::new(time.value())),
-    };
+    });
     let mut reader = Reader::new(
         stage,
         time,
@@ -210,6 +213,7 @@ fn root_file(path: &Path) -> Result<String> {
             "the path does not lead to a regular file",
         ));
     }
+    fs::File::open(&file).map_err(io_error)?;
     file.into_os_string()
         .into_string()
         .map_err(|_path| invalid_path())
@@ -222,16 +226,17 @@ fn asset_roots(path: &Path, root: &str, options: &ReadOptions) -> Result<Vec<Pat
         .into_iter()
         .collect();
     for directory in &options.asset_roots {
-        match directory.canonicalize() {
-            Ok(directory) if directory.is_dir() => roots.push(directory),
-            _ => {
-                let problem = format!(
-                    "the asset root {} is not an existing directory",
-                    directory.display()
-                );
-                return Err(Error::new(ErrorKind::InvalidOptions, path, problem));
-            }
+        let invalid = |problem: &str| {
+            let problem = format!("the asset root {} {problem}", directory.display());
+            Error::new(ErrorKind::InvalidOptions, path, problem)
+        };
+        let resolved = directory
+            .canonicalize()
+            .map_err(|error| invalid("cannot be opened").with_source(error.to_string()))?;
+        if !resolved.is_dir() {
+            return Err(invalid("is not a directory"));
         }
+        roots.push(resolved);
     }
     Ok(roots)
 }
@@ -253,13 +258,13 @@ fn open_error(path: &Path, root: &str, error: &openusd::Error, options: &ReadOpt
     let text = first_lines(&error.to_string());
     let mut diagnostics = Diagnostics::new(options.limits.max_diagnostics);
     if let Some(syntax) = syntax_error(error) {
-        let message = text
-            .split_once(" at ")
-            .map_or(text.as_str(), |(message, _)| message);
         diagnostics.push(
-            Diagnostic::new(DiagnosticKind::MalformedLayer, message)
-                .in_file(root)
-                .at_position(position(syntax)),
+            Diagnostic::new(
+                DiagnosticKind::MalformedLayer,
+                first_line(&syntax.to_string()),
+            )
+            .in_file(root)
+            .at_position(position(syntax)),
         );
     }
     Error::new(kind, path, problem)
@@ -300,48 +305,75 @@ fn read_metadata(stage: &Stage, root: &str, diagnostics: &mut Diagnostics) -> Sc
         Ok(geom::UpAxis::Y) => UpAxis::Y,
         Ok(geom::UpAxis::Z) => UpAxis::Z,
         Err(error) => {
-            invalid(format!(
-                "upAxis is invalid: {}",
-                first_lines(&error.to_string())
-            ));
+            invalid(invalid_metadata("upAxis", &error));
             UpAxis::Y
         }
     };
-    let mut positive = |name: &str, number: f64, default: f64| {
-        if number.is_finite() && number > 0.0 {
-            number
-        } else {
-            invalid(format!(
-                "{name} is {number}, which is not a finite number above zero"
-            ));
-            default
-        }
+    let metres_per_unit = geom::stage_meters_per_unit(stage)
+        .map_err(|error| invalid_metadata("metersPerUnit", &error))
+        .and_then(|number| above_zero("metersPerUnit", number))
+        .unwrap_or_else(|message| {
+            invalid(message);
+            DEFAULT_METRES_PER_UNIT
+        });
+    let is_authored = stage.has_authored_stage_metadata("timeCodesPerSecond");
+    let name = if is_authored.unwrap_or(true) {
+        "timeCodesPerSecond"
+    } else {
+        "framesPerSecond"
     };
-    let metres_per_unit = positive(
-        "metersPerUnit",
-        geom::stage_meters_per_unit(stage).unwrap_or(f64::NAN),
-        DEFAULT_METRES_PER_UNIT,
-    );
-    let time_codes_per_second = positive(
-        "timeCodesPerSecond",
-        stage.time_codes_per_second(),
-        DEFAULT_TIME_CODES_PER_SECOND,
-    );
-    let mut time_range = stage
-        .has_authored_time_code_range()
-        .then(|| [stage.start_time_code(), stage.end_time_code()]);
-    if let Some([start, end]) = time_range
-        && !(start.is_finite() && end.is_finite() && start <= end)
-    {
-        invalid(format!(
-            "the time codes from {start} to {end} are not a range of finite numbers"
-        ));
-        time_range = None;
-    }
+    let time_codes_per_second = check_number(stage, name)
+        .and_then(|()| above_zero(name, stage.time_codes_per_second()))
+        .unwrap_or_else(|message| {
+            invalid(message);
+            DEFAULT_TIME_CODES_PER_SECOND
+        });
+    let time_range = time_range(stage).unwrap_or_else(|message| {
+        invalid(message);
+        None
+    });
     SceneMetadata {
         up_axis,
         metres_per_unit,
         time_codes_per_second,
         time_range,
     }
+}
+
+fn time_range(stage: &Stage) -> std::result::Result<Option<[f64; 2]>, String> {
+    check_number(stage, "startTimeCode")?;
+    check_number(stage, "endTimeCode")?;
+    if !stage.has_authored_time_code_range() {
+        return Ok(None);
+    }
+    let [start, end] = [stage.start_time_code(), stage.end_time_code()];
+    if start.is_finite() && end.is_finite() && start <= end {
+        return Ok(Some([start, end]));
+    }
+    Err(format!(
+        "the time codes from {start} to {end} are not a range of finite numbers"
+    ))
+}
+
+fn above_zero(name: &str, number: f64) -> std::result::Result<f64, String> {
+    if number.is_finite() && number > 0.0 {
+        return Ok(number);
+    }
+    Err(format!(
+        "{name} is {number}, which is not a finite number above zero"
+    ))
+}
+
+fn check_number(stage: &Stage, name: &str) -> std::result::Result<(), String> {
+    let value = stage
+        .stage_metadata(name)
+        .map_err(|error| invalid_metadata(name, &error))?;
+    if value.is_none_or(|value| f64::try_from(value).is_ok()) {
+        return Ok(());
+    }
+    Err(format!("{name} holds a value of the wrong type"))
+}
+
+fn invalid_metadata(name: &str, error: &impl ToString) -> String {
+    format!("{name} is invalid: {}", first_lines(&error.to_string()))
 }

@@ -1,17 +1,21 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use openusd::gf::Mat4d;
 use openusd::sdf::Path;
-use openusd::usd::{Prim, TimeCode};
+use openusd::usd::{Attribute, Prim};
+use openusd::vt::Value;
 use openusd_schemas::geom::{
     MaskApplication, PointInstancer, PointInstancerSchema as _, ProtoXformInclusion,
 };
 use soma_render::math::Affine3;
 
-use crate::convert::{affine, integers};
+use crate::convert::{affine, integers, optional, present, vec3_array};
 use crate::diagnostic::DiagnosticKind;
 use crate::limits::{LimitExceeded, count};
 use crate::problem::{Attempt, Failure, Problem};
+use crate::text::Short;
+use crate::time::ReadTime;
 use crate::walk::{Placement, Reader, Target, Walk};
 
 pub(crate) struct Expansion {
@@ -20,12 +24,12 @@ pub(crate) struct Expansion {
     prototypes: Vec<Path>,
     prepared: usize,
     copies: Vec<PlacedCopy>,
+    to_instancer: Vec<Mat4d>,
 }
 
 struct PlacedCopy {
     index: u32,
     prototype: usize,
-    to_instancer: Attempt<Affine3>,
 }
 
 impl Expansion {
@@ -85,17 +89,18 @@ impl Reader<'_> {
         Ok(None)
     }
 
-    fn prototype(&self, path: &Path) -> Attempt<Option<Walk>> {
+    fn prototype(&mut self, path: &Path) -> Attempt<Option<Walk>> {
         let prototype = self.stage.prim(path)?;
         if !prototype.is_valid()? {
             return Err(Failure::invalid(format!(
-                "the prototype <{path}> does not exist"
+                "the prototype <{}> does not exist",
+                Short(path.as_str())
             )));
         }
         if !prototype.is_active()? {
             return Ok(None);
         }
-        Self::prototype_walk(prototype).map(Some)
+        self.prototype_walk(prototype).map(Some)
     }
 
     pub(crate) fn place_copies(
@@ -106,29 +111,34 @@ impl Reader<'_> {
         let lists: Vec<Rc<[Placement]>> = expansion
             .prototypes
             .iter()
-            .map(|path| self.prototypes.get(path).map_or_default(Rc::clone))
+            .map(|path| Rc::clone(&self.prototypes[path]))
             .collect();
-        let list = |copy: &PlacedCopy| lists.get(copy.prototype).map_or(&[][..], |list| &**list);
-        let total = expansion.copies.iter().fold(0_u64, |total, copy| {
-            total.saturating_add(count(list(copy).len()))
+        let list = |copy: &PlacedCopy| &*lists[copy.prototype];
+        let more = expansion.copies.iter().fold(0_u64, |more, copy| {
+            more.saturating_add(count(list(copy).len()).saturating_sub(1))
         });
         match target {
             Target::World => {
-                self.instances.check(total)?;
+                let copies = count(expansion.copies.len());
+                self.instances.check(copies.saturating_add(more))?;
             }
-            Target::Prototype { .. } => self.prepared_instances.add(total)?,
+            Target::Prototype { placements, .. } => {
+                self.prepared_instances.add(more)?;
+                let total = expansion.copies.iter().map(|copy| list(copy).len()).sum();
+                placements.reserve(total);
+            }
         }
 
         let name: Arc<str> = expansion.path().as_str().into();
         let mut skipped = Skipped::default();
-        for copy in &expansion.copies {
-            let to_space = match &copy.to_instancer {
-                Ok(to_instancer) => expansion.to_space * *to_instancer,
+        for (copy, to_instancer) in expansion.copies.iter().zip(&expansion.to_instancer) {
+            let to_space = match affine(to_instancer) {
+                Ok(to_instancer) => expansion.to_space * to_instancer,
                 Err(Failure::Problem(problem)) => {
-                    skipped.note(copy.index, problem);
+                    skipped.note(copy.index, &problem);
                     continue;
                 }
-                Err(Failure::Limit(exceeded)) => return Err(*exceeded),
+                Err(Failure::Limit(exceeded)) => return Err(exceeded),
             };
             for placement in list(copy) {
                 let to_space = to_space * placement.to_space;
@@ -155,7 +165,7 @@ impl Reader<'_> {
                 "copies are left out, in whole or in part (number of copies: {count}), and the first problem is: {}",
                 first.message
             );
-            self.report(prim, first.kind, message);
+            self.report(prim.path(), first.kind, message);
         }
     }
 
@@ -163,6 +173,7 @@ impl Reader<'_> {
         &mut self,
         prim: &Prim,
         to_space: Affine3,
+        target: &Target,
     ) -> Attempt<Expansion> {
         if self.expanding.contains(prim.path()) {
             return Err(Failure::new(
@@ -178,29 +189,28 @@ impl Reader<'_> {
             prototypes: Vec::new(),
             prepared: 0,
             copies: Vec::new(),
+            to_instancer: Vec::new(),
         };
-        let indices = integers(&instancer.proto_indices_attr(), self.time)?.unwrap_or_default();
+        let indices = instancer.proto_indices_attr();
+        let indices = present(&indices, integers(&indices, &self.time)?)?;
         if indices.is_empty() {
             return Ok(expansion);
         }
-        check_array_lengths(&instancer, self.time, indices.len())?;
-        let mask = instancer.mask_at(self.time, None)?;
-        let matrices = instancer.instance_transforms_at(
-            self.time,
-            self.time,
-            ProtoXformInclusion::Exclude,
-            MaskApplication::Ignore,
-        )?;
-        if matrices.len() != indices.len() {
-            return Err(Failure::invalid(format!(
-                "there are {} positions for {} copies",
-                matrices.len(),
-                indices.len()
-            )));
+        let mask = self.copy_mask(&instancer, indices.len())?;
+        let kept = match mask.len() {
+            0 => indices.len(),
+            _ => mask.iter().filter(|&&is_kept| is_kept).count(),
+        };
+        match target {
+            Target::World => {
+                self.instances.check(count(kept))?;
+            }
+            Target::Prototype { .. } => self.prepared_instances.add(count(kept))?,
         }
         let targets = instancer.prototypes_rel().forwarded_targets()?;
         let mut used: Vec<Option<usize>> = vec![None; targets.len()];
-        for (position, (index, matrix)) in indices.iter().zip(&matrices).enumerate() {
+        expansion.copies.reserve(kept);
+        for (position, index) in indices.iter().enumerate() {
             let Some((path, used)) = usize::try_from(*index)
                 .ok()
                 .and_then(|index| targets.get(index).zip(used.get_mut(index)))
@@ -222,30 +232,73 @@ impl Reader<'_> {
                     Failure::invalid("the number of copies does not fit in 32 bits")
                 })?,
                 prototype,
-                to_instancer: affine(matrix),
             });
         }
+        expansion.to_instancer = self.copy_transforms(&instancer, indices.len())?;
         Ok(expansion)
+    }
+
+    fn copy_mask(&self, instancer: &PointInstancer, copy_count: usize) -> Attempt<Vec<bool>> {
+        let id_count = |value: &Value| match value {
+            Value::Int64Vec(ids) => Some(ids.len()),
+            _ => None,
+        };
+        array_length(&instancer.invisible_ids_attr(), &self.time, id_count)?;
+        let mask = instancer.mask_at(self.time.code(), None)?;
+        if !mask.is_empty() {
+            let ids = instancer.ids_attr();
+            check_length(&ids, array_length(&ids, &self.time, id_count)?, copy_count)?;
+        }
+        Ok(mask)
+    }
+
+    fn copy_transforms(
+        &self,
+        instancer: &PointInstancer,
+        copy_count: usize,
+    ) -> Attempt<Vec<Mat4d>> {
+        let (_, orientations) = instancer.uses_orientationsf()?;
+        let length = array_length(&orientations, &self.time, |value| match value {
+            Value::QuathVec(orientations) => Some(orientations.len()),
+            Value::QuatfVec(orientations) => Some(orientations.len()),
+            _ => None,
+        })?;
+        check_length(&orientations, length, copy_count)?;
+        let scales = instancer.scales_attr();
+        let length = array_length(&scales, &self.time, |value| match value {
+            Value::Vec3fVec(scales) => Some(scales.len()),
+            _ => None,
+        })?;
+        check_length(&scales, length, copy_count)?;
+        let transforms = instancer.instance_transforms_at(
+            self.time.code(),
+            self.time.code(),
+            ProtoXformInclusion::Exclude,
+            MaskApplication::Apply,
+        );
+        if transforms.is_err() {
+            let positions = instancer.positions_attr();
+            present(&positions, vec3_array(&positions, &self.time)?)?;
+        }
+        Ok(transforms?)
     }
 }
 
-fn check_array_lengths(
-    instancer: &PointInstancer,
-    time: Option<TimeCode>,
-    copy_count: usize,
-) -> Attempt<()> {
-    let (_, orientations) = instancer.uses_orientationsf()?;
-    for attribute in [orientations, instancer.scales_attr(), instancer.ids_attr()] {
-        let Some(value) = crate::convert::value(&attribute, time)? else {
-            continue;
-        };
-        let length = value.array_len().unwrap_or_default();
-        if length != 0 && length != copy_count {
-            return Err(Failure::invalid(format!(
-                "{} holds {length} values for {copy_count} copies",
-                attribute.name()
-            )));
-        }
+fn array_length(
+    attribute: &Attribute,
+    time: &ReadTime,
+    length: impl FnOnce(&Value) -> Option<usize>,
+) -> Attempt<usize> {
+    let length = optional(attribute, time, |value| length(&value))?;
+    Ok(length.unwrap_or_default())
+}
+
+fn check_length(attribute: &Attribute, length: usize, copy_count: usize) -> Attempt<()> {
+    if length == 0 || length == copy_count {
+        return Ok(());
     }
-    Ok(())
+    Err(Failure::invalid(format!(
+        "{} holds {length} values for {copy_count} copies",
+        attribute.name()
+    )))
 }

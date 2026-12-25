@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::fs;
 
 use soma_render_usd::{DiagnosticKind, ErrorKind, ReadOptions};
@@ -73,7 +74,23 @@ fn asset_root_that_is_no_directory_is_an_invalid_option() {
         let error = files.read(&options).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidOptions);
         assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(error.source().is_some(), name == "missing", "{error}");
     }
+}
+
+#[test]
+fn image_after_a_refused_one_is_missing() {
+    let files = Files::with_root(
+        "def DomeLight \"A\" { asset inputs:texture:file = @/dev/null@ }\ndef DomeLight \"B\" { asset inputs:texture:file = @./missing.png@ }",
+    );
+    let outcome = files.read(&lenient()).unwrap();
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [
+            (DiagnosticKind::AssetRefused, "/A"),
+            (DiagnosticKind::MissingAsset, "/B"),
+        ]
+    );
 }
 
 #[test]
@@ -147,15 +164,15 @@ fn image_above_the_root_directory_is_refused() {
 #[cfg(unix)]
 mod unix {
     use std::ffi::OsStr;
-    use std::fs;
+    use std::fs::{self, Permissions};
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::process::Command;
 
-    use soma_render_usd::{ErrorKind, ReadOptions, read_scene};
+    use soma_render_usd::{DiagnosticKind, ErrorKind, ReadOptions, read_scene};
 
     use super::{check_refused, data, prop, referring_to};
-    use crate::common::{Files, lenient};
+    use crate::common::{Files, findings, lenient, package};
 
     #[test]
     fn symbolic_link_out_of_the_root_directory_is_refused() {
@@ -204,6 +221,61 @@ mod unix {
         assert!(!check_refused(&files).contains("asset_roots"));
         let error = read_scene(files.path("pipe.usda"), &ReadOptions::default()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Io);
+    }
+
+    #[test]
+    fn layer_without_read_permission_is_a_missing_asset() {
+        let files = Files::with_root(
+            "def \"R\" (references = @./locked.usda@</P>) { }\ndef \"Q\" (references = @./link.usda@</P>) { }",
+        );
+        files.write("locked.usda", "def \"P\" { }");
+        symlink(files.path("locked.usda"), files.path("link.usda")).unwrap();
+        fs::set_permissions(files.path("locked.usda"), Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(files.path("locked.usda")).is_ok() {
+            return;
+        }
+        let outcome = files.read(&lenient()).unwrap();
+        assert_eq!(
+            findings(&outcome.diagnostics),
+            [
+                (DiagnosticKind::MissingAsset, "/R"),
+                (DiagnosticKind::MissingAsset, "/Q"),
+            ]
+        );
+        for diagnostic in &outcome.diagnostics {
+            assert!(diagnostic.message().contains("cannot be read"));
+        }
+    }
+
+    #[test]
+    fn package_without_read_permission_is_a_missing_asset() {
+        let files = Files::with_root(
+            "def \"P\" (references = @./p.usdz@</P>) { }\ndef \"Q\" (references = @./p.usdz[a.usda]@</P>) { }\ndef DomeLight \"L\" { asset inputs:texture:file = @./p.usdz[a.png]@ }",
+        );
+        let layer = b"#usda 1.0\ndef \"P\" { }\n";
+        fs::write(files.path("p.usdz"), package(&["a.usda", "a.png"], layer)).unwrap();
+        let outcome = files.read(&ReadOptions::default()).unwrap();
+        assert_eq!(findings(&outcome.diagnostics), []);
+        fs::set_permissions(files.path("p.usdz"), Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(files.path("p.usdz")).is_ok() {
+            return;
+        }
+        let outcome = files.read(&lenient()).unwrap();
+        let mut found = findings(&outcome.diagnostics);
+        found.sort_by_key(|&(_, prim)| prim);
+        assert_eq!(
+            found,
+            ["/L", "/P", "/Q"].map(|prim| (DiagnosticKind::MissingAsset, prim))
+        );
+        for diagnostic in &outcome.diagnostics {
+            let message = diagnostic.message();
+            assert!(
+                message.contains("cannot be read: Permission denied"),
+                "{message}"
+            );
+        }
+        let error = read_scene(files.path("p.usdz"), &ReadOptions::default()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io, "{error}");
     }
 
     #[test]

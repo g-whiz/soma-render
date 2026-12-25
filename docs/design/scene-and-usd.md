@@ -31,6 +31,7 @@ This document adds these terms to those of Section 2 of `docs/design/architectur
 - stage: The result of composing the layers of a USD scene.
 - prim: A node in the hierarchy of a stage, named by a path such as `/World/Chair`.
 - primvar: A USD attribute whose values are interpolated over a surface, such as UV coordinates.
+- draw mode: A USD setting that can replace the geometry of a model with a simpler shape, such as its bounds.
 - asset: A file that a layer names, such as another layer or an image.
 - asset root: A directory below which the reader may open files.
 - diagnostic: A record of a problem that the reader found in a file.
@@ -53,6 +54,7 @@ SCN-2. The public modules of `soma-render` that this document owns are `math` an
 | `soma-render-usd` | `instancer` | Expanding point instancers |
 | `soma-render-usd` | `skinning` | The warning about skinning (SCN-97) |
 | `soma-render-usd` | `draw_mode` | The warning about draw modes (SCN-98) |
+| `soma-render-usd` | `time` | The time of the read, and the warning about attributes with only time samples (SCN-99) |
 | `soma-render-usd` | `composition` | Diagnostics for composition problems and missing materials |
 | `soma-render-usd` | `convert` | Reading attribute values, and converting them to the types of `soma-render` |
 | `soma-render-usd` | `problem` | The internal error type, which holds a diagnostic or an exceeded limit |
@@ -85,6 +87,7 @@ pub struct Affine3 {
 
 impl Affine3 {
     pub const IDENTITY: Self;
+    pub fn fits_f32(&self) -> bool;
 }
 
 impl Mul for Affine3 {
@@ -153,6 +156,7 @@ impl MeshBuilder {
     pub fn face_materials(self, slot_count: u32, slots: Vec<u32>) -> Self;
     pub fn winding(self, winding: Winding) -> Self;
     pub fn sidedness(self, sidedness: Sidedness) -> Self;
+    pub fn mesh_bytes(&self) -> u64;
     pub fn build(self) -> Result<Mesh>;
 }
 
@@ -180,7 +184,7 @@ SCN-14. `MeshBuilder::build` establishes these invariants, and returns an error 
 - Every triangle is counterclockwise when seen from the front in object space. `build` reverses clockwise input, together with its corner data.
 - Every material slot in `MaterialSlots::PerTriangle` is below its `count`.
 
-SCN-82. `build` allocates each array of the mesh once, at its exact size, because growing the arrays while filling them took more time and memory in a measurement on a large mesh.
+SCN-82. `build` allocates each array of the mesh once, at its exact size, because growing the arrays while filling them took more time and memory in a measurement on a large mesh. `mesh_bytes` returns the total size of these arrays before `build` allocates them, so a caller can check a memory limit without knowing the layout of a mesh.
 
 SCN-48. The defaults of the builder are counterclockwise winding, single-sided, one material slot, and no normals or UV coordinates. A mesh without normals is shaded with the geometric normal of each triangle. `build` keeps authored normals at their authored length.
 
@@ -222,7 +226,7 @@ SCN-16. Instances are flat: each one places one object with one transform from o
 
 SCN-50. The copies that one USD point instancer makes share its name, and `element` holds the index of the copy. A scene with many copies then stores the name once.
 
-SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. `Transform::inverse` therefore cannot fail.
+SCN-17. `Transform::new` computes the inverse, and returns an error when the matrix has none, or when a component of the matrix or of its inverse is not finite as an `f32`. `Transform::inverse` therefore cannot fail. Both cases have the kind `InvalidValue`, so a caller that has to tell them apart first calls `Affine3::fits_f32` on the matrix.
 
 SCN-80. `Transform::new` also rejects a matrix whose determinant is so small that the rounding of `f64` hides its sign. The tolerance scales with the sum of the absolute values of the terms of the determinant, so a small uniform scale is accepted. Some matrices that have an inverse are rejected.
 
@@ -529,7 +533,7 @@ SCN-34. The reader walks the prims with its own loop, through `Prim::filtered_ch
 
 SCN-55. Outside the prototypes of point instancers (SCN-90), the walk visits active, loaded, defined, and non-abstract prims, with every payload loaded. It reads the meshes of a USD prototype once. It resolves materials and visibility for each placement, because a binding or a visibility above an instance also applies inside it. Placements with the same materials share an object, and other placements get an object of their own that shares the arrays of the mesh.
 
-SCN-90. The reader reads the prims below a point instancer only as its prototypes. A prototype can be a `class` or lie below one, so the walk of a prototype starts at the prim that the instancer names, whatever its specifier. Below that prim, it visits active and loaded prims with the specifier `def`. An inactive prototype has no copies.
+SCN-90. The reader reads the prims below a point instancer only as its prototypes. A prototype can be a `class` or lie below one, so the walk of a prototype starts at the prim that the instancer names, whatever its specifier. Below that prim, it visits active and loaded prims with the specifier `def`. The subsets of a mesh follow the same rule, so a mesh in a `class` keeps them. An inactive prototype has no copies.
 
 SCN-56. The reader expands each prototype once, into a list of placements, and keeps nested point instancers on an explicit stack instead of the call stack. It reports a point instancer that contains itself with the kind `InstancerCycle`, and leaves out the inner copy.
 
@@ -541,7 +545,7 @@ SCN-35. The reader resolves these USD rules, so that the scene model holds only 
 
 | Subject | Rule |
 | --- | --- |
-| Transform | The transform to world space at the requested time. A matrix with a projective part is invalid. A prim whose own transform is invalid is left out with everything below it. Section 5.4 covers a matrix without an inverse |
+| Transform | The transform to world space at the requested time. A matrix is invalid when a component of its last column differs from that of an affine matrix by more than 1e-9. The tolerance allows for rounding in matrices from other tools. A prim whose own transform is invalid is left out with everything below it. Section 5.4 covers a matrix without an inverse |
 | Winding and sidedness | `orientation` maps to `winding`: `rightHanded` is `CounterClockwise`, and `leftHanded` is `Clockwise`. `doubleSided` maps to `sidedness` |
 | Visibility | Invisible prims are left out |
 | Purpose | The purposes `default` and `render` are read. `proxy` and `guide` are left out |
@@ -560,17 +564,21 @@ SCN-74. The pole of a `DomeLight` is its local +Y axis, whatever the up axis of 
 
 SCN-36. The reader flattens the networks of UsdShade into one `MaterialGraph`. A connection through a node graph or a material interface becomes a direct connection or a value. The texts of `info:id` stay as authored, so a UsdPreviewSurface network and an OpenPBR network both reach the renderer.
 
-SCN-92. A material is invalid as a whole when an attribute has only dangling connections, when its connections form a cycle, when a shader has no `info:id`, or when a number is not finite. Its meshes then use the default material. A shader without `info:id` is unsupported instead of invalid when its `info:implementationSource` is `sourceAsset` or `sourceCode` (SCN-37). An image that cannot be read leaves out only its input.
+SCN-92. A material is invalid as a whole when an attribute has only dangling connections, when its connections form a cycle, when a shader has no `info:id`, or when a number is not finite. Its meshes then use the default material. A shader without `info:id` is unsupported instead of invalid when its `info:implementationSource` is `sourceAsset` or `sourceCode` (SCN-37). An image that cannot be read, or an attribute that SCN-99 makes invalid, leaves out only its input.
 
 SCN-93. When meshes are bound to a material that does not exist, the reader gives one diagnostic of the kind `InvalidData` for that material, and the meshes use the default material. The reader omits this diagnostic when the material could come from a `.mtlx` file that the scene names, because the warning about that file covers it (Section 5.4).
 
-SCN-94. The reader reports invalid stage metadata with the kind `InvalidData`. A `Lenient` read then replaces each invalid value: the up axis with Y, the metres per unit with 0.01, the time codes per second with 24, and the time range with none.
+SCN-94. The reader reports invalid stage metadata, including a value of the wrong type, with the kind `InvalidData`. When a file does not author `timeCodesPerSecond`, USD uses `framesPerSecond`, and the reader checks that value instead. A `Lenient` read then replaces each invalid value: the up axis with Y, the metres per unit with 0.01, the time codes per second with 24, and the time range with none.
+
+SCN-99. When `time` is `Default` and an attribute that the reader uses has only time samples, the reader keeps the value that USD computes, as if the attribute were not set. For example, a light gets the default of its schema, and a transform operation moves nothing. If USD computes no value or an empty array, the attribute is invalid instead (SCN-63), and the message names the option `time`.
+
+The reader reports the other attributes in one warning of the kind `NoDefaultValue` for each prim, which native instances of one prototype share. The warning lists the attributes and names the option `time`. Of the transform operations, it lists only those in `xformOpOrder`.
 
 ### 5.4. What M1 Leaves Out
 
 SCN-95. The reader gives a diagnostic whenever it ignores content that changes the image, except the content that SCN-58 names, so a user can tell from the diagnostics what the image lacks.
 
-SCN-37. This content is valid USD that `M1` does not support. The reader reports it with a warning of the kind `Unsupported`. One warning names all the ignored settings of a light or a camera, all the ignored outputs of a material, or all the attributes of one prim that have several connections. The reader then continues as the table says:
+SCN-37. This content is valid USD that `M1` does not support. The reader reports it with a warning of the kind `Unsupported`. One warning names all the ignored settings of a light or a camera, all the ignored outputs of a material, or all the attributes of one prim that have several connections. An authored setting without a default in the schema counts as different from its default, unless it holds an empty asset path. The reader then continues as the table says:
 
 | Content | What the reader does |
 | --- | --- |
@@ -628,9 +636,11 @@ SCN-59. A resolver in the reader wraps the `DefaultResolver` of `openusd` and ap
 1. It resolves symbolic links first, and then compares the result with the asset roots, which are resolved in the same way.
 2. For a file inside a `.usdz` package, it applies the rules to the outermost package.
 3. It opens regular files only, so a path to a device or a pipe is refused.
-4. It checks the size of the file against the limits before it reads. A size above a limit ends the read with `LimitExceeded`.
+4. It checks the size of a file against the limits when it opens the file. It checks the size of a package earlier, when it resolves a path into the package. A size above a limit ends the read with `LimitExceeded`.
 
-SCN-60. `openusd` sees a refused path as a missing file, so the resolver records each path that rule 1 or rule 3 refused. The reader reports it with the kind `AssetRefused` and the reason. Only the message for a path outside the asset roots names the option `asset_roots`.
+SCN-60. `openusd` does not say why it could not open a layer, so the resolver records each path that rule 1, 3, or 4 refused, and the error of each file that exists but cannot be read. The reader reports a refused path with the kind `AssetRefused` and the reason, and a file that cannot be read with the kind `MissingAsset` and the error. Only the message for a path outside the asset roots names the option `asset_roots`.
+
+For a path inside a package, `openusd` loses the error of the operating system, so the resolver first opens the package itself to get that error.
 
 ### 5.6. Errors and Diagnostics
 
@@ -660,6 +670,7 @@ pub enum DiagnosticKind {
     InstancerCycle,
     InvalidData,
     Unsupported,
+    NoDefaultValue,
 }
 
 impl Error {
@@ -669,7 +680,7 @@ impl Error {
 }
 ```
 
-SCN-39. The severity `Error` means that content the scene names is broken, missing, or invalid. The severity `Warning` means that the content is valid USD that the reader does not support yet, such as a curve or a disk light. Diagnostics of the kind `Unsupported` are warnings, and those of every other kind are errors.
+SCN-39. The severity `Error` means that content the scene names is broken, missing, or invalid. The severity `Warning` means that the content is valid USD, but the reader does not support it yet, such as a curve or a disk light, or it has no value at the default time (SCN-99). Diagnostics of the kinds `Unsupported` and `NoDefaultValue` are warnings, and those of every other kind are errors.
 
 SCN-40. `Strict` fails on errors only. It finishes the walk and then returns an `Error` that holds the diagnostics, so a user sees the problems of the whole scene in one run. `Lenient` leaves out the content with errors. Whenever a scene is returned, in either mode, the caller gets the diagnostics with it, which include the warnings.
 
@@ -685,11 +696,13 @@ SCN-41. `read_scene` returns an `Error` for these failures, in both modes except
 | `InvalidPath` | The path of the root file is not valid UTF-8, which `openusd` requires |
 | `Syntax` | The root file is malformed |
 | `UnsupportedFormat` | The root file is not a USD file |
-| `InvalidOptions` | An entry of `asset_roots` is not an existing directory |
+| `InvalidOptions` | An entry of `asset_roots` cannot be opened or is not a directory |
 | `LimitExceeded` | A limit of Section 5.7 other than `max_diagnostics` was exceeded |
 | `InvalidScene` | `Strict` found at least one diagnostic of severity `Error` |
 
-SCN-62. The text of an `Error` about the root file names the file. Such an `Error` holds a diagnostic only when there is one, such as the diagnostic with the line and the column of a syntax error in a `.usda` file. The source of an `Error` holds the text of the `openusd` error in a private type (SCN-3). The `Display` text of errors and diagnostics escapes control characters, because names and paths from a file could otherwise send commands to the terminal.
+SCN-62. The text of an `Error` about the root file names the file. Such an `Error` holds a diagnostic only when there is one, such as the diagnostic with the line and the column of a syntax error in a `.usda` file. The source of an `Error` holds the text of the underlying error, such as that of `openusd`, in a private type (SCN-3).
+
+The `Display` text of errors and diagnostics escapes control characters, because names and paths from a file could otherwise send commands to the terminal. It also escapes the characters that change the direction of text, because a terminal could otherwise show a name in an order that differs from the file. The reader cuts the message, the file, and the prim of a diagnostic at a fixed length each, because many diagnostics with long text from a scene could otherwise fill the memory.
 
 SCN-42. The reader does not catch a panic of `openusd` with `catch_unwind`. An application can be built with `panic = "abort"`, and ERR-5 of `docs/rust-coding-standards.md` forbids relying on unwinding. A panic is a defect that the mutation tests look for. An application that has to survive one, such as an editor, runs the reader in a separate process.
 
@@ -713,19 +726,26 @@ SCN-43. The limits have these defaults, and a value equal to its limit is allowe
 | Limit | Default | Counts |
 | --- | --- | --- |
 | `max_file_bytes` | 4 GiB | The size of one file |
-| `max_total_file_bytes` | 16 GiB | The size of all files that the reader opens, with each file counted once |
-| `max_scene_bytes` | 8 GiB | The arrays and image bytes of the resulting scene |
+| `max_total_file_bytes` | 16 GiB | The size of all files that the reader opens, with each file counted once. A file inside a `.usdz` package counts in addition to the package, because the reader copies it |
+| `max_scene_bytes` | 8 GiB | The arrays of the resulting scene, the bytes of each image file once, the name of an image at each use, including on a dome light, and the texts in the materials: the names of materials, nodes, inputs, and outputs, the definitions, and the text values |
 | `max_prims` | 10,000,000 | The prims that the walk visits |
-| `max_instances` | 10,000,000 | The instances of the resulting scene and, as a separate count, the copies that the reader prepares inside prototypes |
+| `max_instances` | 10,000,000 | The instances of the resulting scene and, as a separate count, the copies that the reader prepares inside prototypes. When the reader checks a point instancer against the limit, each copy that is not masked counts at least once, even if its prototype is empty |
 | `max_depth` | 256 | Nested prims, nested point instancers, and the connections in a chain between material interfaces, each as a separate count |
 | `max_diagnostics` | 1,000 | The diagnostics kept (SCN-68). This limit does not end the read |
 
-SCN-63. The reader checks each count before it allocates memory for it, with checked arithmetic. These cases produce a diagnostic of the kind `InvalidData` and leave out the prim:
+SCN-63. The reader checks each count before it allocates memory for it, with checked arithmetic. These cases produce a diagnostic of the kind `InvalidData` and leave out the prim, with the exceptions below the list:
 
+- A required array without a value, such as the points of a mesh or the `protoIndices` of a point instancer. An authored empty array is valid.
+- An attribute that SCN-99 makes invalid.
+- A value of the wrong type, unless Section 5.4 covers it.
 - A negative count or index, or an index that is out of range.
 - Counts whose sum differs from the number of indices, or overflows.
 - A primvar whose length does not fit its interpolation.
 - A number that is not finite, or that is outside the ranges of SCN-53 and not covered by Section 5.4.
+
+The prim stays when the invalid attribute is `visibility` or one that the reader reads only for a warning, such as `subdivisionScheme` or `holeIndices`. An invalid subset of a mesh is left out alone, and the mesh stays. SCN-91 covers the copies of a point instancer, SCN-92 covers materials, and SCN-94 covers stage metadata.
+
+The reader leaves the check of array lengths against their interpolation to `MeshBuilder::build`. It checks the sum of the face counts itself, although `build` does so too, because the result of `mesh_bytes` has no meaning when the sum is wrong.
 
 SCN-64. `openusd` reports a cycle of references as a composition diagnostic and drops the reference that closes it. It also stops at 100 levels of composition arcs and reports that as a cycle. The reader maps both to the kind `Composition`, and its message names both causes.
 
@@ -756,6 +776,7 @@ These risks remain after the measures of Sections 5.5 and 5.7:
 
 - A compressed array in a `.usdc` file can expand to 4 GiB inside `openusd` before the reader sees its size. An application that reads untrusted files has to limit the memory of its process.
 - Composing one prim happens inside `openusd`, and no limit of the reader can interrupt it.
+- An asset path with too many nested package brackets overflows the stack inside `openusd` and ends the process. The reader cannot refuse the path, because `openusd` splits it before it calls the resolver of the reader. An application that has to survive this needs the separate process of SCN-42.
 - Another process can replace a file between the check of its path and its opening. The asset roots protect against a hostile scene file, but not against a hostile process that can write to them.
 
 ## 8. References

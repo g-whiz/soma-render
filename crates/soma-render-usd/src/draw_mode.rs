@@ -5,8 +5,10 @@ use openusd::usd::Prim;
 use openusd_schemas::geom::{DrawMode, ModelAPI};
 
 use crate::convert::flag;
-use crate::diagnostic::{Diagnostic, DiagnosticKind};
+use crate::diagnostic::DiagnosticKind;
 use crate::problem::Attempt;
+use crate::text::Short;
+use crate::time::ReadTime;
 use crate::walk::Reader;
 
 #[derive(Default)]
@@ -29,26 +31,38 @@ impl Reader<'_> {
             return;
         };
         let message = format!(
-            "the draw modes that replace models with cards, bounds, or axes are ignored, and the full geometry is read (number of models: {}, first model: {first})",
-            models.len()
+            "the draw modes that replace models with cards, bounds, or axes are ignored, and the full geometry is read (number of models: {}, first model: {})",
+            models.len(),
+            Short(first.as_str())
         );
-        self.diagnostics
-            .push(Diagnostic::new(DiagnosticKind::Unsupported, message).at_prim(first.as_str()));
+        self.report(&first, DiagnosticKind::Unsupported, message);
     }
 }
 
-pub(crate) fn is_replaced(prim: &Prim) -> Attempt<bool> {
-    if prim.kind()?.is_none() || !prim.is_model()? {
-        return Ok(false);
+pub(crate) struct ModelState {
+    pub(crate) draw_mode: DrawMode,
+    pub(crate) is_replaced: bool,
+}
+
+pub(crate) fn model_state(prim: &Prim, parent: DrawMode) -> Attempt<ModelState> {
+    let mut state = ModelState {
+        draw_mode: parent,
+        is_replaced: false,
+    };
+    if prim.kind()?.is_some() {
+        let model = ModelAPI::from_prim_unchecked(prim.clone());
+        state.draw_mode = model.compute_model_draw_mode(parent)?;
+        state.is_replaced =
+            state.draw_mode != DrawMode::Default && prim.is_model()? && is_applied(prim)?;
     }
-    let model = ModelAPI::from_prim_unchecked(prim.clone());
-    if model.compute_model_draw_mode(None)? == DrawMode::Default {
-        return Ok(false);
-    }
+    Ok(state)
+}
+
+fn is_applied(prim: &Prim) -> Attempt<bool> {
     if let Some(model) = ModelAPI::from_prim(prim.clone())? {
         let apply = model.model_apply_draw_mode_attr();
         if apply.has_authored_value()? {
-            return flag(&apply, None);
+            return flag(&apply, &ReadTime::new(None));
         }
     }
     Ok(prim.is_component()?)

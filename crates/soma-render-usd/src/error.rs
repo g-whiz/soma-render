@@ -20,8 +20,8 @@ pub enum ErrorKind {
     Syntax,
     /// The root file is not a USD file.
     UnsupportedFormat,
-    /// A directory in [`ReadOptions::asset_roots`](crate::ReadOptions::asset_roots)
-    /// does not exist.
+    /// An entry of [`ReadOptions::asset_roots`](crate::ReadOptions::asset_roots)
+    /// is not an existing directory.
     InvalidOptions,
     /// The scene exceeds one of the [`Limits`](crate::Limits).
     LimitExceeded,
@@ -33,7 +33,8 @@ pub enum ErrorKind {
 ///
 /// Call [`Error::kind`] to handle a failure in code, and print the error and
 /// its [`Error::diagnostics`] to show it to a person. The printed text escapes
-/// control characters, because paths and names come from the scene file.
+/// control characters and the characters that change the direction of text,
+/// because paths and names come from the scene file.
 ///
 /// # Examples
 ///

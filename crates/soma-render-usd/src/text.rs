@@ -28,11 +28,57 @@ fn changes_text_direction(character: char) -> bool {
     )
 }
 
+const MAX_QUOTED_BYTES: usize = 1024;
+const MAX_TEXT_BYTES: usize = 4096;
+
+pub(crate) struct Short<'a>(pub(crate) &'a str);
+
+impl Short<'_> {
+    fn write_rest(&self, kept: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if kept.len() < self.0.len() {
+            write!(f, "... ({} bytes)", self.0.len())?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Short<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kept = start(self.0, MAX_QUOTED_BYTES);
+        f.write_str(kept)?;
+        self.write_rest(kept, f)
+    }
+}
+
+impl fmt::Debug for Short<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kept = start(self.0, MAX_QUOTED_BYTES);
+        write!(f, "{kept:?}")?;
+        self.write_rest(kept, f)
+    }
+}
+
+pub(crate) fn bounded(text: impl Into<String>) -> String {
+    let text = text.into();
+    if text.len() <= MAX_TEXT_BYTES {
+        return text;
+    }
+    format!("{}...", start(&text, MAX_TEXT_BYTES - 3))
+}
+
+fn start(text: &str, length: usize) -> &str {
+    &text[..text.floor_char_boundary(length)]
+}
+
+pub(crate) fn first_line(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default().trim();
+    line.strip_prefix("error: ").unwrap_or(line)
+}
+
 pub(crate) fn first_lines(text: &str) -> String {
-    let mut lines = text.lines().map(str::trim);
-    let first = lines.next().unwrap_or_default();
-    let first = first.strip_prefix("error: ").unwrap_or(first);
-    match lines.next().and_then(|line| line.strip_prefix("--> ")) {
+    let first = first_line(text);
+    let second = text.lines().nth(1).map(str::trim);
+    match second.and_then(|line| line.strip_prefix("--> ")) {
         Some(place) => format!("{first} at {place}"),
         None => first.to_owned(),
     }
@@ -40,12 +86,28 @@ pub(crate) fn first_lines(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Escaped, first_lines};
+    use super::{Escaped, MAX_TEXT_BYTES, Short, bounded, first_lines};
 
     #[test]
     fn escaped_replaces_control_and_direction_characters() {
         let text = Escaped("a\u{1b}\u{202e}b\n\u{e9}").to_string();
         assert_eq!(text, "a\\u{1b}\\u{202e}b\\n\u{e9}");
+    }
+
+    #[test]
+    fn long_text_is_cut_between_characters() {
+        let long = "\u{e9}".repeat(5000);
+        assert_eq!(bounded("plain"), "plain");
+        let text = bounded(long.as_str());
+        assert!(text.len() <= MAX_TEXT_BYTES, "{}", text.len());
+        assert!(text.ends_with("\u{e9}..."));
+
+        assert_eq!(format!("{} {:?}", Short("a"), Short("b")), "a \"b\"");
+        let odd = format!("a{long}");
+        for text in [format!("{}", Short(&odd)), format!("{:?}", Short(&odd))] {
+            assert!(text.len() < 1100, "{}", text.len());
+            assert!(text.ends_with("... (10001 bytes)"), "{text}");
+        }
     }
 
     #[test]

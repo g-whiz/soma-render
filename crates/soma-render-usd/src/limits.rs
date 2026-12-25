@@ -7,6 +7,13 @@ use crate::problem::Failure;
 /// allowed. Start from [`Limits::default`] and change the fields that a scene
 /// needs, because no limit can be switched off.
 ///
+/// The documentation of the fields uses these terms of USD:
+///
+/// - A *prim* is one element in the tree of a scene.
+/// - A *point instancer* is a prim that draws many copies of other prims, its
+///   *prototypes*.
+/// - A *node graph* is a group of connected shaders in a material.
+///
 /// These limits do not cover the memory that the USD library uses while it
 /// parses one file. An application that reads files it does not trust also has
 /// to limit the memory of its process.
@@ -30,17 +37,19 @@ pub struct Limits {
     /// The size of one file. The default is 4 GiB.
     pub max_file_bytes: u64,
     /// The size of all the files that the reader opens, where each file counts
-    /// once. The default is 16 GiB.
+    /// once. A file inside a `.usdz` package counts in addition to the package,
+    /// because the reader copies it. The default is 16 GiB.
     pub max_total_file_bytes: u64,
-    /// The size of the arrays and the images of the resulting scene. The
-    /// default is 8 GiB.
+    /// The size of the arrays and the images of the resulting scene, and of the
+    /// texts in its materials, which include the names of the materials, the
+    /// nodes, and the images. The default is 8 GiB.
     pub max_scene_bytes: u64,
-    /// The number of prims that the reader visits. A prim is one element in the
-    /// tree of a USD scene. The default is 10,000,000.
+    /// The number of prims that the reader visits. The default is 10,000,000.
     pub max_prims: u32,
     /// The number of instances of the resulting scene. The number of instances
     /// that the reader prepares for the prototypes of point instancers has the
-    /// same limit. The default is 10,000,000.
+    /// same limit. Each copy of a point instancer counts at least once, even if
+    /// its prototype is empty. The default is 10,000,000.
     pub max_instances: u32,
     /// The number of prims, of point instancers, or of connections between
     /// node graphs that are nested in each other. The default is 256. A much

@@ -8,8 +8,8 @@ use openusd::sdf::{Path, Role};
 use openusd::usd::{Attribute, ColorSpaceAPI, Prim, SchemaBase as _};
 use openusd::vt;
 use openusd_schemas::shade::{
-    Connectable as _, Input as ShaderInput, Material as UsdMaterial, MaterialBindingAPI, Shader,
-    ShadingAttribute,
+    BindingCache, Connectable as _, Input as ShaderInput, Material as UsdMaterial,
+    MaterialBindingAPI, Shader, ShadingAttribute,
 };
 use soma_render::math::Rgb;
 use soma_render::scene::{
@@ -19,7 +19,10 @@ use soma_render::scene::{
 use crate::convert::{asset, value, vec2, vec3, vec4};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::limits::count;
-use crate::problem::{Attempt, Failure};
+use crate::problem::{Attempt, Failure, Problem};
+use crate::resolver::Unopened;
+use crate::text::Short;
+use crate::time::ReadTime;
 use crate::walk::{Reader, path_in_prototype};
 
 enum Source {
@@ -36,7 +39,16 @@ struct Shaders {
 }
 
 #[derive(Default)]
-pub(crate) struct UnconvertedImages {
+pub(crate) struct Materials {
+    bindings: BindingCache,
+    ids: HashMap<Path, Option<MaterialId>>,
+    missing: BTreeMap<Path, Path>,
+    images: HashMap<String, Arc<[u8]>>,
+    unconverted_images: UnconvertedImages,
+}
+
+#[derive(Default)]
+struct UnconvertedImages {
     files: HashSet<String>,
     first: Option<UnconvertedImage>,
 }
@@ -45,6 +57,12 @@ struct UnconvertedImage {
     file: String,
     color_space: String,
     prim: Path,
+}
+
+impl Materials {
+    pub(crate) fn take_missing(&mut self) -> Vec<(Path, Path)> {
+        std::mem::take(&mut self.missing).into_iter().collect()
+    }
 }
 
 impl Shaders {
@@ -59,10 +77,10 @@ impl Shaders {
         }
     }
 
-    fn connect(&mut self, shader: Prim, output: &str) -> OutputRef {
+    fn connect(&mut self, shader: Prim, output: Arc<str>) -> OutputRef {
         OutputRef {
             node: self.index(shader),
-            output: output.into(),
+            output,
         }
     }
 }
@@ -71,31 +89,32 @@ impl Reader<'_> {
     pub(crate) fn bound_material(&mut self, prim: &Prim) -> Attempt<Option<MaterialId>> {
         let api = MaterialBindingAPI::from_prim_unchecked(prim.clone());
         let binding = api
-            .resolve_binding("full", true, &mut self.bindings)
+            .resolve_binding("full", true, &mut self.materials.bindings)
             .map_err(Failure::from);
         let Some(Some(binding)) = self.settle(prim, binding)? else {
             return Ok(None);
         };
         let Some(material) = binding.material()? else {
-            self.missing_materials
+            self.materials
+                .missing
                 .entry(binding.material_path().clone())
                 .or_insert_with(|| prim.path().clone());
             return Ok(None);
         };
         let prim = material.prim();
         let key = path_in_prototype(prim)?;
-        if let Some(material) = self.materials.get(&key) {
+        if let Some(material) = self.materials.ids.get(&key) {
             return Ok(*material);
         }
         let graph = self.material_graph(&material);
         let added = graph.and_then(|graph| {
-            let name = prim.path().as_str().into();
+            let name = self.text(prim.path().as_str())?;
             Ok(self.edit.add_material(Material { name, graph })?)
         });
         let added = self.settle(prim, added)?;
         let warned = self.warn_about_outputs(&material);
         self.settle(prim, warned)?;
-        self.materials.insert(key, added);
+        self.materials.ids.insert(key, added);
         Ok(added)
     }
 
@@ -113,8 +132,7 @@ impl Reader<'_> {
                 "only the first valid connection is used, because several connections of one attribute are not supported: {}",
                 names.join(", ")
             );
-            self.diagnostics
-                .push(Diagnostic::new(DiagnosticKind::Unsupported, message).at_prim(prim.as_str()));
+            self.report(&prim, DiagnosticKind::Unsupported, message);
         }
         Ok(graph)
     }
@@ -132,17 +150,17 @@ impl Reader<'_> {
                 ignored.push(attribute.name().to_string());
             }
         }
-        self.report_ignored(material.prim(), "material", &ignored);
+        self.report_ignored(material.path(), "material", &ignored);
         Ok(())
     }
 
-    fn surface(&self, material: &UsdMaterial, shaders: &mut Shaders) -> Attempt<OutputRef> {
+    fn surface(&mut self, material: &UsdMaterial, shaders: &mut Shaders) -> Attempt<OutputRef> {
         for output in [
             material.surface_output_for("mtlx")?,
             material.surface_output(),
         ] {
             if let Source::Output { shader, name } = self.follow(output.into(), shaders)? {
-                return Ok(shaders.connect(shader, &name));
+                return Ok(shaders.connect(shader, self.text(&name)?));
             }
         }
         Err(Failure::unsupported(
@@ -161,16 +179,17 @@ impl Reader<'_> {
             {
                 return Err(Failure::invalid(format!(
                     "the connections of <{}> form a cycle",
-                    current.path()
+                    Short(current.path().as_str())
                 )));
             }
-            self.check_depth(count(chain.len()))?;
+            self.check_depth(count(chain.len() - 1))?;
             let connected = current.connected_sources()?;
             let Some(source) = connected.sources().first() else {
                 if let Some(missing) = connected.invalid_paths().first() {
                     return Err(Failure::invalid(format!(
-                        "<{}> is connected to <{missing}>, which does not exist",
-                        current.path()
+                        "<{}> is connected to <{}>, which does not exist",
+                        Short(current.path().as_str()),
+                        Short(missing.as_str())
                     )));
                 }
                 break;
@@ -201,16 +220,18 @@ impl Reader<'_> {
 
     fn shader_node(&mut self, prim: &Prim, shaders: &mut Shaders) -> Attempt<Node> {
         let shader = Shader::from_prim_unchecked(prim.clone());
-        let definition = match value(&prim.attribute("info:id"), None)? {
+        let definition = match value(&prim.attribute("info:id"), &self.time)? {
             Some(vt::Value::Token(id)) if !id.is_empty() => id,
-            _ => return Err(missing_definition(prim)?),
+            _ => return Err(missing_definition(prim, &self.time)?),
         };
+        let definition = self.text(&definition)?;
         let mut inputs = BTreeMap::new();
         for input in shader.authored_inputs()? {
-            let name: Arc<str> = input.base_name().into();
+            let name = self.text(input.base_name())?;
             let link = match self.follow(input.clone().into(), shaders)? {
                 Source::Output { shader, name } => {
-                    Some(Input::Connection(shaders.connect(shader, &name)))
+                    let output = self.text(&name)?;
+                    Some(Input::Connection(shaders.connect(shader, output)))
                 }
                 Source::Value(attribute) => {
                     let value = self.input_value(prim, &input, &attribute);
@@ -224,10 +245,15 @@ impl Reader<'_> {
             }
         }
         Ok(Node {
-            name: prim.path().as_str().into(),
-            definition: definition.as_str().into(),
+            name: self.text(prim.path().as_str())?,
+            definition,
             inputs,
         })
+    }
+
+    fn text(&mut self, text: &str) -> Attempt<Arc<str>> {
+        self.scene_bytes.add(count(text.len()))?;
+        Ok(text.into())
     }
 
     fn input_value(
@@ -236,7 +262,7 @@ impl Reader<'_> {
         input: &ShaderInput,
         attribute: &Attribute,
     ) -> Attempt<Option<Value>> {
-        let Some(value) = value(attribute, self.time)? else {
+        let Some(value) = value(attribute, &self.time)? else {
             return Ok(None);
         };
         let is_color = attribute.role()? == Some(Role::Color);
@@ -247,8 +273,8 @@ impl Reader<'_> {
             vt::Value::Bool(value) => Value::Bool(value),
             vt::Value::Int(value) => Value::Int(value),
             vt::Value::Float(value) => Value::Float(value),
-            vt::Value::String(value) => Value::Text(value.into()),
-            vt::Value::Token(value) => Value::Text(value.as_str().into()),
+            vt::Value::String(value) => Value::Text(self.text(&value)?),
+            vt::Value::Token(value) => Value::Text(self.text(&value)?),
             vt::Value::AssetPath(_) => return Ok(self.image(attribute)?.map(Value::Image)),
             other => {
                 let vector = vec2(&other).map(Value::Vec2).or_else(|| {
@@ -273,7 +299,8 @@ impl Reader<'_> {
                         .type_name()?
                         .map_or_else(String::new, |name| name.to_string());
                     return Err(Failure::unsupported(format!(
-                        "values of the type {type_name} are not supported"
+                        "values of the type {} are not supported",
+                        Short(&type_name)
                     )));
                 }
             }
@@ -288,34 +315,36 @@ impl Reader<'_> {
     ) -> Attempt<()> {
         if let Some(space) = unsupported_color_space(attribute)? {
             let message = format!(
-                "the colour space {space:?} of {name} is ignored, because only linear Rec. 709 is supported"
+                "the colour space {:?} of {name} is ignored, because only linear Rec. 709 is supported",
+                Short(&space)
             );
-            self.report(prim, DiagnosticKind::Unsupported, message);
+            self.report(prim.path(), DiagnosticKind::Unsupported, message);
         }
         Ok(())
     }
 
     pub(crate) fn report_unconverted_images(&mut self) {
-        let UnconvertedImages { files, first } = std::mem::take(&mut self.unconverted_images);
+        let UnconvertedImages { files, first } =
+            std::mem::take(&mut self.materials.unconverted_images);
         let Some(first) = first else {
             return;
         };
         let message = format!(
             "the colour spaces of images are ignored, because only linear Rec. 709 is supported (number of images: {}, first image: {} in {:?})",
             files.len(),
-            first.file,
-            first.color_space
+            Short(&first.file),
+            Short(&first.color_space)
         );
         self.diagnostics.push(
             Diagnostic::new(DiagnosticKind::Unsupported, message)
-                .in_file(first.file)
+                .in_file(&first.file)
                 .at_prim(first.prim.as_str()),
         );
     }
 
     pub(crate) fn image(&mut self, attribute: &Attribute) -> Attempt<Option<Image>> {
-        self.assets.clear_last_refusal();
-        let Some(asset) = asset(attribute, self.time)? else {
+        self.assets.clear_last_failure();
+        let Some(asset) = asset(attribute, &self.time)? else {
             return Ok(None);
         };
         let authored = asset.asset_path();
@@ -324,52 +353,43 @@ impl Reader<'_> {
         }
         if authored.contains("<UDIM>") {
             return Err(Failure::unsupported(format!(
-                "the image {authored} has one file for each tile (UDIM), which is not supported"
+                "the image {} has one file for each tile (UDIM), which is not supported",
+                Short(authored)
             )));
         }
         let Some(resolved) = asset.resolved_path().filter(|path| !path.is_empty()) else {
             self.assets.check_limits()?;
-            return Err(match self.assets.last_refusal() {
-                Some(refusal) => Failure::new(
-                    DiagnosticKind::AssetRefused,
-                    format!("the image {authored} is refused: {}", refusal.reason()),
-                ),
-                None => Failure::new(
-                    DiagnosticKind::MissingAsset,
-                    format!("the image {authored} does not exist"),
-                ),
-            });
+            let cause = self.assets.last_failure();
+            return Err(Problem::unopened("image", authored, cause).into());
         };
-        let bytes = if let Some(bytes) = self.images.get(resolved) {
+        let bytes = if let Some(bytes) = self.materials.images.get(resolved) {
             Arc::clone(bytes)
         } else {
             let bytes = self.read_image(authored, resolved)?;
-            self.images.insert(resolved.to_owned(), Arc::clone(&bytes));
+            let images = &mut self.materials.images;
+            images.insert(resolved.to_owned(), Arc::clone(&bytes));
             bytes
         };
+        let unconverted = &mut self.materials.unconverted_images;
         if let Some(color_space) = unsupported_color_space(attribute)?
-            && self.unconverted_images.files.insert(resolved.to_owned())
+            && unconverted.files.insert(resolved.to_owned())
         {
-            self.unconverted_images
-                .first
-                .get_or_insert_with(|| UnconvertedImage {
-                    file: resolved.to_owned(),
-                    color_space,
-                    prim: attribute.path().prim_path(),
-                });
+            unconverted.first.get_or_insert_with(|| UnconvertedImage {
+                file: resolved.to_owned(),
+                color_space,
+                prim: attribute.path().prim_path(),
+            });
         }
         Ok(Some(Image {
-            name: resolved.into(),
+            name: self.text(resolved)?,
             bytes,
         }))
     }
 
     fn read_image(&mut self, authored: &str, resolved: &str) -> Attempt<Arc<[u8]>> {
         let unreadable = |error: std::io::Error| {
-            Failure::new(
-                DiagnosticKind::MissingAsset,
-                format!("the image {authored} cannot be read: {error}"),
-            )
+            let cause = Unopened::Unreadable(error.to_string());
+            Failure::from(Problem::unopened("image", authored, Some(cause)))
         };
         let opened = self.assets.open_asset(&ResolvedPath::new(resolved));
         self.assets.check_limits()?;
@@ -393,15 +413,18 @@ fn unsupported_color_space(attribute: &Attribute) -> Attempt<Option<String>> {
         .filter(|space| !supported.contains(&space.as_str())))
 }
 
-fn missing_definition(prim: &Prim) -> Attempt<Failure> {
-    let source = value(&prim.attribute("info:implementationSource"), None)?;
+fn missing_definition(prim: &Prim, time: &ReadTime) -> Attempt<Failure> {
+    let source = value(&prim.attribute("info:implementationSource"), time)?;
     let source = source.and_then(vt::Value::try_as_token);
     Ok(match source.as_deref() {
         Some("sourceAsset" | "sourceCode") => Failure::unsupported(format!(
             "the shader <{}> holds its own source, which is not supported",
-            prim.path()
+            Short(prim.path().as_str())
         )),
-        _ => Failure::invalid(format!("the shader <{}> has no info:id", prim.path())),
+        _ => Failure::invalid(format!(
+            "the shader <{}> has no info:id",
+            Short(prim.path().as_str())
+        )),
     })
 }
 
@@ -410,7 +433,7 @@ fn in_input(name: &str, failure: Failure) -> Failure {
         Failure::Limit(exceeded) => Failure::Limit(exceeded),
         Failure::Problem(problem) => Failure::new(
             problem.kind,
-            format!("the input {name} is left out: {}", problem.message),
+            format!("the input {} is left out: {}", Short(name), problem.message),
         ),
     }
 }

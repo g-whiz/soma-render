@@ -288,6 +288,39 @@ impl MeshBuilder {
         self
     }
 
+    /// Returns the size in bytes of the arrays of the [`Mesh`] that
+    /// [`MeshBuilder::build`] makes from this input.
+    ///
+    /// Use this to check a limit on memory first, because a small input can
+    /// make a large mesh. For input that `build` rejects, the number has no
+    /// meaning.
+    #[must_use]
+    pub fn mesh_bytes(&self) -> u64 {
+        let triangles: u64 = self
+            .face_vertex_counts
+            .iter()
+            .map(|&count| u64::from(count.saturating_sub(2)))
+            .sum();
+        let points = to_u64(self.points.len());
+        let vertices = |interpolation| match interpolation {
+            Interpolation::Constant | Interpolation::PerPoint => points,
+            Interpolation::PerFace | Interpolation::PerCorner => triangles.saturating_mul(3),
+        };
+        let normals = self.normals.as_ref();
+        let uvs = self.uvs.as_ref();
+        let slots = self.face_materials.as_ref();
+        [
+            bytes_of::<Vec3>(points),
+            bytes_of::<[u32; 3]>(triangles),
+            bytes_of::<u32>(triangles),
+            bytes_of::<Vec3>(normals.map_or(0, |&(interpolation, _)| vertices(interpolation))),
+            bytes_of::<Vec2>(uvs.map_or(0, |&(interpolation, _)| vertices(interpolation))),
+            bytes_of::<u32>(slots.map_or(0, |_| triangles)),
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
+    }
+
     /// Checks the input and splits the faces into triangles.
     ///
     /// A face with `n` corners becomes `n - 2` triangles that all start at its
@@ -606,6 +639,14 @@ fn topology_error(problem: String) -> Error {
     Error::new(ErrorKind::InvalidTopology, OPERATION, problem)
 }
 
+fn to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+fn bytes_of<T>(count: u64) -> u64 {
+    count.saturating_mul(to_u64(size_of::<T>()))
+}
+
 fn to_u32(name: &str, count: usize) -> Result<u32> {
     if let Ok(count) = u32::try_from(count) {
         return Ok(count);
@@ -813,6 +854,47 @@ mod tests {
         let expected = VertexData::PerCorner([uv(3.0); 3].into());
         assert_eq!(mesh.uvs(), Some(&expected));
         assert_eq!(mesh.concave_face_count(), 0);
+    }
+
+    #[test]
+    fn mesh_bytes_is_the_size_of_the_arrays_that_build_makes() {
+        fn vertex_bytes<T>(data: Option<&VertexData<T>>) -> usize {
+            data.map_or(0, |data| match data {
+                VertexData::PerPoint(values) | VertexData::PerCorner(values) => {
+                    size_of_val(&**values)
+                }
+            })
+        }
+        let normal = point(0.0, 0.0);
+        let normal = Vec3 { z: 1.0, ..normal };
+        for (interpolation, count) in [
+            (Interpolation::Constant, 1),
+            (Interpolation::PerFace, 2),
+            (Interpolation::PerPoint, 5),
+            (Interpolation::PerCorner, 7),
+        ] {
+            let builder = square_and_triangle();
+            let builders = [
+                builder.clone().normals(interpolation, vec![normal; count]),
+                builder.clone().uvs(interpolation, vec![uv(0.0); count]),
+                builder.face_materials(2, vec![0, 1]),
+            ];
+            for builder in builders {
+                let expected = builder.mesh_bytes();
+                let mesh = builder.build().unwrap();
+                let slots = match mesh.material_slots() {
+                    MaterialSlots::Single => 0,
+                    MaterialSlots::PerTriangle { count: _, slots } => size_of_val(&**slots),
+                };
+                let found = size_of_val(&**mesh.points())
+                    + size_of_val(&**mesh.triangles())
+                    + size_of_val(&**mesh.source_faces())
+                    + vertex_bytes(mesh.normals())
+                    + vertex_bytes(mesh.uvs())
+                    + slots;
+                assert_eq!(u64::try_from(found).unwrap(), expected);
+            }
+        }
     }
 
     #[test]

@@ -152,7 +152,14 @@ impl Affine3 {
         translation: [0.0, 0.0, 0.0],
     };
 
-    pub(crate) fn fits_f32(&self) -> bool {
+    /// Returns whether every component is finite and within the range of
+    /// [`f32`].
+    ///
+    /// A [`Transform`](crate::scene::Transform) accepts no other matrix. Call
+    /// this before [`Transform::new`](crate::scene::Transform::new) to tell a
+    /// matrix with a number out of range from a matrix without an inverse.
+    #[must_use]
+    pub fn fits_f32(&self) -> bool {
         [self.x_axis, self.y_axis, self.z_axis, self.translation]
             .as_flattened()
             .iter()

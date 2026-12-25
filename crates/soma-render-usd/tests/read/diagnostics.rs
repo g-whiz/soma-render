@@ -1,6 +1,9 @@
-use soma_render::scene::{Input, Value};
+use openusd::sdf::{AssetPath, Layer};
+use soma_render::math::{Vec2, Vec3, Vec4};
+use soma_render::scene::{Input, SceneTime, TimeCode, UpAxis, Value, VertexData};
 use soma_render_usd::{
     Diagnostic, DiagnosticKind, ErrorKind, ReadOptions, ReadOutcome, Severity, Strictness,
+    read_scene,
 };
 
 use crate::common::{Files, TRIANGLE, findings, lenient, read_lenient};
@@ -274,7 +277,9 @@ fn skinned_prim_gives_a_warning_wherever_the_binding_is_authored() {
 fn skeleton_that_moves_a_light_or_a_point_instancer_gives_a_warning() {
     let inherited = skinned(&format!("{BOUND}{JOINTS}"), "", "");
     for prim in ["SphereLight", "PointInstancer"] {
-        let content = inherited.replace("def Mesh", &format!("def {prim}"));
+        let content = inherited
+            .replace("def Mesh", &format!("def {prim}"))
+            .replace(TRIANGLE, "int[] protoIndices = []");
         check(&content, DiagnosticKind::Unsupported, "/R/G/M", 0);
         let varying = content.replace("\"constant\"", "\"vertex\"");
         assert_eq!(findings(&read_lenient(&varying).diagnostics), [], "{prim}");
@@ -338,6 +343,14 @@ fn invalid_face_subset_is_left_out() {
         let content = format!("def Mesh \"M\" {{ {TRIANGLE} {subsets} }}");
         check(&content, DiagnosticKind::InvalidData, "/M/S", 1);
     }
+}
+
+#[test]
+fn material_subset_of_other_elements_is_ignored_with_a_warning() {
+    let content = format!(
+        "def Mesh \"M\" {{ {TRIANGLE} def GeomSubset \"S\" {{ uniform token elementType = \"point\"\n uniform token familyName = \"materialBind\"\n int[] indices = [0] }} }}"
+    );
+    check(&content, DiagnosticKind::Unsupported, "/M/S", 1);
 }
 
 fn bound(material: &str) -> String {
@@ -512,6 +525,20 @@ fn missing_material_is_reported_once_for_the_first_user() {
 }
 
 #[test]
+fn several_errors_of_one_mesh_are_reported_and_keep_the_mesh() {
+    let content = format!("def Mesh \"M\" {{ {TRIANGLE} float[] holeIndices = [0] }}").replace(
+        "uniform token subdivisionScheme = \"none\"",
+        "int subdivisionScheme = 1",
+    );
+    let outcome = read_lenient(&content);
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [(DiagnosticKind::InvalidData, "/M"); 2]
+    );
+    assert_eq!(outcome.scene.instances().len(), 1);
+}
+
+#[test]
 fn invalid_light_or_camera_is_left_out() {
     let cases = [
         "def SphereLight \"L\" { float inputs:radius = -1 }",
@@ -522,6 +549,7 @@ fn invalid_light_or_camera_is_left_out() {
         "def Camera \"L\" { float fStop = -1 }",
         "def Camera \"L\" { float2 clippingRange = (2, 1) }",
         "def Camera \"L\" { token projection = \"sideways\" }",
+        "def DomeLight_1 \"L\" { uniform token poleAxis = \"X\" }",
     ];
     for content in cases {
         let outcome = check(content, DiagnosticKind::InvalidData, "/L", 0);
@@ -548,6 +576,65 @@ fn ignored_light_settings_are_named_only_when_they_differ() {
     assert_eq!(outcome.scene.lights().len(), 1);
 }
 
+#[test]
+fn each_ignored_light_setting_is_named() {
+    let settings = [
+        (
+            "SphereLight",
+            "asset inputs:shaping:ies:file = @./a.ies@",
+            "inputs:shaping:ies:file",
+        ),
+        (
+            "SphereLight",
+            "asset inputs:shaping:ies:file.timeSamples = { 1: @./a.ies@ }",
+            "inputs:shaping:ies:file",
+        ),
+        (
+            "SphereLight",
+            "float inputs:shaping:cone:angle = 30",
+            "inputs:shaping:cone:angle",
+        ),
+        (
+            "SphereLight",
+            "bool inputs:shadow:enable = 0",
+            "inputs:shadow:enable",
+        ),
+        (
+            "SphereLight",
+            "uniform bool collection:lightLink:includeRoot = 0",
+            "collection:lightLink:includeRoot",
+        ),
+        (
+            "SphereLight",
+            "rel collection:shadowLink:excludes = </X>",
+            "collection:shadowLink:excludes",
+        ),
+        ("SphereLight", "rel light:filters = </X>", "light:filters"),
+        (
+            "SphereLight",
+            "float inputs:intensity.connect = </X.outputs:a>",
+            "the connection of inputs:intensity",
+        ),
+        (
+            "RectLight",
+            "asset inputs:texture:file = @./a.png@",
+            "inputs:texture:file",
+        ),
+        ("DomeLight", "rel portals = </X>", "portals"),
+    ];
+    for (light, setting, name) in settings {
+        let content = format!(
+            "def {light} \"L\" (prepend apiSchemas = [\"ShapingAPI\", \"ShadowAPI\"]) {{ {setting} }}"
+        );
+        let outcome = check(&content, DiagnosticKind::Unsupported, "/L", 0);
+        let message = outcome.diagnostics[0].message();
+        assert!(message.ends_with(&format!(": {name}")), "{message}");
+        assert_eq!(outcome.scene.lights().len(), 1, "{setting}");
+    }
+    let unset = "def SphereLight \"L\" (prepend apiSchemas = [\"ShapingAPI\"]) { asset inputs:shaping:ies:file = @@ }";
+    assert_eq!(findings(&read_lenient(unset).diagnostics), []);
+}
+
 fn instancer(changes: &str) -> String {
     format!(
         "def PointInstancer \"P\" {{ rel prototypes = </P/T>\n int[] protoIndices = [0, 0]\n point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n {changes}\n def Mesh \"T\" {{ {TRIANGLE} }} }}"
@@ -564,7 +651,11 @@ fn invalid_point_instancer_is_left_out() {
         valid.replace("[0, 0]", "[0, 0, 0]"),
         instancer("float3[] scales = [(1, 1, 1)]"),
         instancer("quath[] orientations = [(1, 0, 0, 0)]"),
-        instancer("int64[] ids = [1, 2, 3]"),
+        instancer("int64[] ids = [1, 2, 3]\n int64[] invisibleIds = [1]"),
+        instancer("double3[] scales = [(1, 1, 1), (1, 1, 1)]"),
+        instancer("float3[] scales.timeSamples = { 1: [(1, 1, 1), (1, 1, 1)] }"),
+        valid.replace("int[] protoIndices = [0, 0]", ""),
+        valid.replace("point3f[] positions = [(0, 0, 0), (1, 0, 0)]", ""),
         valid.replace("</P/T>", "</Missing>"),
     ];
     for content in cases {
@@ -578,6 +669,14 @@ fn point_instancer_leaves_out_only_the_copies_without_a_valid_transform() {
     check(&singular, DiagnosticKind::Unsupported, "/P", 1);
     let invalid = instancer("float3[] scales = [(1, 1, 1), (nan, 1, 1)]");
     check(&invalid, DiagnosticKind::InvalidData, "/P", 1);
+}
+
+#[test]
+fn left_out_copies_are_all_counted() {
+    let content = instancer("float3[] scales = [(0, 1, 1), (0, 1, 1)]");
+    let outcome = check(&content, DiagnosticKind::Unsupported, "/P", 0);
+    let message = outcome.diagnostics[0].message();
+    assert!(message.contains("number of copies: 2)"), "{message}");
 }
 
 #[test]
@@ -652,6 +751,73 @@ fn materialx_file_is_unsupported_and_covers_its_materials() {
         Some(&*files.path("look.mtlx"))
     );
     assert_eq!(outcome.scene.instances().len(), 1);
+
+    let look = "def \"Looks\" (references = @./look.mtlx@) { }";
+    let sublayer = "(\n subLayers = [@./look.mtlx@]\n)";
+    let unsupported = |prim| (DiagnosticKind::Unsupported, prim);
+    let missing = (DiagnosticKind::InvalidData, "/M");
+    for (content, expected) in [
+        (look, vec![unsupported("/Looks"), missing]),
+        (sublayer, vec![unsupported("")]),
+    ] {
+        let mesh = format!("def Mesh \"M\" {{ {TRIANGLE} rel material:binding = </Missing> }}");
+        files.write("root.usda", &format!("{content}\n{mesh}"));
+        let outcome = files.read(&lenient()).unwrap();
+        assert_eq!(findings(&outcome.diagnostics), expected);
+        assert_eq!(outcome.scene.instances().len(), 1);
+    }
+}
+
+#[test]
+fn reference_that_does_not_compose_is_a_composition_problem() {
+    let files = Files::new();
+    files.write("p.usda", "def \"P\" { }");
+    for target in ["@./p.usda@", "@./p.usda@</Missing>", "@`${UNDEFINED`@"] {
+        files.write(
+            "root.usda",
+            &format!("def \"R\" (references = {target}) {{ }}"),
+        );
+        let outcome = files.read(&lenient()).unwrap();
+        assert_eq!(
+            findings(&outcome.diagnostics),
+            [(DiagnosticKind::Composition, "/R")],
+            "{target}"
+        );
+        let error = files.read(&ReadOptions::default()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidScene, "{target}");
+    }
+}
+
+#[test]
+fn stage_metadata_of_the_wrong_type_is_invalid() {
+    let names = [
+        "upAxis",
+        "metersPerUnit",
+        "timeCodesPerSecond",
+        "framesPerSecond",
+        "startTimeCode",
+        "endTimeCode",
+    ];
+    for name in names {
+        let files = Files::new();
+        let path = files.path("root.usdc");
+        let mut layer = Layer::new_anonymous("root.usda");
+        layer
+            .edit(|layer| {
+                layer.pseudo_root_mut()?.set(name, AssetPath::new("x"));
+                Ok(())
+            })
+            .unwrap();
+        layer.export(path.to_str().unwrap()).unwrap();
+        let outcome = read_scene(&path, &lenient()).unwrap();
+        assert_eq!(
+            findings(&outcome.diagnostics),
+            [(DiagnosticKind::InvalidData, "")],
+            "{name}"
+        );
+        let message = outcome.diagnostics[0].message();
+        assert!(message.contains(name), "{message}");
+    }
 }
 
 #[test]
@@ -667,6 +833,8 @@ fn invalid_stage_metadata_falls_back_to_the_defaults() {
     assert_eq!(kinds, [DiagnosticKind::InvalidData; 4]);
     let metadata = outcome.scene.metadata();
     assert_eq!(metadata.time_range, None);
+    assert_eq!(metadata.up_axis, UpAxis::Y);
+    assert!((metadata.time_codes_per_second - 24.0).abs() < 1.0e-12);
     assert!((metadata.metres_per_unit - 0.01).abs() < 1.0e-12);
 }
 
@@ -706,4 +874,405 @@ fn strict_read_fails_when_only_a_dropped_diagnostic_is_an_error() {
     options.strictness = Strictness::Lenient;
     let outcome = files.read(&options).unwrap();
     assert_eq!(outcome.dropped, Some(dropped));
+}
+
+const SAMPLED: [(&str, &str); 3] = [
+    ("point3f[] points", "[(0, 0, 0), (1, 0, 0), (0, 1, 0)]"),
+    ("int[] faceVertexCounts", "[3]"),
+    ("int[] faceVertexIndices", "[0, 1, 2]"),
+];
+
+#[test]
+fn mesh_without_a_value_for_an_array_is_left_out() {
+    let mesh = format!("def Mesh \"M\" {{ {TRIANGLE} }}");
+    for (array, value) in SAMPLED {
+        let authored = format!("{array} = {value}");
+        assert!(mesh.contains(&authored));
+        for (change, cause) in [
+            (String::new(), "has no value"),
+            (format!("{array} = None"), "has no value"),
+            (
+                format!("{array}.timeSamples = {{ 1: {value} }}"),
+                "the option time",
+            ),
+        ] {
+            let outcome = check(
+                &mesh.replace(&authored, &change),
+                DiagnosticKind::InvalidData,
+                "/M",
+                0,
+            );
+            let message = outcome.diagnostics[0].message();
+            assert!(message.contains(cause), "{message}");
+        }
+    }
+}
+
+#[test]
+fn array_with_only_time_samples_is_read_at_a_time() {
+    let mut mesh = format!("def Mesh \"M\" {{ {TRIANGLE} }}");
+    for (array, value) in SAMPLED {
+        mesh = mesh.replace(
+            &format!("{array} = {value}"),
+            &format!("{array}.timeSamples = {{ 1: {value} }}"),
+        );
+    }
+    let mut options = ReadOptions::default();
+    options.time = SceneTime::At(TimeCode::new(1.0).unwrap());
+    let outcome = Files::with_root(&mesh).read(&options).unwrap();
+    assert_eq!(findings(&outcome.diagnostics), []);
+    assert_eq!(outcome.scene.instances().len(), 1);
+}
+
+#[test]
+fn empty_arrays_are_valid() {
+    let mesh = mesh_with(
+        "point3f[] points = []\n int[] faceVertexCounts = []\n int[] faceVertexIndices = []",
+    );
+    let instancer = "def PointInstancer \"P\" { int[] protoIndices = [] }";
+    let animated = format!(
+        "def Mesh \"M\" {{ {TRIANGLE} int[] holeIndices = []\n int[] holeIndices.timeSamples = {{ 1: [0] }} }}"
+    );
+    for content in [&*mesh, instancer, &*animated] {
+        let outcome = read_lenient(content);
+        assert_eq!(findings(&outcome.diagnostics), [], "{content}");
+    }
+}
+
+#[test]
+fn optional_values_with_only_time_samples_are_reported() {
+    let mesh = |more: &str| format!("def Mesh \"M\" {{ {TRIANGLE} {more} }}");
+    let subset = "def GeomSubset \"S\" { uniform token familyName = \"materialBind\"\n int[] indices.timeSamples = { 1: [0] } }";
+    let cases = [
+        (
+            mesh("normal3f[] normals.timeSamples = { 1: [(0, 0, 1)] }"),
+            "/M",
+            0,
+        ),
+        (
+            mesh("texCoord2f[] primvars:st.timeSamples = { 1: [(0, 0)] }"),
+            "/M",
+            0,
+        ),
+        (mesh("int[] holeIndices.timeSamples = { 1: [0] }"), "/M", 1),
+        (mesh(subset), "/M/S", 1),
+        (
+            surface("float inputs:x.timeSamples = { 1: 1 }"),
+            "/Mat/S",
+            1,
+        ),
+        (
+            "def DomeLight \"L\" { asset inputs:texture:file.timeSamples = { 1: @./a.png@ } }"
+                .to_owned(),
+            "/L",
+            0,
+        ),
+    ];
+    for (content, prim, instances) in cases {
+        let outcome = check(&content, DiagnosticKind::InvalidData, prim, instances);
+        let message = outcome.diagnostics[0].message();
+        assert!(message.contains("the option time"), "{message}");
+    }
+}
+
+#[test]
+fn visibility_of_the_wrong_type_is_reported_and_ignored() {
+    let content = format!("def Mesh \"M\" {{ {TRIANGLE} string visibility = \"invisible\" }}");
+    check(&content, DiagnosticKind::InvalidData, "/M", 1);
+}
+
+#[test]
+fn material_subsets_apply_in_a_prototype_that_is_a_class() {
+    let content = format!(
+        "def PointInstancer \"P\" {{ rel prototypes = </_T>\n int[] protoIndices = [0]\n point3f[] positions = [(0, 0, 0)] }}
+        class Mesh \"_T\" {{ {TRIANGLE}
+            def GeomSubset \"S\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{
+                uniform token familyName = \"materialBind\"
+                int[] indices = [0]
+                rel material:binding = </Mat>
+            }}
+            over GeomSubset \"Undefined\" {{ uniform token familyName = \"materialBind\"\n int[] indices = [0] }}
+        }}
+        def Material \"Mat\" {{ token outputs:surface.connect = </Mat/S.outputs:out>
+            def Shader \"S\" {{ uniform token info:id = \"X\"\n token outputs:out }}
+        }}"
+    );
+    let outcome = read_lenient(&content);
+    assert_eq!(findings(&outcome.diagnostics), []);
+    let (_, object) = outcome.scene.objects().next().unwrap();
+    assert_eq!(object.materials.len(), 1);
+    assert!(object.materials[0].is_some());
+}
+
+#[test]
+fn prototype_inherits_from_its_ancestors() {
+    let prototype = |scope: &str| {
+        instancer("").replace("</P/T>", "</G/S/T>")
+            + &format!(
+                "\n{}",
+                scope.replace("MESH", &format!("def Mesh \"T\" {{ {TRIANGLE} }}"))
+            )
+    };
+    let guide =
+        prototype("def Scope \"G\" { token purpose = \"guide\"\n def Scope \"S\" { MESH } }");
+    let outcome = read_lenient(&guide);
+    assert_eq!(findings(&outcome.diagnostics), []);
+    assert_eq!(outcome.scene.instances().len(), 0);
+
+    let hidden = |content: String| content.replace("def Xform \"G\"", "class Xform \"G\"");
+    let skinned = hidden(prototype(&format!(
+        "def Xform \"G\" {{ def SkelRoot \"S\" {BINDING} {{ rel skel:skeleton = </G/S/Skel>\n {JOINTS} {SKELETON} MESH }} }}"
+    )));
+    check(&skinned, DiagnosticKind::Unsupported, "/G/S/T", 2);
+
+    let replaced = hidden(prototype(&model(
+        "G",
+        "group",
+        CARDS,
+        &model("S", "component", "", "MESH"),
+    )));
+    let outcome = read_lenient(&replaced);
+    assert_eq!(findings(&outcome.diagnostics), []);
+    assert_eq!(outcome.scene.instances().len(), 2);
+
+    let undefined = instancer("").replace(
+        "def Mesh \"T\"",
+        "def Scope \"T\" { over Mesh \"Undefined\"",
+    ) + "}";
+    let outcome = read_lenient(&undefined);
+    assert_eq!(findings(&outcome.diagnostics), []);
+    assert_eq!(outcome.scene.instances().len(), 0);
+}
+
+#[test]
+fn skinning_gives_one_warning_for_native_instances_and_none_for_an_invalid_mesh() {
+    let root = skinned(&format!("{BOUND}{JOINTS}"), "", "");
+    let shared = root
+        .replace("def SkelRoot \"R\"", "class SkelRoot \"_R\"")
+        .replace("</R/", "</_R/")
+        + "\ndef \"A\" (instanceable = true\n references = </_R>) { }\ndef \"B\" (instanceable = true\n references = </_R>) { }";
+    check(&shared, DiagnosticKind::Unsupported, "/A/G/M", 2);
+    let invalid = root.replace("[0, 1, 2]", "[0, 1, 3]");
+    check(&invalid, DiagnosticKind::InvalidData, "/R/G/M", 0);
+}
+
+#[test]
+fn half_and_double_precision_values_are_read() {
+    let content = format!(
+        "def Mesh \"D\" {{ {TRIANGLE}
+            normal3d[] normals = [(0.25, 0.5, 1)] (interpolation = \"constant\")
+            texCoord2d[] primvars:st = [(0.25, 0.5)] (interpolation = \"constant\") }}
+        def Mesh \"H\" {{ {TRIANGLE}
+            normal3h[] primvars:normals = [(0.25, 0.5, 1)] (interpolation = \"constant\")
+            texCoord2h[] primvars:st = [(0.25, 0.5)] (interpolation = \"constant\") }}
+        {}",
+        surface(
+            "double2 inputs:d2 = (1, 2)\n double3 inputs:d3 = (1, 2, 3)\n double4 inputs:d4 = (1, 2, 3, 4)\n half2 inputs:h2 = (1, 2)\n half3 inputs:h3 = (1, 2, 3)\n half4 inputs:h4 = (1, 2, 3, 4)"
+        )
+    )
+    .replace("point3f[] points", "point3d[] points");
+    let outcome = Files::with_root(&content)
+        .read(&ReadOptions::default())
+        .unwrap();
+    assert_eq!(findings(&outcome.diagnostics), []);
+    for (_, object) in outcome
+        .scene
+        .objects()
+        .filter(|(_, object)| &*object.name != "/M")
+    {
+        let Some(VertexData::PerPoint(normals)) = object.mesh.normals() else {
+            panic!("{} has no normals", object.name);
+        };
+        assert_eq!(
+            normals[0],
+            Vec3 {
+                x: 0.25,
+                y: 0.5,
+                z: 1.0
+            }
+        );
+        let Some(VertexData::PerPoint(uvs)) = object.mesh.uvs() else {
+            panic!("{} has no UV coordinates", object.name);
+        };
+        assert_eq!(uvs[0], Vec2 { x: 0.25, y: 0.5 });
+        assert_eq!(
+            object.mesh.points()[1],
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0
+            }
+        );
+    }
+    let (_, material) = outcome.scene.materials().next().unwrap();
+    let inputs = &material.graph.nodes()[0].inputs;
+    let [x, y, z, w] = [1.0, 2.0, 3.0, 4.0];
+    for precision in ["d", "h"] {
+        for (size, expected) in [
+            (2, Value::Vec2(Vec2 { x, y })),
+            (3, Value::Vec3(Vec3 { x, y, z })),
+            (4, Value::Vec4(Vec4 { x, y, z, w })),
+        ] {
+            let input = &inputs[&*format!("{precision}{size}")];
+            assert_eq!(input, &Input::Value(expected));
+        }
+    }
+}
+
+#[test]
+fn values_of_the_wrong_type_are_invalid() {
+    let cases = [
+        "def SphereLight \"L\" { string inputs:radius = \"1\" }",
+        "def SphereLight \"L\" { int inputs:normalize = 1 }",
+        "def Camera \"L\" { string projection = \"perspective\" }",
+        "def Camera \"L\" { float3 clippingRange = (1, 2, 3) }",
+        "def DomeLight \"L\" { string inputs:texture:file = \"a.png\" }",
+        "def SphereLight \"L\" { float2 inputs:color = (1, 1) }",
+    ];
+    for content in cases {
+        check(content, DiagnosticKind::InvalidData, "/L", 0);
+    }
+    let mesh = format!("def Mesh \"M\" {{ {TRIANGLE} }}")
+        .replace("int[] faceVertexCounts", "float[] faceVertexCounts");
+    check(&mesh, DiagnosticKind::InvalidData, "/M", 0);
+}
+
+#[test]
+fn pole_along_z_turns_the_dome() {
+    let read = |pole: &str| {
+        let content = format!("def DomeLight_1 \"L\" {{ uniform token poleAxis = \"{pole}\" }}");
+        let outcome = check_silent(&content);
+        let (_, light) = outcome.scene.lights().next().unwrap();
+        light.transform.matrix().y_axis
+    };
+    assert_eq!(
+        read("Y").map(f64::to_bits),
+        [0.0, 1.0, 0.0].map(f64::to_bits)
+    );
+    assert_eq!(
+        read("Z").map(f64::to_bits),
+        [0.0, 0.0, 1.0].map(f64::to_bits)
+    );
+}
+
+fn check_silent(content: &str) -> ReadOutcome {
+    let outcome = read_lenient(content);
+    assert_eq!(findings(&outcome.diagnostics), [], "{content}");
+    outcome
+}
+
+fn read_at(content: &str, time: f64) -> ReadOutcome {
+    let mut options = ReadOptions::default();
+    options.time = SceneTime::At(TimeCode::new(time).unwrap());
+    let outcome = Files::with_root(content).read(&options).unwrap();
+    assert_eq!(findings(&outcome.diagnostics), [], "{content}");
+    outcome
+}
+
+fn check_missed_samples(content: &str, prim: &str, names: &str) -> ReadOutcome {
+    let outcome = Files::with_root(content)
+        .read(&ReadOptions::default())
+        .unwrap();
+    assert_eq!(
+        findings(&outcome.diagnostics),
+        [(DiagnosticKind::NoDefaultValue, prim)],
+        "{content}"
+    );
+    assert_eq!(outcome.diagnostics[0].severity(), Severity::Warning);
+    let message = outcome.diagnostics[0].message();
+    assert!(message.contains("the option time"), "{message}");
+    assert!(message.ends_with(&format!(": {names}")), "{message}");
+    outcome
+}
+
+fn is_close(found: impl Into<f64>, expected: f64) -> bool {
+    (found.into() - expected).abs() < 1.0e-6
+}
+
+#[test]
+fn light_with_only_time_samples_gives_one_warning_and_keeps_the_defaults() {
+    let light = "def SphereLight \"L\" { float inputs:intensity.timeSamples = { 1: 5 }\n float inputs:exposure.timeSamples = { 1: 0 }\n float inputs:radius = 2 }";
+    let scale = |outcome: &ReadOutcome| outcome.scene.lights().next().unwrap().1.emission.scale;
+    let outcome = check_missed_samples(light, "/L", "inputs:exposure, inputs:intensity");
+    assert!(is_close(scale(&outcome), 1.0));
+    assert!(is_close(scale(&read_at(light, 1.0)), 5.0));
+}
+
+#[test]
+fn camera_with_only_time_samples_gives_a_warning_and_keeps_the_default() {
+    let camera = "def Camera \"C\" { float focalLength.timeSamples = { 1: 20 } }";
+    let length = |outcome: &ReadOutcome| outcome.scene.cameras().next().unwrap().1.focal_length;
+    let outcome = check_missed_samples(camera, "/C", "focalLength");
+    assert!(is_close(length(&outcome), 5.0));
+    assert!(is_close(length(&read_at(camera, 1.0)), 2.0));
+}
+
+const MOVED: &str = "double3 xformOp:translate.timeSamples = { 1: (5, 0, 0) }\n uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+
+fn first_x(outcome: &ReadOutcome) -> f64 {
+    let (_, instance) = outcome.scene.instances().next().unwrap();
+    instance.transform.matrix().translation[0]
+}
+
+#[test]
+fn transform_with_only_time_samples_gives_a_warning_and_moves_nothing() {
+    let content = format!("def Xform \"X\" {{ {MOVED} def Mesh \"M\" {{ {TRIANGLE} }} }}");
+    let outcome = check_missed_samples(&content, "/X", "xformOp:translate");
+    assert!(is_close(first_x(&outcome), 0.0));
+    assert!(is_close(first_x(&read_at(&content, 1.0)), 5.0));
+}
+
+#[test]
+fn animated_mesh_gives_a_warning_only_for_attributes_without_a_default() {
+    let content = format!(
+        "def Mesh \"M\" {{ {TRIANGLE} {MOVED} token visibility.timeSamples = {{ 1: \"inherited\" }}\n point3f[] points.timeSamples = {{ 1: [(0, 0, 1), (1, 0, 1), (0, 1, 1)] }} }}"
+    );
+    let outcome = check_missed_samples(&content, "/M", "visibility, xformOp:translate");
+    assert_eq!(outcome.scene.instances().len(), 1);
+    assert!(is_close(first_x(&read_at(&content, 1.0)), 5.0));
+
+    let with_defaults = content
+        .replace(
+            MOVED,
+            &format!("double3 xformOp:translate = (3, 0, 0)\n {MOVED}"),
+        )
+        .replace(
+            "token visibility.",
+            "token visibility = \"inherited\"\n token visibility.",
+        );
+    let outcome = check_silent(&with_defaults);
+    assert!(is_close(first_x(&outcome), 3.0));
+}
+
+#[test]
+fn missed_time_samples_of_native_instances_are_reported_once_and_can_be_dropped() {
+    let content = format!(
+        "class Xform \"_c\" {{ def Mesh \"M\" {{ {TRIANGLE} {MOVED} }} }}\ndef \"A\" (instanceable = true\n references = </_c>) {{ }}\ndef \"B\" (instanceable = true\n references = </_c>) {{ }}\n"
+    );
+    let outcome = check_missed_samples(&content, "/A/M", "xformOp:translate");
+    assert_eq!(outcome.scene.instances().len(), 2);
+
+    let mut options = ReadOptions::default();
+    options.limits.max_diagnostics = 1;
+    let outcome = Files::with_root(&format!("{content} def Xform \"X\" {{ {MOVED} }}"))
+        .read(&options)
+        .unwrap();
+    assert_eq!(outcome.diagnostics.len(), 1);
+    let dropped = outcome.dropped.unwrap();
+    assert_eq!(dropped.count.get(), 1);
+    assert_eq!(dropped.highest_severity, Severity::Warning);
+}
+
+#[test]
+fn face_counts_that_do_not_match_the_indices_do_not_reach_the_limit_on_memory() {
+    let mesh = "def Mesh \"M\" { point3f[] points = [(0, 0, 0)]\n int[] faceVertexCounts = [2147483647]\n int[] faceVertexIndices = [0, 0, 0] }";
+    check(mesh, DiagnosticKind::InvalidData, "/M", 0);
+}
+
+#[test]
+fn material_subset_with_a_family_of_the_wrong_type_is_reported() {
+    let content = format!(
+        "def Mesh \"M\" {{ {TRIANGLE} def GeomSubset \"S\" {{ uniform string familyName = \"materialBind\"\n int[] indices = [0] }} }}"
+    );
+    check(&content, DiagnosticKind::InvalidData, "/M/S", 1);
 }

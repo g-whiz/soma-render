@@ -1,23 +1,24 @@
 use openusd::gf::{self, Mat4d};
 use openusd::sdf::AssetPath;
-use openusd::usd::{Attribute, TimeCode};
+use openusd::usd::Attribute;
 use openusd::vt::Value;
 use soma_render::math::{Affine3, Rgb, Vec2, Vec3, Vec4};
 use soma_render::scene::Transform;
 
 use crate::problem::{Attempt, Failure};
+use crate::time::ReadTime;
 
 const PROJECTIVE_TOLERANCE: f64 = 1.0e-9;
 
 pub(crate) fn affine(matrix: &Mat4d) -> Attempt<Affine3> {
     let m = &matrix.0;
-    let components = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]
-        .into_iter()
-        .chain([m[12], m[13], m[14]]);
-    if components
-        .into_iter()
-        .any(|component| !component.is_finite() || component.abs() > f64::from(f32::MAX))
-    {
+    let affine = Affine3 {
+        x_axis: [m[0], m[1], m[2]],
+        y_axis: [m[4], m[5], m[6]],
+        z_axis: [m[8], m[9], m[10]],
+        translation: [m[12], m[13], m[14]],
+    };
+    if !affine.fits_f32() {
         return Err(Failure::invalid(
             "the transform holds a number that is not finite in single precision",
         ));
@@ -29,25 +30,11 @@ pub(crate) fn affine(matrix: &Mat4d) -> Attempt<Affine3> {
     {
         return Err(Failure::invalid("the transform has a projective part"));
     }
-    Ok(Affine3 {
-        x_axis: [m[0], m[1], m[2]],
-        y_axis: [m[4], m[5], m[6]],
-        z_axis: [m[8], m[9], m[10]],
-        translation: [m[12], m[13], m[14]],
-    })
+    Ok(affine)
 }
 
 pub(crate) fn placement(matrix: Affine3) -> Attempt<Transform> {
-    let fits = [
-        matrix.x_axis,
-        matrix.y_axis,
-        matrix.z_axis,
-        matrix.translation,
-    ]
-    .into_iter()
-    .flatten()
-    .all(|component| component.is_finite() && component.abs() <= f64::from(f32::MAX));
-    if !fits {
+    if !matrix.fits_f32() {
         return Err(Failure::invalid(
             "the transform to world space holds a number that is not finite in single precision",
         ));
@@ -56,31 +43,52 @@ pub(crate) fn placement(matrix: Affine3) -> Attempt<Transform> {
         .map_err(|_error| Failure::unsupported("the transform to world space has no inverse"))
 }
 
-pub(crate) fn value(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Option<Value>> {
+pub(crate) fn value(attribute: &Attribute, time: &ReadTime) -> Attempt<Option<Value>> {
+    let value = composed(attribute, time)?;
+    let is_empty = value
+        .as_ref()
+        .is_none_or(|value| value.array_len() == Some(0));
+    if is_empty && time.misses_samples(attribute)? {
+        return Err(Failure::invalid(format!(
+            "{} has only time samples and thus no value at the default time, and the option time can select another time",
+            attribute.name()
+        )));
+    }
+    time.note_missed_samples(attribute)?;
+    Ok(value)
+}
+
+fn composed(attribute: &Attribute, time: &ReadTime) -> Attempt<Option<Value>> {
     Ok(attribute
-        .get_at::<Value>(time)?
+        .get_at::<Value>(time.code())?
         .filter(|value| !matches!(value, Value::None)))
 }
 
-pub(crate) fn differs_from_default(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<bool> {
-    let Some(default) = attribute.fallback_value()? else {
-        return Ok(false);
+pub(crate) fn differs_from_default(attribute: &Attribute, time: &ReadTime) -> Attempt<bool> {
+    let Some(value) = composed(attribute, time)? else {
+        return time.misses_samples(attribute);
     };
-    Ok(value(attribute, time)?.is_some_and(|value| value != default))
+    if let Some(default) = attribute.fallback_value()? {
+        return Ok(value != default);
+    }
+    Ok(!matches!(value, Value::AssetPath(asset) if asset.asset_path().is_empty()))
+}
+
+pub(crate) fn present<T>(attribute: &Attribute, value: Option<T>) -> Attempt<T> {
+    value.ok_or_else(|| Failure::invalid(format!("{} has no value", attribute.name())))
 }
 
 fn required<T>(
     attribute: &Attribute,
-    time: Option<TimeCode>,
+    time: &ReadTime,
     convert: impl FnOnce(Value) -> Option<T>,
 ) -> Attempt<T> {
-    optional(attribute, time, convert)?
-        .ok_or_else(|| Failure::invalid(format!("{} has no value", attribute.name())))
+    present(attribute, optional(attribute, time, convert)?)
 }
 
-fn optional<T>(
+pub(crate) fn optional<T>(
     attribute: &Attribute,
-    time: Option<TimeCode>,
+    time: &ReadTime,
     convert: impl FnOnce(Value) -> Option<T>,
 ) -> Attempt<Option<T>> {
     let Some(value) = value(attribute, time)? else {
@@ -94,7 +102,7 @@ fn optional<T>(
     })
 }
 
-pub(crate) fn number(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<f32> {
+pub(crate) fn number(attribute: &Attribute, time: &ReadTime) -> Attempt<f32> {
     required(attribute, time, |value| match value {
         Value::Float(number) => Some(number),
         Value::Double(number) => Some(narrow(number)),
@@ -103,51 +111,48 @@ pub(crate) fn number(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<f
     })
 }
 
-pub(crate) fn flag(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<bool> {
+pub(crate) fn flag(attribute: &Attribute, time: &ReadTime) -> Attempt<bool> {
     required(attribute, time, |value| match value {
         Value::Bool(flag) => Some(flag),
         _ => None,
     })
 }
 
-pub(crate) fn token(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<String> {
+pub(crate) fn token(attribute: &Attribute, time: &ReadTime) -> Attempt<String> {
     required(attribute, time, |value| match value {
         Value::Token(token) => Some(token.to_string()),
         _ => None,
     })
 }
 
-pub(crate) fn asset(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Option<AssetPath>> {
+pub(crate) fn asset(attribute: &Attribute, time: &ReadTime) -> Attempt<Option<AssetPath>> {
     optional(attribute, time, |value| match value {
         Value::AssetPath(asset) => Some(asset),
         _ => None,
     })
 }
 
-pub(crate) fn pair(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<[f32; 2]> {
+pub(crate) fn pair(attribute: &Attribute, time: &ReadTime) -> Attempt<[f32; 2]> {
     required(attribute, time, |value| match value {
         Value::Vec2f(pair) => Some([pair.x, pair.y]),
         _ => None,
     })
 }
 
-pub(crate) fn color(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Rgb> {
+pub(crate) fn color(attribute: &Attribute, time: &ReadTime) -> Attempt<Rgb> {
     required(attribute, time, |value| {
         vec3(&value).map(|Vec3 { x: r, y: g, z: b }| Rgb { r, g, b })
     })
 }
 
-pub(crate) fn integers(attribute: &Attribute, time: Option<TimeCode>) -> Attempt<Option<Vec<i32>>> {
+pub(crate) fn integers(attribute: &Attribute, time: &ReadTime) -> Attempt<Option<Vec<i32>>> {
     optional(attribute, time, |value| match value {
         Value::IntVec(values) => Some(values),
         _ => None,
     })
 }
 
-pub(crate) fn vec3_array(
-    attribute: &Attribute,
-    time: Option<TimeCode>,
-) -> Attempt<Option<Vec<Vec3>>> {
+pub(crate) fn vec3_array(attribute: &Attribute, time: &ReadTime) -> Attempt<Option<Vec<Vec3>>> {
     optional(attribute, time, |value| match value {
         Value::Vec3fVec(values) => Some(values.into_iter().map(from_vec3f).collect()),
         Value::Vec3dVec(values) => Some(values.into_iter().map(from_vec3d).collect()),

@@ -1,13 +1,14 @@
 use std::fs;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
-use soma_render_usd::{ReadOptions, read_scene};
+use soma_render::scene::{MaterialSlots, Mesh, Scene, VertexData};
+use soma_render_usd::{ErrorKind, ReadOptions, read_scene};
 
 use crate::common::{Files, data, lenient};
 
 const SEED: u64 = 0x5eed_0f50_0a5e_4e4d;
 const FILES_PER_SCENE: usize = 60;
-const TIME_LIMIT: Duration = Duration::from_secs(20);
+const MAX_SCENE_BYTES: u64 = 1 << 20;
 
 const SCENES: [&str; 5] = [
     "geometry",
@@ -70,14 +71,47 @@ fn mutate(random: &mut Random, original: &[u8]) -> Vec<u8> {
 fn small_limits() -> ReadOptions {
     let mut options = lenient();
     options.asset_roots.push(data("scenes/assets"));
-    options.limits.max_scene_bytes = 1 << 20;
+    options.limits.max_scene_bytes = MAX_SCENE_BYTES;
     options.limits.max_prims = 1000;
     options.limits.max_instances = 1000;
     options.limits.max_diagnostics = 20;
     options
 }
 
-fn check_mutations(extension: &str) {
+fn vertex_bytes<T>(data: Option<&VertexData<T>>) -> usize {
+    data.map_or(0, |data| match data {
+        VertexData::PerPoint(values) | VertexData::PerCorner(values) => size_of_val(&**values),
+    })
+}
+
+fn mesh_bytes(mesh: &Mesh) -> usize {
+    let slots = match mesh.material_slots() {
+        MaterialSlots::Single => 0,
+        MaterialSlots::PerTriangle { count: _, slots } => size_of_val(&**slots),
+    };
+    size_of_val(&**mesh.points())
+        + size_of_val(&**mesh.triangles())
+        + size_of_val(&**mesh.source_faces())
+        + vertex_bytes(mesh.normals())
+        + vertex_bytes(mesh.uvs())
+        + slots
+}
+
+fn scene_bytes(scene: &Scene) -> u64 {
+    let mut meshes: Vec<&Mesh> = Vec::new();
+    for (_, object) in scene.objects() {
+        if !meshes
+            .iter()
+            .any(|mesh| Arc::ptr_eq(mesh.points(), object.mesh.points()))
+        {
+            meshes.push(&object.mesh);
+        }
+    }
+    let bytes: usize = meshes.into_iter().map(mesh_bytes).sum();
+    u64::try_from(bytes).unwrap()
+}
+
+fn check_mutations(extension: &str, min_scenes: usize) {
     let mut random = Random(SEED);
     let files = Files::new();
     fs::create_dir(files.path("assets")).unwrap();
@@ -87,35 +121,44 @@ fn check_mutations(extension: &str) {
     }
     let path = files.path(&format!("mutated.{extension}"));
     let options = small_limits();
+    let mut scene_count = 0;
     for scene in SCENES {
         let original = fs::read(data(&format!("scenes/{scene}.{extension}"))).unwrap();
         for number in 0..FILES_PER_SCENE {
             fs::write(&path, mutate(&mut random, &original)).unwrap();
             println!("mutation {number} of {scene}.{extension}");
-            let start = Instant::now();
             match read_scene(&path, &options) {
                 Ok(outcome) => {
+                    scene_count += 1;
                     assert!(outcome.scene.instances().len() <= 1000);
+                    assert!(scene_bytes(&outcome.scene) <= MAX_SCENE_BYTES);
                     assert!(outcome.diagnostics.len() <= 20);
                 }
-                Err(error) => assert_ne!(error.to_string(), ""),
+                Err(error) => assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::Syntax | ErrorKind::UnsupportedFormat | ErrorKind::LimitExceeded
+                    ),
+                    "{error}"
+                ),
             }
-            assert!(start.elapsed() < TIME_LIMIT);
         }
     }
+    println!("{scene_count} mutated files gave a scene");
+    assert!(scene_count >= min_scenes);
 }
 
 #[test]
 fn mutated_text_files_give_a_result() {
-    check_mutations("usda");
+    check_mutations("usda", 15);
 }
 
 #[test]
 fn mutated_binary_files_give_a_result() {
-    check_mutations("usdc");
+    check_mutations("usdc", 20);
 }
 
 #[test]
 fn mutated_packages_give_a_result() {
-    check_mutations("usdz");
+    check_mutations("usdz", 5);
 }

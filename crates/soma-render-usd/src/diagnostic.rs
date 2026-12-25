@@ -2,13 +2,15 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use crate::text::Escaped;
+use crate::text::{Escaped, bounded};
 
 /// One problem that the reader found in a scene.
 ///
 /// Print it to show it to a person, and use the methods to react to it in
-/// code. The printed text escapes control characters, because the names and
-/// paths in it come from the scene file.
+/// code. The printed text escapes control characters and the characters that
+/// change the direction of text, because the names and paths in it come from the
+/// scene file. The reader cuts the message, the file, and the prim after 4 KiB
+/// each, and marks the cut with three dots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     kind: DiagnosticKind,
@@ -39,7 +41,7 @@ pub struct DroppedDiagnostics {
     reason = "a diagnostic either fails a strict read or does not"
 )]
 pub enum Severity {
-    /// The scene is valid and uses something that the reader does not support.
+    /// The scene is valid, but the reader does not use all of it.
     Warning,
     /// Content that the scene names is broken, missing, or invalid.
     Error,
@@ -63,28 +65,35 @@ pub struct TextPosition {
 #[non_exhaustive]
 pub enum DiagnosticKind {
     /// A layer or an image that the scene names does not exist or cannot be
-    /// read.
+    /// read. A layer is one of the files that together describe a scene.
     MissingAsset,
     /// The reader refused to open a file, because it is outside the asset
-    /// roots or is not a regular file.
+    /// roots, is not a regular file, or exceeds one of the
+    /// [`Limits`](crate::Limits).
     AssetRefused,
     /// A layer other than the root file is malformed.
     MalformedLayer,
-    /// The layers of the scene do not combine, such as when prims reference
-    /// each other in a cycle.
+    /// The layers of the scene do not combine, such as when prims, which are the
+    /// elements in the tree of a scene, reference each other in a cycle.
     Composition,
-    /// A point instancer contains itself.
+    /// A point instancer contains itself. A point instancer is a prim that draws
+    /// many copies of other prims, its prototypes.
     InstancerCycle,
     /// A prim holds values that are invalid or do not fit together.
     InvalidData,
     /// A prim uses valid USD that the reader does not support.
     Unsupported,
+    /// An attribute has values only at some times, and the read uses the default
+    /// time. The attribute counts as not set, so a transform moves nothing and a
+    /// light has the default of its schema, which is the definition of its type.
+    /// Set [`ReadOptions::time`](crate::ReadOptions::time) to read the values.
+    NoDefaultValue,
 }
 
 impl DiagnosticKind {
     fn severity(self) -> Severity {
         match self {
-            Self::Unsupported => Severity::Warning,
+            Self::Unsupported | Self::NoDefaultValue => Severity::Warning,
             Self::MissingAsset
             | Self::AssetRefused
             | Self::MalformedLayer
@@ -99,15 +108,15 @@ impl Diagnostic {
     pub(crate) fn new(kind: DiagnosticKind, message: impl Into<String>) -> Self {
         Self {
             kind,
-            message: message.into(),
+            message: bounded(message),
             file: None,
             position: None,
             prim: None,
         }
     }
 
-    pub(crate) fn in_file(mut self, file: impl Into<PathBuf>) -> Self {
-        self.file = Some(file.into());
+    pub(crate) fn in_file(mut self, file: &str) -> Self {
+        self.file = Some(bounded(file).into());
         self
     }
 
@@ -116,8 +125,8 @@ impl Diagnostic {
         self
     }
 
-    pub(crate) fn at_prim(mut self, prim: impl Into<String>) -> Self {
-        self.prim = Some(prim.into());
+    pub(crate) fn at_prim(mut self, prim: &str) -> Self {
+        self.prim = Some(bounded(prim));
         self
     }
 
@@ -143,8 +152,9 @@ impl Diagnostic {
 
     /// Returns the description of the problem, without the file and the prim.
     ///
-    /// The text can hold control characters from the scene file. Print the
-    /// diagnostic itself to get them escaped.
+    /// The text can hold control characters and characters that change the
+    /// direction of text from the scene file. Print the diagnostic itself to get
+    /// them escaped.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
