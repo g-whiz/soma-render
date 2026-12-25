@@ -32,3 +32,33 @@ unsafe fn read(pointer: *const u8) -> u8 {
 
 /// A public function with qualifiers.
 pub const unsafe extern "C" fn qualified() {}
+
+impl Reader {
+    /// Reads a byte.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` points to a byte.
+    pub(crate) unsafe fn read(pointer: *const u8) -> u8 {
+        // SAFETY: the caller keeps the contract.
+        unsafe { *pointer }
+    }
+
+    /// Reads a byte.
+    #[inline]
+    /// # Safety
+    ///
+    /// `pointer` points to a byte.
+    pub(crate) unsafe fn read_inline(pointer: *const u8) -> u8 {
+        // SAFETY: the caller keeps the contract.
+        unsafe { *pointer }
+    }
+}
+
+/// A structure with public fields whose types are in parentheses.
+pub struct Fields(
+    /// A pair.
+    pub (u8, u8),
+    /// A type of this crate.
+    pub (crate::Kind),
+);

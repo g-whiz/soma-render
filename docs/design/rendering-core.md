@@ -71,7 +71,7 @@ COR-3. These dependencies are new. Their versions go into the workspace manifest
 
 | Crate | Use | Licence |
 | --- | --- | --- |
-| `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for telling a software adapter from hardware in a test and for recognizing an error for lack of memory in the library (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
+| `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for telling a software renderer from a hardware GPU in a test and, in the library, for recognizing an out-of-memory error (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
 | `exr` | EXR files, for output and dome images | BSD-3-Clause |
 | `image`, with the features `hdr` and `png` only | Radiance HDR files for input, and PNG files for output | MIT OR Apache-2.0 |
 | `tempfile` | The directory of the Slang files | MIT OR Apache-2.0 |
@@ -132,7 +132,7 @@ void intersect(uint3 thread : SV_DispatchThreadID, uniform uint width, uniform u
 
 The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
-A `ParameterBlock` of the wrapper can have a type that an imported module declares, even one that holds an acceleration structure.
+A `ParameterBlock` of the wrapper can have a type that an imported module declares.
 
 These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
@@ -1026,6 +1026,7 @@ COR-71. The dome light has these tests:
 | `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date, and gives no message. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists. | Step 5 of Section 16, before a user can pass a node file |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
 | `COQ-9` | How does the renderer keep a software renderer from passing for a GPU? When the driver of the hardware GPU does not load, Vulkan can offer only a software renderer. `soma devices` then lists it like a GPU, and `GpuContext::new` uses it without saying so. The proposal is to read the type of the adapter from `slang-rhi`, whose `adapter_type()` returns `AdapterType::Software` for a software renderer, to label such an adapter in `soma devices`, and to refuse it by default unless the user names it | Step 2 of Section 16, before `soma render` exists |
+| `COQ-10` | Which test covers a `ParameterBlock` whose type holds an acceleration structure, as `SceneData` does (Section 5.1)? | Step 2 of Section 16 |
 
 ## 16. Order of Implementation
 
@@ -1054,11 +1055,7 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 
 `slango` builds Slang from source on the first build in a target directory. That needs `git`, CMake 3.22 or newer, Ninja, a C++20 compiler, Python 3, libclang, and network access. No option selects a prebuilt library, and `cargo check` and Clippy need the native build too.
 
-Each CI job caches the compiled Slang, because it would otherwise repeat the native build in every run. The cache holds only the folder `slang-src` of the target directory and the file `CACHEDIR.TAG`, without which the build ignores that folder. Every run compiles the other crates again.
-
-The cache key consists of the name of the job or its recipe and a hash of the versions of `rustc`, the C++ compiler, CMake, libclang, and the Slang crates in `Cargo.lock`. The workflow has no restore key, so a job builds Slang again from the start when any of these versions changes.
-
-A job saves the cache even when its recipe fails, but not when the build of Slang did not finish.
+Each CI job caches the compiled Slang, because the native build is slow. The cache has to hold the file `CACHEDIR.TAG` beside the folder `slang-src`, because the build ignores the folder without that file. `.github/workflows/ci.yml` defines the rest of the caching.
 
 A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
 
