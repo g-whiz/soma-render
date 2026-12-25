@@ -39,8 +39,9 @@ pub struct MaterialGraph {
 pub struct Node {
     /// The name, which is unique in the graph.
     pub name: Arc<str>,
-    /// The definition that says what the node computes, such as
-    /// `ND_open_pbr_surface_surfaceshader`.
+    /// The name of the `MaterialX` node definition that says what the node
+    /// computes, such as `ND_open_pbr_surface_surfaceshader`. `MaterialX` is an
+    /// open standard for describing materials.
     pub definition: Arc<str>,
     /// The inputs that the graph sets, by name.
     pub inputs: BTreeMap<Arc<str>, Input>,
@@ -336,6 +337,30 @@ mod tests {
             .collect();
         nodes.push(node("last", &[]));
         assert_eq!(kind(nodes, 0), None);
+    }
+
+    #[test]
+    fn new_accepts_a_value_of_every_type() {
+        let image = Image {
+            name: "wood.png".into(),
+            bytes: vec![0; 3].into(),
+        };
+        for value in [
+            Value::Bool(true),
+            Value::Int(-1),
+            Value::Float(0.5),
+            Value::Vec2(Vec2::default()),
+            Value::Vec3(Vec3::default()),
+            Value::Vec4(Vec4::default()),
+            Value::Color(Rgb::default()),
+            Value::Text("mode".into()),
+            Value::Image(image),
+        ] {
+            let mut surface = node("surface", &[]);
+            surface.inputs.insert("in".into(), Input::Value(value));
+            let graph = MaterialGraph::new(vec![surface.clone()], output(0)).unwrap();
+            assert_eq!(graph.nodes(), [surface]);
+        }
     }
 
     #[test]

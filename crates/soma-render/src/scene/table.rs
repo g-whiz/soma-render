@@ -2,7 +2,10 @@ use std::iter::{FusedIterator, Zip};
 use std::num::NonZeroU32;
 use std::slice;
 
+use super::check::to_index;
 use super::id::Id;
+
+const MISSING_ITEM: &str = "internal error: a staged change names an item of the scene";
 
 #[derive(Clone)]
 pub(super) struct Table<I, T> {
@@ -22,6 +25,14 @@ impl<I: Id, T> Table<I, T> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn with_last_id(last_id: u32) -> Self {
+        Self {
+            last_id,
+            ..Self::new()
+        }
+    }
+
     pub(super) fn last_id(&self) -> u32 {
         self.last_id
     }
@@ -36,9 +47,21 @@ impl<I: Id, T> Table<I, T> {
         self.items[self.position(id)?].as_ref()
     }
 
-    pub(super) fn get_mut(&mut self, id: I) -> Option<&mut T> {
-        let position = self.position(id)?;
-        self.items[position].as_mut()
+    #[expect(
+        clippy::expect_used,
+        reason = "an edit stages a change only for an item that it found, and it borrows the scene until the commit"
+    )]
+    pub(super) fn get_stored(&self, id: I) -> &T {
+        self.get(id).expect(MISSING_ITEM)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "an edit stages a change only for an item that it found, and it borrows the scene until the commit"
+    )]
+    pub(super) fn get_stored_mut(&mut self, id: I) -> &mut T {
+        let position = self.position(id).expect(MISSING_ITEM);
+        self.items[position].as_mut().expect(MISSING_ITEM)
     }
 
     pub(super) fn iter(&self) -> Entries<'_, I, T> {
@@ -60,12 +83,14 @@ impl<I: Id, T> Table<I, T> {
         self.compact_if_sparse();
     }
 
-    pub(super) fn remove(&mut self, id: I) {
-        if let Some(position) = self.position(id)
-            && self.items[position].take().is_some()
-        {
-            self.live_count -= 1;
-        }
+    #[expect(
+        clippy::expect_used,
+        reason = "an edit stages a removal only for an item that it found, and it borrows the scene until the commit"
+    )]
+    pub(super) fn remove_stored(&mut self, id: I) {
+        let position = self.position(id).expect(MISSING_ITEM);
+        self.items[position].take().expect(MISSING_ITEM);
+        self.live_count -= 1;
     }
 
     fn compact_if_sparse(&mut self) {
@@ -81,7 +106,7 @@ impl<I: Id, T> Table<I, T> {
     }
 
     fn position(&self, id: I) -> Option<usize> {
-        let limit = usize::try_from(id.raw().get()).unwrap_or(usize::MAX);
+        let limit = to_index(id.raw().get());
         if self.ids.get(limit - 1) == Some(&id) {
             return Some(limit - 1);
         }
@@ -151,8 +176,7 @@ mod tests {
 
     #[test]
     fn assign_id_stops_at_the_largest_number() {
-        let mut table = Table::<LightId, u32>::new();
-        table.last_id = u32::MAX - 1;
+        let mut table = Table::<LightId, u32>::with_last_id(u32::MAX - 1);
         assert_eq!(table.assign_id().unwrap().get().get(), u32::MAX);
         assert_eq!(table.assign_id(), None);
         assert_eq!(table.assign_id(), None);
@@ -163,8 +187,7 @@ mod tests {
         let (mut table, ids) = table(10);
         for removed in 0..9_u32 {
             let index = usize::try_from(removed).unwrap();
-            table.remove(ids[index]);
-            table.remove(ids[index]);
+            table.remove_stored(ids[index]);
             table.append(Vec::new(), Vec::new());
 
             let expected: Vec<(LightId, u32)> =
