@@ -57,6 +57,7 @@
 
 mod error;
 pub mod math;
+mod render;
 pub mod scene;
 
 pub use error::{Error, ErrorKind, Result};

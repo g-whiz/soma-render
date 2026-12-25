@@ -37,7 +37,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds two unpublished libraries. `soma-render` has the scene model in its modules `math` and `scene`, and its only dependency is `proptest`, for tests. `soma-render-usd` reads USD files into that model with the crates `openusd` and `openusd-schemas`. There is no renderer code. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+As of 2026-12-25, the workspace holds two unpublished libraries. `soma-render` has the scene model in its modules `math` and `scene`. Its private module `render` computes spectra and loads the albedo tables of the specular lobe, and only tests use it. The crate has no GPU code, and its only dependency is `proptest`, for tests. `soma-render-usd` reads USD files into the scene model with the crates `openusd` and `openusd-schemas`. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
 These do not exist: a README, a command-line tool, a MaterialX reader, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
