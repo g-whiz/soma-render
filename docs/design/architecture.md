@@ -10,9 +10,9 @@
 
 Soma Render is a free and open source path tracer that runs on the graphics processing unit (GPU), written in Rust and Slang. This document states its goals, the owner's decisions, and the proposed architecture. `docs/design/roadmap.md` orders the work into the milestones `M0` to `M7`, and each component gets its own design document before its code.
 
-Section 10 holds the owner's decisions, labelled `DEC-n`. A paragraph labelled `PRP-n` is a proposal that the owner has not decided, and a design document that relies on it cites its label.
+Section 10 holds the owner's decisions, labelled `DEC-n`. A paragraph labelled `PRP-n` is a proposal that the owner has not decided, and a design document that relies on it cites its label. `docs/design/rendering-core.md` owns the labels `COR-n`, and `docs/design/scene-and-usd.md` owns the labels `SCN-n`.
 
-Statements about other projects hold as of 2026-12-24. No technique in this document has been benchmarked in Soma Render.
+Statements about other projects hold as of 2026-12-24, and those about slang-rust and the USD readers as of 2026-12-25. No technique in this document has been benchmarked in Soma Render.
 
 ## 2. Terminology
 
@@ -84,7 +84,7 @@ render target: camera + kernel + film settings -> pass buffers
 
 PRP-4. Soma Render has its own scene model, which accepts incremental edits, such as moving one object. USD readers sit behind an interface, in a crate of their own (`DEC-19`), and the rest of the renderer uses no USD library or type. A reader can then be replaced, and Blender can later edit the scene without a USD file.
 
-PRP-5. The first reader uses the Rust crate `openusd` [OPENUSD-RS], whose version 0.9.0 has partial support for splines. It is compared with the newer crate `layerstack` [LAYERSTACK], at version 0.1.3. Tests use the C++ OpenUSD library as the reference for what a file means.
+PRP-5. The first reader uses the Rust crate `openusd` [OPENUSD-RS]. SCN-32 gives the reasons for choosing it over the crate `layerstack` [LAYERSTACK]. Tests use the C++ OpenUSD library as the reference for what a file means.
 
 PRP-6. The renderer reports an error for a scene that does not fit in GPU memory, because the first releases do not stream scene data (`DEC-14`).
 
@@ -111,7 +111,7 @@ PRP-9. The first version of the debug kernel shows these channels and views:
 | Material | Base colour, roughness, metallic, index of refraction (IOR), opacity, emission |
 | Views | Wireframe alone or over another view, ambient occlusion, and a solid view |
 
-The solid view is lit by studio lights or a MatCap, which is an image that maps a normal to a colour. Its surfaces are coloured by material, by object, at random, or by texture, similar to the Workbench view of Blender.
+The solid view is lit by studio lights. A MatCap, which is an image that maps a normal to a colour, can light it once image textures exist. The surfaces of the solid view are coloured by material, by object, at random, or by texture, similar to the Workbench view of Blender.
 
 PRP-10. Identifiers are sampled at the pixel centre without filtering by default, because an average of two identifiers names a third object. Data channels bypass tone mapping and denoising, so a pixel holds the value that the renderer computed.
 
@@ -123,7 +123,7 @@ PRP-12. These views come later: cavity, X-ray, outline, motion vectors, heatmaps
 
 PRP-13. The stages of the path tracer, such as generating camera rays, intersecting, shading, and sampling lights, are Slang interfaces. The first schedule is a wavefront schedule. It can be replaced without changing the stages, because published comparisons of schedules differ by scene [LAINE2013] [ROOT2026].
 
-PRP-14. Ray tracing pipelines trace the rays, and compute shaders do the shading. Neural materials are evaluated in this shading stage, because the cooperative vectors of slang-rust work in compute shaders only (Section 8.1).
+PRP-14. Compute shaders trace the rays, with ray queries, and do the shading. Tracing is a stage of its own, so ray tracing pipelines can replace the ray queries later (COR-37). Neural materials are evaluated in the shading stage, because the cooperative vectors of slang-rust work in compute shaders only (Section 8.1).
 
 ### 5.3. Sampling
 
@@ -135,9 +135,9 @@ The documentation states which features add bias (`DEC-2`). Radiance caches and 
 
 ### 5.5. Colour
 
-A build of the renderer carries light either as spectra or as RGB (`DEC-7`).
+`DEC-7` puts the choice between spectral and RGB at compile time. COR-26 proposes to read this as the time when Slang compiles a kernel, so that one binary offers both colour builds. Section 2 of `docs/design/rendering-core.md` defines that term.
 
-PRP-16. The spectral build uses hero wavelength sampling, in which each path carries a few wavelengths chosen together. The tests run on both builds, because a change tested on one can break the other.
+PRP-16. The spectral build uses hero wavelength sampling, in which each path carries a few wavelengths chosen together. The path draws them at random from a continuous range (COR-28), so the renderer has no fixed set of wavelengths. The tests run on both builds, because a change tested on one can break the other.
 
 ### 5.6. Stylized Rendering
 
@@ -155,7 +155,7 @@ A stylized image is not an unbiased estimate of physical light transport, and th
 
 ### 6.1. OpenPBR
 
-PRP-17. The first material is a fixed OpenPBR BSDF with parameters and no graph. The candidate implementation is Adobe's `openpbr-bsdf` [OPENPBR-BSDF] under Apache-2.0. It has the parameters of OpenPBR 1.1.1, provides evaluation, sampling, and pdf functions, and lists Slang as a target.
+PRP-17. The first material is a fixed OpenPBR BSDF with parameters and no graph. Soma Render has its own implementation of the lobes in Slang, over the colour type of `DEC-7`. Adobe's `openpbr-bsdf` [OPENPBR-BSDF], which implements OpenPBR 1.1.1 under Apache-2.0, cannot carry the wavelengths of PRP-16 without a fork (COR-44).
 
 ### 6.2. MaterialX Compiler
 
@@ -189,7 +189,7 @@ PRP-22. The primitives start from these published methods, and later work can re
 
 PRP-23. The renderer uses Vulkan through the backend `rhi` of the crate `slango`. A build of `slango` has either this backend or the backend `wgpu`, never both, and the backend `rhi` cannot show its output in a window yet.
 
-Sections 8.1 and 8.2 describe `main` of slang-rust at version 0.3.0-alpha.1, which is not published. crates.io holds 0.2.0-alpha.1. Soma Render builds on these features:
+Sections 8.1 and 8.2 describe slang-rust 1.0.0. Soma Render builds on these features:
 
 - Compiling, reflection, linking, and specialization of Slang in the crate `slang-compiler`.
 - Compute pipelines, ray tracing pipelines, and ray queries.
@@ -197,16 +197,18 @@ Sections 8.1 and 8.2 describe `main` of slang-rust at version 0.3.0-alpha.1, whi
 - Cooperative vectors through the NVIDIA extension of Vulkan, in compute shaders only.
 - Gradients of Slang functions, and the optimizer Adam.
 
-PRP-24. The code of `M1` starts from the new slang-rust release that `DEC-20` names. That release has to contain the API cleanup, which is in progress on unmerged branches, because code written against the API before the cleanup would have to change soon after.
+PRP-24. The code of `M1` starts from slang-rust 1.0.0 and waits for no later release.
 
 ### 8.2. Missing Features
 
 The safe GPU layer of slang-rust lacks these features:
 
 - HDR, storage, and mipmapped textures, and bindless access.
-- Specialization, and linking of user modules. Both exist only in `slang-compiler`.
+- Composing modules, and specialization with a type from an imported module. Both exist only in `slang-compiler`.
 - Indirect dispatch, fences, timestamps, and native handles.
 - Shader execution reordering, opacity micromaps, linear swept spheres, motion blur, and clusters.
+
+COR-7 proposes how the renderer uses a user module without composing modules.
 
 `docs/design/roadmap.md` lists the features that each milestone needs (`DEC-5`). An agent checks this section against slang-rust before it relies on it, because that project changes often.
 
@@ -223,7 +225,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24 and `DEC-17` to `DEC-23` on 2026-12-25.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24 and `DEC-17` to `DEC-24` on 2026-12-25.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -244,18 +246,19 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-17`, stylized rendering: the renderer will support toon shading and, more generally, the look of animation. It need not be in the first release.
 - `DEC-18`, animated sequences: the renderer will support rendering animated sequences, with frame ranges, motion blur, and results that do not flicker between frames. It need not be in the first release.
 - `DEC-19`, crates: the renderer starts as three crates: the renderer library, the command-line tool, and the USD reader.
-- `DEC-20`, dependency on slang-rust: Soma Render depends on releases of slang-rust on crates.io, starting with the new version that the owner will release. A feature that fills a gap (`DEC-5`) therefore needs a slang-rust release before a milestone can use it.
+- `DEC-20`, dependency on slang-rust: Soma Render depends on releases of slang-rust on crates.io, starting with 1.0.0. A feature that fills a gap (`DEC-5`) therefore needs a slang-rust release before a milestone can use it. Such a feature needs no `unstable-` gate in slang-rust, because that project is not advertised and has almost no other users.
 - `DEC-21`, licences of third-party code: dependencies and ported code have permissive licences, such as MIT or Apache-2.0. Code under the GPL is allowed only when it is exceptionally useful, and the owner approves each exception.
 - `DEC-22`, GPU tests: the tests that need a GPU pass on the owner's machine before every merge, because the GitHub CI runners have no GPU.
 - `DEC-23`, bindings crates: bindings to an external library, such as USD or MaterialX, always go in their own crate when other projects could use them. Publishing each such crate on crates.io is considered. It may have a permissive licence, such as MIT or Apache-2.0, by Rust convention.
+- `DEC-24`, dome light: a basic dome light with an HDR image is part of `M1`.
 
 ## 11. Risks
 
 | Label | Risk | Response |
 | --- | --- | --- |
 | `RSK-1` | Slang compile time can grow with the number of user nodes and materials | Measure it from the first milestone with user nodes. No solution is chosen |
-| `RSK-2` | The API of slang-rust changes often | PRP-24, and keeping calls to `slango` in few places. Under `DEC-20`, a change arrives only with a new release |
-| `RSK-3` | The Rust USD libraries are unproven | The interface of PRP-4 and the reference tests of PRP-5. `DEC-6` permits C++ OpenUSD as a reader |
+| `RSK-2` | The API of slang-rust changes often | Keeping calls to `slango` in few places (COR-1). Under `DEC-20`, a change arrives only with a new release |
+| `RSK-3` | The crate `openusd` is unproven, and SCN-32 lists its limits | The interface of PRP-4, the reference tests of PRP-5, and the MaterialX loader that SCN-32 plans. `DEC-6` permits C++ OpenUSD as a reader |
 | `RSK-4` | Some features exist only as NVIDIA extensions, and linear swept spheres need an RTX 50 card. The development GPU is an RTX 4070 Laptop with 8 GB of memory, so it cannot test them | No milestone depends on linear swept spheres. Plain Slang is the fallback for neural inference (PRP-20) |
 | `RSK-5` | Hosted CI cannot run hardware ray tracing, so it misses failures there | `DEC-22` |
 | `RSK-6` | The licences of NVIDIA SDKs do not suit a GPL core | The core uses no such SDK. `DEC-1` keeps dual licensing possible |
@@ -271,7 +274,7 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 
 | Label | Question | Needed by |
 | --- | --- | --- |
-| `OPQ-3` | Which format does a node library use? | The user texture of `M1` |
+| `OPQ-3` | Which format does a node library use after `M1`, when it holds several files and nodes that declare their own inputs? COR-59 answers the question for `M1` only | `M2` |
 | `OPQ-4` | Which USD schemas describe neural assets, other than Gaussian splats? | `M3` |
 | `OPQ-5` | Which route does the Blender integration take: an add-on with a separate process, a library inside the Blender process, or Hydra, the rendering interface of OpenUSD? | `M7` |
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |

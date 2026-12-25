@@ -8,7 +8,7 @@
 
 ## 1. Scope
 
-This document orders the work on Soma Render into milestones. `docs/design/architecture.md` owns the goals, the terms, the decisions `DEC-n`, the proposals `PRP-n`, the risks `RSK-n`, and the open questions `OPQ-n`. The design document of each component holds the detail that this plan leaves out.
+This document orders the work on Soma Render into milestones. `docs/design/architecture.md` owns the goals, the terms, the decisions `DEC-n`, the proposals `PRP-n`, the risks `RSK-n`, and the open questions `OPQ-n`. `docs/design/rendering-core.md` owns the proposals `COR-n`. The design document of each component holds the detail that this plan leaves out.
 
 The owner approved the milestones, their order, and the contents that Section 3 lists (`DEC-16`). Everything else here is a proposal unless it cites a `DEC` label, including the dependencies, the exit criteria, and the lists of slang-rust features. The roadmap has no dates.
 
@@ -23,7 +23,7 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | Milestone | Contents (approved) | Depends on (proposal) |
 | --- | --- | --- |
 | `M0` | Repository and founding documents | None |
-| `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, an HDR image, and one user Slang texture | `M0`, and the new release of slang-rust on crates.io (`DEC-20`, PRP-24) |
+| `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, a basic dome light (`DEC-24`), an HDR image, and one user Slang texture | `M0`, and slang-rust 1.0.0 (`DEC-20`, PRP-24) |
 | `M2` | MaterialX graphs to Slang, noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
 | `M4` | Gaussian volumes and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry |
@@ -48,27 +48,25 @@ Exit criteria:
 
 This milestone proves that the parts of the renderer work together, with a minimal version of each. The debug kernel comes before the path tracer, because it shows errors in the scene, the camera, and the geometry without light transport.
 
-Deliverables, in this order:
+Deliverables, for which COR-72 gives the order of the work:
 
-1. A command-line tool that reads a small USD scene and writes an image.
-2. The debug kernel with the channels of PRP-9.
-3. A basic path tracer with the diagnostics of PRP-11.
-4. One OpenPBR material (PRP-17).
-5. An HDR image file.
-6. One user-written Slang texture that replaces a built-in one.
+- A command-line tool that reads a small USD scene and writes an image.
+- The debug kernel with the channels of PRP-9.
+- A basic path tracer with the diagnostics of PRP-11.
+- One OpenPBR material (PRP-17).
+- A basic dome light with an HDR image (`DEC-24`).
+- An HDR image file.
+- One user-written Slang texture that replaces a built-in one.
 
-| Feature of slang-rust | Use |
-| --- | --- |
-| Linking of user modules | The user texture |
-| Specialization | The colour type of `DEC-7`, and the choice of the texture |
+As designed, `M1` needs no feature that slang-rust 1.0.0 lacks. A generated wrapper module selects the user texture and the colour type of `DEC-7` (COR-7). One part of that method is untested, and the first step of COR-72 tests it. The dome image (COR-50) and the image output (PRP-8) use storage buffers instead of HDR textures.
 
-Indirect dispatch would let the wavefront schedule size each stage by the number of live paths. Without it, a stage can run at full size and skip finished paths, so `M1` does not wait for it. The image output does not wait for HDR textures (PRP-8).
+Indirect dispatch would let the wavefront schedule size each stage by the number of live paths. Without it, a stage can run at full size and skip finished paths.
 
 Exit criteria:
 
 - One command renders the test scene to an HDR image, in the spectral build and in the RGB build.
 - The debug channels of the test scene match reference images.
-- The statistical tests of the OpenPBR material find no mismatch between `sample` and `pdf`.
+- The statistical tests of the OpenPBR material and of the dome light find no mismatch between `sample` and `pdf`.
 - The user texture replaces the built-in one with no change to the source code of the renderer.
 
 ### 4.3. M2: Material Graphs, Noise, and Implicit Geometry
@@ -85,7 +83,7 @@ Deliverables:
 | Mipmapped textures | Filtered image textures |
 | HDR textures | HDR image textures |
 
-Implicit geometry starts from the AABB acceleration structures and the ray tracing pipelines that exist.
+Implicit geometry starts from the AABB acceleration structures that exist.
 
 Exit criteria:
 
@@ -108,7 +106,7 @@ Deliverables:
 | Mipmapped textures, from `M2` | Latent textures |
 | Cooperative matrices, if the design keeps that path | The second accelerated path of PRP-20. The features that Section 8.1 of `docs/design/architecture.md` lists do not include them |
 
-The cooperative vectors of slang-rust work only in compute shaders today, so the shaders of a ray tracing pipeline cannot use them to evaluate a neural material. `M3` therefore keeps the split of PRP-14: ray tracing pipelines trace the rays, and the wavefront schedule evaluates neural materials in its compute shading stage. Neither this path nor the plain fallback needs a new feature.
+The cooperative vectors of slang-rust work only in compute shaders today, so the shaders of a ray tracing pipeline cannot use them to evaluate a neural material. `M3` therefore keeps the structure of PRP-14, in which the wavefront schedule evaluates neural materials in its compute shading stage. Neither this path nor the plain fallback needs a new feature.
 
 Exit criteria:
 
@@ -202,7 +200,7 @@ These items have a decision or a proposal but no milestone yet:
 | --- | --- | --- |
 | Cameras | One camera in `M1` | Further camera models, and motion blur, which slang-rust lacks |
 | Lights | The lights of the test scene in `M1`, many lights in `M5` | Further light types |
-| Environments | Not assigned | Image-based environments, which can use the HDR textures of `M2` |
+| Environments | The dome light in `M1` | Sky models and further environment types |
 | AOVs | The debug channels in `M1` | Light and material passes |
 | Denoising | `M5` | Further denoisers |
 | Material types | OpenPBR in `M1`, MaterialX graphs in `M2` | Material types that OpenPBR does not cover |
@@ -210,4 +208,4 @@ These items have a decision or a proposal but no milestone yet:
 | Noise | `M2` | The remaining noise types |
 | Implicit geometry | `M2` | The remaining shapes and operations |
 
-The proposed first step of the track is an inventory of the features of Octane 2027.1 in each area, from its public documentation. Each entry is then assigned to a milestone, covered by a Slang node, or left out with a reason. Until this inventory exists, no document claims a degree of parity.
+`docs/research/octane-inventory.md` lists the features of Octane in each area and proposes a treatment for each. No document claims a degree of parity, for the reason that Section 1 of the inventory gives.

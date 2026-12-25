@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | Every Markdown document and all API documentation in this repository |
 
 ## 1. Scope
@@ -12,7 +12,7 @@ This guide defines how the Markdown documents and the rustdoc API documentation 
 
 Coding agents are the main readers of the Markdown documents, and they implement what a document says. An agent resolves a gap or an ambiguity by guessing, and the guess becomes code, so a document has to be unambiguous and consistent. An agent also pays for every line that it reads, so a document has to be short.
 
-This guide also covers kinds of document that a repository may not have yet, such as a README, a design document, and a subject-matter reference. The rules for a kind of document apply from the change that adds the first one.
+This guide also covers kinds of document that a repository may not have yet, such as a README. The rules for a kind of document apply from the change that adds the first one.
 
 ## 2. Requirements Language
 
@@ -129,7 +129,7 @@ A Tests section names only the test layers, the oracles, and what each of them c
 
 ### 3.7. Subject-Matter Reference Skeleton
 
-A subject-matter reference gives the precise definitions, formulas, algorithms, caveats, and conventions that an author needs to implement the subject in code. It lives in the directory `docs/research/`, which the first such document creates, and contains these sections in this order:
+A subject-matter reference gives the precise definitions, formulas, algorithms, caveats, and conventions that an author needs to implement the subject in code. It lives in the directory `docs/research/` and contains these sections in this order:
 
 1. Title (REQUIRED). A level-one heading in title case.
 2. Metadata (REQUIRED). The table that Section 3.1 defines.

@@ -1,0 +1,1024 @@
+# Rendering Core Design
+
+| Field | Value |
+| --- | --- |
+| Status | Living document |
+| Date | 2026-12-25 |
+| Applies to | The GPU context, kernels, colour, user nodes, image output, and command-line tool, for `M1` |
+
+## 1. Scope
+
+This document specifies how `soma-render` turns a scene into an image on the GPU, and how the command-line tool `soma` drives it. It refines the proposals PRP-1 to PRP-3, PRP-6 to PRP-17, PRP-19, PRP-25, and PRP-28 of `docs/design/architecture.md`, which owns the labels `DEC-n`, `PRP-n`, `RSK-n`, and `OPQ-n`.
+
+`docs/design/scene-and-usd.md` owns the scene model, the USD reader, the names of the crates, and the labels `SCN-n`. This document uses those types without defining them again.
+
+A paragraph labelled `COR-n` is a proposal that the owner has not decided. The unlabelled text, code blocks, and tables of Sections 3 to 14 are part of these proposals. Only what a cited `DEC` label states is decided. Section 15 lists the open questions, labelled `COQ-n`.
+
+The Rust and Slang blocks illustrate a planned API, and no compiler has checked them. They omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
+
+## 2. Terminology
+
+This document adds these terms to those of `docs/design/architecture.md` and `docs/design/scene-and-usd.md`:
+
+- pass: One run of a kernel over the whole region of the film. A pass of the path tracer adds one sample to each pixel.
+- slot: The storage of one path. A pass has one slot for each pixel.
+- throughput: The factor by which a path scales the light that it finds next.
+- next-event estimation: Sampling a light directly from a surface point and testing whether it is visible.
+- MIS: Multiple importance sampling, which combines several sampling techniques with weights that keep the result unbiased [VEACH1997].
+- Russian roulette: Ending a path at random and scaling up the paths that survive, so that the expected value does not change.
+- hero wavelength: The first wavelength that a path draws. The others are derived from it [WILKIE2014].
+- colour matching functions: The functions $\bar{x}$, $\bar{y}$, and $\bar{z}$ of wavelength that define the colour space CIE XYZ.
+- metameric pair: Two spectra that look the same under one light and different under another.
+- colour type: The Slang type that carries light in a kernel. It is `Rgb` or `Spectral<N>`.
+- colour build: A kernel compiled with one colour type.
+- node file: A Slang file from a user that defines types for the renderer to use.
+- wrapper: A small Slang module that the renderer generates to combine a kernel with its colour type and node file.
+- furnace test: A test in which a scene is lit equally from every direction, so that the correct image is known.
+
+## 3. Crates and Modules
+
+COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
+
+| Module | Visibility | Contents |
+| --- | --- | --- |
+| `gpu` | public | `GpuContext`, `GpuOptions`, `adapter_names` |
+| `render` | public | `RenderTarget`, `Render`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
+| `node` | public | `NodeLibrary`, `NodeFile` |
+| `output` | public | `RenderedImage`, `write_exr`, `write_png` |
+| `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
+| `render::upload` | private | Scene data on the GPU |
+| `render::material` | private | Translating a `MaterialGraph` |
+| `render::light` | private | Light records, size factors, and the dome image |
+| `render::spectrum` | private | Fitting spectra to RGB, and the constants of the film |
+
+Every call to `slango` is in `gpu` or `render`, which limits the effect of `RSK-2`. No public signature names a type of `slango`.
+
+COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for each concept:
+
+| File | Contents |
+| --- | --- |
+| `color.slang` | `IColor`, `ISpectrum`, `Rgb`, `Spectral<N>` |
+| `random.slang` | The random number generator |
+| `scene.slang` | `SceneData`, and the functions that build a `SurfacePoint` from a hit |
+| `camera.slang`, `tracer.slang`, `light.slang`, `bsdf.slang` | The interfaces and types of the stages |
+| `texture.slang` | `ITexture`, `Checker` |
+| `channel.slang` | The one definition of each debug channel |
+| `debug.slang`, `path_tracing.slang` | The two kernels |
+
+COR-3. These dependencies are new. Their versions go into the workspace manifest, and their licences into `deny.toml`:
+
+| Crate | Use | Licence |
+| --- | --- | --- |
+| `slango`, `slang-compiler`, `slang-rhi` 1.0 | The GPU, checking node files without a GPU, and recognizing an error for lack of memory | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
+| `exr` | EXR files, for output and dome images | BSD-3-Clause |
+| `image`, with the features `hdr` and `png` only | Radiance HDR files for input, and PNG files for output | MIT OR Apache-2.0 |
+| `tempfile` | The directory of the Slang files | MIT OR Apache-2.0 |
+| `clap`, `ctrlc` | The command-line tool only | MIT OR Apache-2.0 |
+
+`slango` is used with `default-features = false` and the feature `rhi`. Its default feature is `wgpu`, and the two exclude each other.
+
+## 4. GPU Context
+
+### 4.1. Creating the Context
+
+```rust
+pub struct GpuContext { /* private */ }
+
+#[non_exhaustive]
+pub struct GpuOptions { pub adapter: Option<String> }
+
+impl GpuContext {
+    pub fn new(options: &GpuOptions) -> Result<Self>;
+    pub fn adapter_name(&self) -> &str;
+}
+
+pub fn adapter_names() -> Result<Vec<String>>;
+```
+
+COR-4. `GpuContext` owns the one `slango::Device` of the process, because creating a device can take seconds. `adapter` maps to `AdapterSelection::Name`, which matches part of a name, and `None` maps to `AdapterSelection::Default`. `new` returns `GpuUnsupported` when `ray_tracing_support` reports no acceleration structures or no ray queries.
+
+COR-5. `GpuContext` and `Render` are neither `Send` nor `Sync`, because the objects of `slango` are neither. A caller that needs a responsive thread creates both on a worker thread. A `Scene`, a `CancelToken`, and a `RenderedImage` can cross threads.
+
+### 4.2. Loading Kernels
+
+COR-6. The library embeds its Slang files with `include_str!`. `slango` 1.0.0 has no import from memory, so the files have to exist on disk. The private type `ShaderFiles` in `gpu::kernel` writes them to a new directory from `tempfile` when it is created, and removes the directory when it is dropped.
+
+`GpuContext` owns one `ShaderFiles` and passes its directory to `DeviceOptions::with_search_path`. `NodeLibrary::check` creates one of its own, so it needs no context and no GPU (COR-61).
+
+COR-7. The renderer generates one wrapper for each kernel and combination of colour type and node file. It loads the wrapper with `Device::load_module_from_source`. This illustration shows the parts of a wrapper:
+
+```slang
+import "/tmp/soma-example/soma/path_tracing.slang";
+import "/tmp/nodes/stripes.slang";
+
+export struct SceneColor : IColor = Spectral<4>;
+export struct SceneTexture : ITexture = Stripes;
+
+ParameterBlock<SceneData> scene;
+ParameterBlock<PathData> paths;
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void intersect(uint3 thread : SV_DispatchThreadID, uniform uint width, uniform uint depth)
+{
+    if (thread.x >= width)
+        return;
+    intersectStage(scene, paths, thread.y * width + thread.x, depth);
+}
+```
+
+The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
+
+These limits of `slango` 1.0.0 shape the wrapper:
+
+- The wrapper itself has to declare the entry points.
+- A resource has to be in a `ParameterBlock` or be a parameter of its own, because a plain structure cannot hold one.
+- A structure used in a `ParameterBlock` does not inherit from anything, because that crashes the process.
+- A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own and loads on first use.
+
+COR-8. A context keeps each loaded module and uses it again for the same wrapper text while no node file has changed, because `slango` compiles every import again on each load. When a later release can compose modules in memory, only `gpu::kernel` changes.
+
+### 4.3. Buffers
+
+COR-9. Kernels read and write storage buffers of the element types `f32`, `u32`, `[f32; 4]`, and `[u32; 4]`, with one buffer for each quantity. `slango` checks these types at dispatch and needs no generated Rust structures for them. A record of several values occupies consecutive elements, and `scene.slang` holds the only code that decodes it.
+
+`Buffer::write` replaces a whole buffer, so a value that changes for each dispatch is a uniform set with `Call::set`.
+
+### 4.4. Submission and Waiting
+
+COR-10. Each `Call::dispatch` of `slango` is one submission and returns before the GPU finishes. A pass ends with a `Buffer::read` of a small buffer of counters, which waits for the GPU. The queued work is then at most one pass, and the renderer can report errors and cancel at that point.
+
+### 4.5. Failures
+
+COR-11. The renderer allocates every buffer of a render before the first pass. `slango` reports a failed allocation as `ErrorKind::Backend`, with a `slang_rhi::Error` of the kind `OutOfMemory` as its source. The renderer turns that case into `OutOfGpuMemory`, whose text gives the bytes needed for geometry, for the dome image, and for the film, so that a user knows what to reduce (PRP-6).
+
+`slango` has no query for free memory, so the renderer cannot predict the failure. The driver can also place buffers in system memory, in which case the render is slow and gives no error.
+
+COR-12. `slango` 1.0.0 does not identify a lost device. Any `Backend` error during a pass becomes `GpuFailure`, and every later call on that `Render` returns the same kind. To try again, the caller creates a new context. An image read before the failure stays valid, because it is in host memory.
+
+## 5. Scene Data on the GPU
+
+### 5.1. Upload
+
+COR-13. `Render::new` uploads the whole scene. A `Render` does not follow later edits, and `M1` does not read `Changes`, so a caller that edited the scene creates a new `Render` on the same context.
+
+`SceneData` holds the acceleration structure and these buffers:
+
+| Buffer | Element | Contents |
+| --- | --- | --- |
+| `points`, `normals` | `f32` | Three values for each point or normal |
+| `uvs` | `f32` | Two values for each UV |
+| `triangles` | `[u32; 4]` | Three point indices, and the source face |
+| `triangleSlots` | `u32` | The material slot of each triangle |
+| `objects` | `[u32; 4]` | Offsets into the buffers, `ObjectId`, and flags for the presence and layout of normals and UVs, and for sidedness |
+| `instances` | `[u32; 4]` | Object index, `InstanceId`, and the offset into `instanceMaterials` |
+| `instanceTransforms` | `[f32; 4]` | Three rows of object to world, then three rows of world to object |
+| `instanceMaterials` | `u32` | Material index for each slot |
+| `materials` | `[f32; 4]` | The parameters of Section 9.4, and `MaterialId` |
+| `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
+| `lights` | `[f32; 4]` | Shape, frame, density constants, and emission |
+| `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
+
+An empty table is uploaded with one zeroed element and a count of zero. Meshes that share their arrays are uploaded once.
+
+COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is its index in `instances`. A hidden instance is left out. The renderer returns `SceneTooLarge` for $2^{24}$ or more visible instances, which is the limit of an instance ID, and for a buffer whose element count does not fit in a `u32`.
+
+### 5.2. Precision and Orientation
+
+COR-15. The GPU works in a space with the axes of the world and its origin at the camera. The upload subtracts the camera position from each `f64` translation before it rounds to `f32` (SCN-7). `RenderedImage` adds it back to the `position` channel, which therefore shows world coordinates.
+
+COR-16. The geometric normal is computed in object space from the edges of the triangle, and then transformed with the inverse transpose of the instance transform. It stays on the front side under a mirrored transform (SCN-49), because for a front-side vector $v$ the product $(M^{-T} n) \cdot (M v)$ equals $n \cdot v$. A normal computed from world-space points would flip, so no code computes one that way.
+
+A ray hits the front when its direction and this normal have a negative dot product.
+
+COR-17. The shading normal is the interpolated normal, transformed in the same way, normalized, and flipped to the side of the geometric normal that the ray came from. A mesh without normals, or a normal of length zero, uses the geometric normal, flipped to that same side.
+
+The flipped interpolated normal can still face away from the origin of the ray, for example at a silhouette. The hit then also uses the geometric normal, flipped in the same way, because a BSDF has no value for an outgoing direction below its surface. Both sides of every surface are shaded, whatever its `Sidedness`.
+
+### 5.3. Camera
+
+COR-18. The camera is a pinhole camera. The film width is the horizontal aperture. The film height is that width times the ratio of image height to image width, so pixels are square, and the vertical aperture is not used.
+
+Both aperture offsets shift the film. The clipping range limits the camera ray along the viewing axis.
+
+## 6. Render Target and Passes
+
+### 6.1. Types
+
+```rust
+#[non_exhaustive]
+pub struct RenderTarget {
+    pub camera: CameraId,
+    pub kernel: Kernel,
+    pub film: FilmSettings,
+    pub sampling: SamplingSettings,
+    pub imager: Imager,
+    pub aovs: Vec<Channel>,
+    pub material_override: MaterialOverride,
+}
+
+#[non_exhaustive]
+pub enum Kernel { Debug(DebugSettings), PathTracing(PathTracingSettings) }
+
+pub struct FilmSettings { pub resolution: [NonZeroU32; 2], pub region: Option<Region> }
+pub struct Region { pub offset: [u32; 2], pub size: [NonZeroU32; 2] }
+pub struct SamplingSettings { pub samples: NonZeroU32, pub seed: u32 }
+pub struct Imager { pub exposure: f32 }
+pub enum MaterialOverride { None, Default }
+
+#[non_exhaustive]
+pub struct DebugSettings { pub view: View }
+#[non_exhaustive]
+pub enum View {
+    Channel(Channel),
+    Solid { coloring: SolidColoring },
+    Wireframe { background: WireframeBackground },
+    Occlusion { distance: Option<f32> },
+}
+pub enum SolidColoring { Material, Object, Random, Texture }
+pub enum WireframeBackground { None, Solid(SolidColoring) }
+
+#[non_exhaustive]
+pub struct PathTracingSettings { pub color: ColorMode, pub max_depth: u32 }
+pub enum ColorMode { Rgb, Spectral { wavelengths: WavelengthCount } }
+```
+
+COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each with one name and one default (PRP-2). The defaults are 1280 by 720 pixels, the whole image, 64 samples, seed 0, exposure 0, and no override.
+
+`samples` is at most $2^{24}$, the largest count up to which an `f32` holds every integer. The accumulation uses compensated summation, which keeps the rounding error of each addition and corrects the next one with it. The error of a sum is then about $2^{-23}$ of the sum of the absolute values, whatever the count. The shader marks these operations as `precise`, or else the compiler could remove the correction.
+
+A region outside the image is an `InvalidRenderTarget` error.
+
+### 6.2. Rendering
+
+```rust
+pub struct Render<'gpu> { /* private */ }
+
+impl<'gpu> Render<'gpu> {
+    pub fn new(
+        context: &'gpu GpuContext,
+        scene: &Scene,
+        target: RenderTarget,
+        nodes: &NodeLibrary,
+    ) -> Result<Self>;
+    pub fn render_pass(&mut self, cancel: &CancelToken) -> Result<PassStatus>;
+    pub fn read_pass(&self) -> Result<Vec<[f32; 4]>>;
+    pub fn read_image(&self) -> Result<RenderedImage>;
+    pub fn warnings(&self) -> &[Warning];
+}
+
+pub enum PassStatus { Added { samples: u32 }, Finished, Cancelled }
+
+#[derive(Clone, Default)]
+pub struct CancelToken { /* Arc<AtomicBool> */ }
+impl CancelToken {
+    pub fn cancel(&self);
+    pub fn is_cancelled(&self) -> bool;
+}
+
+#[non_exhaustive]
+pub enum Warning {
+    NegativeDomeValues { count: u64 },
+    InvalidSamples { count: u64 },
+}
+```
+
+`Warning` reports a problem that does not stop the render. COR-49 and COR-56 give the conditions, and its `Display` text is what the tool prints.
+
+COR-20. A render has two pass buffers, one for the pass in progress and one for the last complete pass. The last dispatch of a pass adds the samples in progress to the accumulation buffer (PRP-7), and the two pass buffers are then exchanged.
+
+`render_pass` checks the token before each dispatch. A cancelled pass skips the last dispatch and the exchange, so it changes nothing that a caller can read. The next call of `render_pass` renders the same sample again from its start.
+
+`read_pass` returns the last complete pass, and `read_image` returns the mean of all complete passes. Before the first complete pass, both return an error of the kind `NoCompletePass`.
+
+COR-21. The debug kernel needs one pass for a channel. A view averages `samples` passes, with the ray at a random position in the pixel. `Finished` means that the requested samples exist and that the call did no work.
+
+## 7. Debug Kernel
+
+### 7.1. Channels
+
+COR-22. One Rust enum `Channel` names the channels of this table. The last three are diagnostics of the path tracer, which come from its accumulated sums (COR-56).
+
+For every other channel, `channel.slang` holds one function that returns the value at a `SurfacePoint`. As an AOV of the path tracer, such a channel is an extra dispatch of the debug kernel at the pixel centre. It therefore has one definition (PRP-3), and the shading of the path tracer does not write it.
+
+| Channel | EXR channels | Type | Value without a hit |
+| --- | --- | --- | --- |
+| `depth` | `depth.Z` | `f32` | Positive infinity |
+| `normal-geometric`, `normal-smooth`, `normal-shading`, `normal-tangent` | `<name>.X`, `.Y`, `.Z` | `f32` | 0 |
+| `position`, `tangent` | `<name>.X`, `.Y`, `.Z` | `f32` | 0 |
+| `uv`, `barycentrics` | `<name>.U`, `.V` | `f32` | 0 |
+| `facing` | `facing.id` | `u32` | 0. Front is 1 and back is 2 |
+| `material`, `object`, `instance` | `<name>.id` | `u32` | 0 |
+| `primitive` | `primitive.id` | `u32` | 0. A hit has the source face plus 1 |
+| `base-color`, `emission` | `<name>.R`, `.G`, `.B` | `f32` | 0 |
+| `roughness`, `metallic`, `ior`, `opacity` | `<name>.V` | `f32` | 0 |
+| `invalid` | `invalid.count` | `u32` | The number of invalid samples of the pixel, as with a hit |
+| `samples` | `samples.count` | `u32` | The number of samples of the pixel, as with a hit |
+| `variance` | `variance.Y` | `f32` | The estimated variance of the mean luminance of the pixel, as with a hit |
+
+`depth` is the distance from the camera to the hit, in scene units. `normal-smooth` is the interpolated normal before COR-17 flips it, and `normal-shading` is the result of COR-17. `normal-tangent` is the shading normal in the frame of the surface, which differs from +Z only once normal maps exist. `tangent` is the direction of increasing U, and 0 on a mesh without UVs.
+
+An identifier is the number from the scene model, and 0 means none, such as a surface with the default material. The material channels are linear Rec. 709 values and use the colour type `Rgb`.
+
+The path tracer writes a channel only when `RenderTarget::aovs`, or the option `--aov`, names it. A diagnostic together with the debug kernel is an `InvalidRenderTarget` error.
+
+COR-23. The debug kernel writes every channel as `[u32; 4]`, with the bits of a floating-point value unchanged, so one buffer type carries identifiers and measurements. Identifiers are never filtered, tone mapped, or converted to floating point (PRP-10).
+
+### 7.2. Views
+
+COR-24. `View` selects what the debug kernel shows, and each variant holds its own settings. `View::Channel` shows one channel. The others are RGB images for a person to look at:
+
+- `Solid` lights the surface with three fixed directional studio lights that move with the camera. `SolidColoring` selects its colour, and the default is `Material`.
+- `Wireframe` draws the triangle edges one pixel wide, alone or over the solid view. The default is over the solid view with its default colouring. It shows the triangulation, not the source faces.
+- `Occlusion` traces rays from the surface over the hemisphere, weighted by the cosine, up to `distance` in scene units. `None`, the default, is a tenth of the diagonal of the bounding box of the scene. A distance that is not finite and above zero is an `InvalidRenderTarget` error.
+
+`Material`, `Object`, and `Random` give each surface a colour from a hash of its `MaterialId`, `ObjectId`, or `InstanceId`. `Texture` uses the base colour of the material, with its texture. The default view is `Solid`.
+
+Of the studio lights and the MatCap of PRP-9, `M1` has only the lights, because a MatCap needs an image texture.
+
+### 7.3. Order
+
+COR-25. The first image shows `depth` and `normal-geometric`, which need only points, indices, transforms, and the camera. The channels that need normals and UVs follow, then the identifiers, the material channels, and the views. The renderer translates materials only for a channel, view, or kernel that reads them. A scene with a material that `M1` cannot render therefore still shows its geometry.
+
+## 8. Colour
+
+### 8.1. Compile-Time Choice
+
+COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`. No GPU code branches on the choice.
+
+`DEC-7` says that the choice is made at compile time. This design reads that as the compile time of Slang, with one binary, and the owner has not confirmed this reading (`COQ-6`).
+
+A pair of Cargo features would exclude each other, which DEP-1 of `docs/rust-coding-standards.md` forbids. One binary also lets one test run compare the two builds.
+
+```slang
+public interface ISpectrum
+{
+    float at(float wavelength);
+}
+
+public interface IColor
+{
+    associatedtype Domain;
+    static Domain sampleDomain(float random);
+    static This constant(float value);
+    static This evaluate(SpectrumRecord spectrum, Domain domain);
+    static This evaluate<S : ISpectrum>(S spectrum, Domain domain);
+    static float3 toWorkingRgb(This value, Domain domain);
+    This plus(This other);
+    This times(This other);
+    This dividedBy(This other);
+    This scaled(float factor);
+    This keepHero();
+    float hero();
+    float mean();
+    float4 pack(int index);
+}
+```
+
+For `Rgb`, `Domain` is empty and `keepHero` changes nothing. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. Kernels, BSDFs, lights, and textures use only this interface.
+
+### 8.2. Working Space
+
+COR-27. The working space is linear RGB in the space of `Rgb` in the scene model (SCN-9), whose white point is D65. Both builds accumulate the film in it. Values can be negative or above 1, because a spectrum can have a colour outside the gamut, and the film does not clamp them.
+
+The rest of Section 8 describes the spectral build. Light, reflectance, transmittance, and the index of refraction are functions of wavelength from 360 nm to 830 nm, and a path samples them at wavelengths drawn at random from that continuous range.
+
+### 8.3. Wavelength Sampling
+
+COR-28. Each path draws one random number $\xi$ and derives $N$ wavelengths by rotating it through the range [WILKIE2014]. With $\lambda_a = 360$ nm and $\lambda_b = 830$ nm:
+
+$$\lambda_j = \lambda_a + (\lambda_b - \lambda_a) \, \mathrm{frac}\left(\xi + \frac{j}{N}\right), \quad j = 0, \ldots, N - 1$$
+
+Each wavelength has the density $p(\lambda_j) = 1 / (\lambda_b - \lambda_a)$, which the path carries with it. The first, $\lambda_0$, is the hero wavelength. A new path draws a new $\xi$, so the image converges to the integral over the whole range, for every $N$.
+
+$N$ changes the noise and the cost, not the expected image. `WavelengthCount` accepts 1 to 8, and the default is 4.
+
+A density that follows the sensitivity of the eye would lower the noise, and it can replace the uniform one inside `sampleDomain`. The rotation is then applied to $\xi$, before the function that maps $\xi$ to a wavelength. COR-29 stays correct in that order only, because the rotated numbers are uniform and the rotated wavelengths would not have the new density.
+
+### 8.4. Combining the Wavelengths
+
+COR-29. The wavelengths of a path are combined by MIS with the balance heuristic. Let $f(x, \lambda)$ be the contribution of the path $x$ at the wavelength $\lambda$, and let $p(x \mid \lambda)$ be the density with which the sampler would generate $x$ if $\lambda$ were the hero wavelength. With the colour matching function $\bar{c}$ of one component of the film, the estimate is:
+
+$$\hat{I} = \frac{\sum_{j=0}^{N-1} f(x, \lambda_j) \, \bar{c}(\lambda_j) / p(\lambda_j)}{\sum_{k=0}^{N-1} p(x \mid \lambda_k)}$$
+
+When the sampling density does not depend on the wavelength, this is the plain average over the $N$ wavelengths.
+
+A path stores two colour values that follow from this formula. The throughput $\beta_j$ is the product of the scattering terms at $\lambda_j$, divided by the density for the hero wavelength. The ratio $r_k$ is the density for $\lambda_k$ divided by the density for the hero wavelength, so $r_0 = 1$. A contribution of the emission $L_j$ is then $\beta_j L_j / \mathrm{mean}(r)$, and Section 9.5 extends the denominator with light sampling.
+
+COR-30. `toWorkingRgb` applies the film. It averages the radiance of each wavelength times $\bar{x}$, $\bar{y}$, and $\bar{z}$ over its density $p(\lambda_j)$, and multiplies the result by a constant matrix from XYZ to the working space. The matrix takes its white point from D65 with the same colour matching functions and the same integral as the film, and not from published coordinates, so D65 gives exactly (1, 1, 1).
+
+The colour matching functions are the multi-lobe fits of Wyman et al. [WYMAN2013]. The kernel can evaluate them at any wavelength without a table. The tables of the CIE have a share-alike licence, CC BY-SA 4.0, which does not suit the dual licensing of `DEC-1`.
+
+### 8.5. Dispersion
+
+COR-31. At a refraction whose index depends on the wavelength, each wavelength of a smooth surface leaves in its own direction. The path follows the direction of the hero wavelength. The densities of that direction for the other wavelengths are zero, so `keepHero` sets their $\beta_j$ and $r_k$ to zero.
+
+The formula of COR-29 then needs no special case: $\mathrm{mean}(r)$ becomes $1/N$, which scales the hero wavelength by $N$. Setting $\beta_j$ to zero without $r_k$ would darken the image by that factor.
+
+`M1` has this mechanism, and a dielectric in the tests uses it. The transmission of OpenPBR, which gives users dispersion, comes later (Section 9.4).
+
+### 8.6. Sources of Spectra
+
+COR-32. `ISpectrum` has these implementations:
+
+| Type | Definition |
+| --- | --- |
+| `SigmoidSpectrum` | The smooth reflectance of Jakob and Hanika [JAKOB2019], given by three coefficients |
+| `BlackbodySpectrum` | Planck's law at a temperature |
+| `DaylightSpectrum` | The illuminant D65, a `TabulatedSpectrum` (COR-73) |
+| `TabulatedSpectrum` | Samples at a fixed spacing, interpolated linearly, and zero outside their range |
+
+`SpectrumRecord` holds one spectrum from the scene in two `[f32; 4]` elements: the three coefficients with a scale, and the RGB value with the choice of illuminant. A reflectance has no illuminant, and an emission has D65 or a temperature. The RGB build reads the RGB value, and the spectral build reads the rest.
+
+COR-73. The D65 table is `d65_table` of Mitsuba 3 [MITSUBA3], with 95 samples from 360 nm to 830 nm in steps of 5 nm, interpolated linearly. The lookup clamps its index to the last interval, because rounding can give a wavelength of exactly 830 nm. The licence of the table is in the style of BSD-3-Clause, which `DEC-21` allows. The source tree carries the copyright notice and the licence text of Mitsuba 3 beside the table.
+
+The table is normalized to the power at 560 nm, so the import checks its scale. A test compares every sample with `CIE_Illum_D6500` of pbrt-v4 [PBRT4], and the chromaticity of the table with that of D65.
+
+One risk remains. Mitsuba 3 and pbrt-v4 name the CIE or nothing as the origin of their tables, and the CIE offers its own files under CC BY-SA 4.0 [CIE-D65]. Bare facts are generally not protected by copyright, but the database right of the European Union is unsettled for such tables, so a proprietary release needs legal advice first.
+
+Nothing is copied from the files of the CIE. The fallback is to compute D65 from the daylight formula of the CIE, whose component values raise the same question of origin.
+
+COR-33. The method of Jakob and Hanika converts RGB to a spectrum. It finds a sigmoid of a quadratic polynomial in wavelength that lies between 0 and 1 everywhere, and that has the given RGB value under D65. Their reference code is under BSD-3-Clause [RGB2SPEC], so a port is allowed under `DEC-21`, with its notice kept.
+
+The fit uses the colour matching functions and the matrix of COR-30 and the D65 table of COR-73. It does not use the tables in the reference code, because a fit to other functions than those of the film would not return the given RGB value.
+
+`render::spectrum` computes the coefficients on the CPU when a scene is uploaded. Equal components give a constant reflectance. Reflectances of exactly 0 and 1 have no finite constant coefficient, so the magnitude of that coefficient is limited to $10^6$, which an `f32` evaluates to 0 and 1. A reflectance outside the range 0 to 1 is an `InvalidMaterial` error.
+
+COR-34. An emission of the colour $c$ with the largest component $c_{\max}$ becomes $2 c_{\max} \, R(\lambda) \, D(\lambda)$, where $R$ is the reflectance fitted to $c / (2 c_{\max})$ and $D$ is D65, normalized as in COR-30. An emission with a colour temperature uses the blackbody spectrum in place of $D$, scaled to the luminance of (1, 1, 1). The RGB build multiplies the colour by the RGB value of that spectrum, with negative components set to zero.
+
+When $c_{\max}$ is 0, the emission is black, and the renderer stores a scale of 0 without a division. The scene model rejects a light colour with a negative component, and a negative component in the emission colour of a material is an `InvalidMaterial` error.
+
+In `M1`, only an image can carry an RGB emission with a negative component. That component is clamped at 0 before the conversion (COR-49), which changes the light of such an image.
+
+The schema of UsdLux recommends that a spectral renderer computes the RGB value of the blackbody and converts it to a spectrum. The spectral build deviates from this and uses the blackbody spectrum itself, for which the scene model keeps the temperature (SCN-21). A converted RGB value has the right colour but not the spectrum of a hot body, so surfaces lit by it would have other colours.
+
+The scale of the blackbody follows the code of UsdLux, which normalizes the luminance. The text of the UsdLux schema says that 6500 K gives pure white, but neither that code nor this design gives it.
+
+COR-35. A kernel has no conversion from RGB to a spectrum, because the fit runs on the CPU. A node of `M1` therefore mixes the colours that it receives, or evaluates its own `ISpectrum`. `M2` needs a conversion on the GPU for its image textures, through a table of coefficients in a buffer.
+
+In the RGB build, `evaluate` of an `ISpectrum` integrates numerically at each call, which is slow. The scene model has no spectra as input, so `M1` renders tabulated reflectances only in tests.
+
+## 9. Path Tracer
+
+### 9.1. Stages
+
+COR-36. The stages are functions over Slang interfaces, and the schedule calls them (PRP-13):
+
+```slang
+public interface ICamera { Ray generate(float2 filmPosition); }
+public interface ITracer
+{
+    Hit closest(Ray ray);
+    bool occluded(Ray ray);
+}
+public interface IBsdf<C : IColor>
+{
+    C evaluate(float3 outgoing, float3 incoming);
+    C pdf(float3 outgoing, float3 incoming);
+    BsdfSample<C> sample(float3 outgoing, float4 random);
+}
+public struct BsdfSample<C : IColor>
+{
+    float3 incoming;
+    C value;
+    C pdf;
+    bool isDelta;
+    bool isDispersive;
+}
+public struct LightSample<C : IColor>
+{
+    float3 incoming;
+    float distance;
+    C value;
+    float pdf;
+    bool isDelta;
+}
+public interface ILightSampler<C : IColor>
+{
+    uint choose(float3 position, uint random);
+    float choicePdf(uint light, float3 position);
+    LightSample<C> sample(uint light, float3 position, uint4 random, C.Domain domain);
+    float pdf(uint light, float3 position, float3 direction);
+}
+```
+
+`IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
+
+`choose` selects a light, and `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. `LightSample::value` is the radiance that arrives. For a light of a single direction, `isDelta` is set, `value` is the irradiance instead, and `pdf` is 1. For a distant light and a dome light, `distance` is the largest finite `f32`.
+
+Every sampler of `M1` has an exact density, so the interfaces have no state for "no exact pdf" (PRP-15). The change that adds the first estimator without an exact density adds that state.
+
+COR-37. `ITracer` uses ray queries in a compute shader (PRP-14). They need no payload size, shader table, or recursion limit, which `slango` does not check against the shader. A test compares their hits with a ray caster on the CPU (Section 14).
+
+Tracing stays a stage of its own, so a ray tracing pipeline can replace it when `M5` needs shader execution reordering.
+
+### 9.2. Schedule
+
+COR-38. A pass runs these compute shaders. The sequence from `reset` to `shadow` repeats for each surface interaction, up to `max_depth`:
+
+| Shader | Work |
+| --- | --- |
+| `generate` | Draws the film position and wavelengths, writes the camera ray, and fills the path queue |
+| `reset` | Sets the counters of the queues that this depth fills to zero |
+| `intersect` | Traces the ray, writes the hit, and adds the emission of each light that the ray meets before the nearest surface |
+| `shade` | Adds the emission of the surface, chooses one light and samples it, applies Russian roulette, samples the BSDF, and fills the shadow queue and the next path queue |
+| `shadow` | Traces the shadow rays and adds the light that arrives |
+| `accumulate` | Converts the radiance to the working space, checks it, and adds it to the film |
+
+One more `intersect` follows the last depth, so that the last ray can reach a light. No `shade` follows it, so it also adds the emission of the surface that the ray hits. An emissive mesh and a light of the same shape then give the same image at every `max_depth`. A pass has $4D + 3$ dispatches for a depth of $D$.
+
+COR-39. A queue is a buffer of slot indices with an atomic counter. `slango` has no indirect dispatch, so each shader is dispatched at the size of the film, and a thread whose index is not below the counter returns at once. Live paths then share thread groups. The CPU does not know how many paths are live, so it always runs every depth.
+
+The order of the entries in a queue varies between runs, and the image does not, because each slot writes only its own data and a random number depends only on its indices.
+
+COR-40. `PathData` holds these buffers. The buffers of the colour type, written $C$, use one element for up to four wavelengths and two for more:
+
+| Buffer | Element | Contents |
+| --- | --- | --- |
+| `origin`, `direction` | `[f32; 4]` | The ray, and the number $\xi$ of COR-28 |
+| `hit` | `[u32; 4]` | Instance index, triangle, and barycentrics as bits |
+| `throughput`, `ratio`, `lightRatio`, `radiance` | $C$ | $\beta$, $r$, the ratio $s$ of COR-46, and the sum so far |
+| `shadowOrigin`, `shadowDirection` | `[f32; 4]` | The shadow ray and its length |
+| `shadowLight` | $C$ | What to add when the light is visible |
+| `pathQueue` (two), `shadowQueue`, `counters` | `u32` | The queues |
+| `passSamples` (two) | `[f32; 4]` | The pass buffers of COR-20 |
+| `accumulation` | Two `[f32; 4]` | The sum of the samples, its compensation (COR-19), and the two compensations of COR-56 |
+| `moments` | `[f32; 4]` | The number of samples, the number of invalid samples, and the two values of COR-56 for the variance |
+
+This is 252 bytes for each pixel with up to four wavelengths, or 332 bytes with more, so a large film can exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
+
+COR-41. The surface data of the first hit is available through the debug channels, and the `shadow` shader is the only place that adds sampled light. A shading stage that receives the total light at a point (PRP-28) can be inserted after `shadow`, with a buffer in place of the direct addition to `radiance`. `M1` has no such stage.
+
+### 9.3. Random Numbers
+
+COR-42. Random numbers come from the hash `pcg4d` [JARZYNSKI2020] of the pixel index, the sample index, a dimension, and the seed. The generator has no state, so a pixel gives the same result for any region, order, or cancellation.
+
+Each call gives four `u32` values, and a floating-point number uses the upper 24 bits of one, so it is always below 1.
+
+Dimension 0 is for the camera and the wavelengths. Each depth has four more: the BSDF, the choice of a light, the sample on that light, and Russian roulette. A film position is uniform within the pixel, which is a box filter. The numbers are independent, and sequences with less noise can replace them behind the same function.
+
+### 9.4. Material
+
+COR-43. The renderer translates these node definitions into one OpenPBR parameter record:
+
+| Definition | Translation |
+| --- | --- |
+| `ND_open_pbr_surface_surfaceshader` | The inputs of the next table |
+| `UsdPreviewSurface` | `diffuseColor`, `metallic`, `roughness`, `ior`, `emissiveColor`, and `opacity` map to the OpenPBR input with the same meaning, with the defaults of UsdPreviewSurface |
+| `ND_checkerboard_color3` | The built-in texture of Section 10, only as the input of a base colour |
+
+| OpenPBR input | Use in `M1` |
+| --- | --- |
+| `base_weight`, `base_color`, `base_metalness` | Diffuse and metal lobes |
+| `specular_weight`, `specular_color`, `specular_roughness`, `specular_ior` | Specular lobe and metal edge colour |
+| `emission_luminance`, `emission_color` | Emission of the surface, in the unit of the lights |
+| `geometry_opacity` | The debug channel only |
+
+Any other definition, and any other input with a value that differs from its default, gives an `UnsupportedMaterial` error that lists every material, node, and input concerned. The path tracer also returns it for an opacity below 1 and for a `specular_ior` below 1. An ignored input would give a wrong image without a message.
+
+`MaterialOverride::Default` replaces every material, so a user can still render the shapes and the lights of such a scene.
+
+The default material, for a slot with `None`, is OpenPBR with the default of every input.
+
+COR-44. The lobes are written in Slang over `IColor`, from the OpenPBR specification. PRP-17 proposes this instead of Adobe's `openpbr-bsdf`. The code of Adobe uses one three-component vector type for colours and directions and addresses three channels by number, so it cannot carry $N$ wavelengths without a fork. It can be the reference of a comparison in the RGB build (`COQ-2`).
+
+The model has these parts:
+
+- The specular lobe is a GGX microfacet reflection, sampled from the distribution of visible normals. The Fresnel term is that of a dielectric, or the metal model of OpenPBR.
+- The diffuse lobe scales a Lambertian lobe by the light that the specular lobe does not reflect, as COR-74 defines.
+- `sample` picks a lobe with the probability that COR-75 defines, and `pdf` returns the sum over the three lobes with the same probabilities. A microfacet direction below the surface is a rejected sample (COR-36).
+- The microfacet width is at least $10^{-3}$, so no lobe of `M1` is a perfect mirror.
+- `specular_weight` acts on the dielectric and the metal lobe as COR-76 defines.
+
+These are approximations of the material model, not of light transport. The scaling of the diffuse lobe replaces the layering of OpenPBR, and the single-scattering microfacet lobe of a metal loses energy at high roughness. Coat, fuzz, thin film, transmission, subsurface scattering, anisotropy, and diffuse roughness come later.
+
+COR-76. For the dielectric lobe, `specular_weight` $w_s$ changes the index of refraction $\eta$ to $\eta'$, as in OpenPBR 1.1.2. $F_s$ is the reflectance at normal incidence before that change:
+
+$$F_s = \left(\frac{1 - \eta}{1 + \eta}\right)^2, \quad \varepsilon = \mathrm{sgn}(\eta - 1) \sqrt{w_s F_s}, \quad \eta' = \frac{1 + \varepsilon}{1 - \varepsilon}$$
+
+The weight is clamped to the range 0 to $1 / F_s$. The shader clamps the product $w_s F_s$ to the range 0 to 1, which is the same and needs no division when $F_s$ is 0. At the upper clamp $\eta'$ is infinite, and the Fresnel term is its limit, 1.
+
+For the metal lobe, `specular_weight` multiplies the whole Fresnel term, and the product is clamped to the range 0 to 1 for each wavelength. The lobe then never reflects more light than arrives, so energy stays conserved at a weight above 1.
+
+COR-74. Let $E(\mu)$ be the directional albedo of the dielectric specular lobe, which is the fraction of light that the lobe reflects for a direction with the cosine $\mu$. With the diffuse albedo $\rho$ and the cosines $\mu_o$ and $\mu_i$ of the outgoing and incoming directions, the diffuse lobe is:
+
+$$f_d = \frac{\rho}{\pi} \, \frac{(1 - E(\mu_o)) \, (1 - E(\mu_i))}{2 \int_0^1 (1 - E(\mu)) \, \mu \, d\mu}$$
+
+The lobe is reciprocal, and with $\rho = 1$ the diffuse and specular lobes together reflect all light. A scaling by the Fresnel term of a smooth surface alone would darken rough white objects at grazing angles, because it ignores the light that the rough lobe loses there. The diffuse lobe is zero where the denominator is zero, which happens at roughness 0 with a Fresnel term of 1.
+
+$E$ is taken without `specular_color`. It depends on $\mu$, the roughness, and the index $\eta'$ of COR-76, in the form $t = (\eta' - 1) / (\eta' + 1)$. For an index of 1 or more, $t$ is the $\varepsilon$ of COR-76, so the shader does not compute it from $\eta'$.
+
+The table has 64 entries in $\sqrt{\mu}$, 64 in the roughness, and 32 in $t^{1/4}$, each evenly spaced from 0 to 1. The square root puts more entries at grazing angles, where $E$ changes fastest. The fourth root puts more entries just above an index of 1, where the Fresnel term at grazing angles jumps and even spacing in $t$ fails. The entries at $\mu = 0$ hold the limit for small $\mu$, and those at $t = 1$ hold the albedo of the lobe with a Fresnel term of 1.
+
+The shader interpolates linearly along the three axes. A second table holds the integral in the denominator, computed from the interpolated $E$ and interpolated along the other two axes, so the diffuse lobe matches the first table exactly. The white albedo then differs from 1 only by the interpolation error of $E$. For $\mu$ below 0.01 that error can exceed the tolerance of COR-69, which is a known limit.
+
+The tables are the same for every process and take seconds to compute, so the crate ships them as data. The first one has 512 KiB. A `just` recipe generates both by numerical integration over the visible normals of the lobe, with the same bound on the microfacet width as the kernel. A test recomputes a sample of the entries.
+
+COR-75. `sample` picks one of the three lobes with a probability proportional to its weight. In the table, $B$ is `base_metalness`, $\kappa_j$ is `specular_color`, and $\rho_j$ is the diffuse albedo. $R_{m,j}$ is the metal Fresnel term after `specular_weight` and the clamp of COR-76. The means are over the wavelengths $\lambda_j$ of the path.
+
+| Lobe | Weight |
+| --- | --- |
+| Metal | $\mathrm{mean}_j(B \, \max(R_{m,j}(\mu_o), 0.01))$, or 0 when `specular_weight` is 0 |
+| Dielectric specular | $\mathrm{mean}_j((1 - B) \, \kappa_j \, E(\mu_o))$ |
+| Diffuse | $\mathrm{mean}_j((1 - B) \, \rho_j \, (1 - E(\mu_o)))$ |
+
+Each weight is divided by the sum of the three. The density of the material is the sum of the densities of the three lobes, each multiplied by its probability. When the sum of the weights is zero, the sample is rejected.
+
+$R_{m,j}(\mu_o)$ is only an estimate of the albedo of the metal lobe. Its error affects the noise and not the expected image.
+
+The lower bound of 0.01 keeps the metal weight above zero unless `base_metalness` or `specular_weight` is 0. A lobe that can reflect at any angle needs a selection probability above zero, because otherwise light that only BSDF sampling finds is lost.
+
+### 9.5. Lights and Combined Weights
+
+COR-45. The renderer supports the light shapes of the scene model:
+
+| Shape | Sampling | Size factor for `Normalization::BySize` |
+| --- | --- | --- |
+| Sphere | Uniform over the cone of directions that the sphere covers | The world-space area |
+| Rectangle | Uniform over the area, converted to solid angle | The world-space area |
+| Distant | Uniform over a cone with half the angle of the light | See below |
+| Dome | Section 9.6 | 1 |
+
+For a distant light with the half angle $\theta$, UsdLux gives the factor $\pi \sin^2 \theta$ up to $\pi / 2$, and $\pi (2 - \sin^2 \theta)$ above it [USDLUX]. A distant light of angle 0 has the factor 1, and its emission is the irradiance on a surface that faces it. Only light sampling reaches such a light.
+
+A sphere light whose transform scales its axes differently gives an `UnsupportedLight` error, because the shape is then an ellipsoid. A sphere light emits outward only. For a point inside it, `sample` returns the value and the density zero, and a ray that starts there collects nothing from it.
+
+A rectangle emits on the side to which $M^{-T} (0, 0, -1)$ points, where $M$ is the linear part of its transform. This is the side of the local -Z axis under a mirrored transform too, for the reason in COR-16. For a point behind the rectangle or in its plane, `sample` returns the density zero. The world-space area is $|M_x \times M_y| \, w \, h$ for the first two columns of $M$, the width $w$, and the height $h$.
+
+Lights are visible to every ray, and they neither block nor scatter light. A ray passes through a sphere or a rectangle in front of the nearest surface and collects its emission on the side that emits. Shadow rays ignore the shapes for the same reason, so both techniques of COR-46 estimate the same image.
+
+`intersect` tests every light for each ray, so the cost grows with the number of lights, and more than 1,024 lights give `SceneTooLarge`. `M5` covers many lights.
+
+COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. The density $p_l$ is the product of `choicePdf` and `pdf` for the light. The balance heuristic combines light sampling with BSDF sampling and with the wavelengths of COR-29. A light sample in the direction $\omega$ adds this, where $\beta$ and $r$ are the values before the scattering, $f_j$ includes the cosine, and $p_k$ is the density of the BSDF for $\lambda_k$:
+
+$$\frac{\beta_j \, f_j(\omega) \, L_j / p_l(\omega)}{\mathrm{mean}_k \left( r_k \, (p_l(\omega) + p_k(\omega)) / p_l(\omega) \right)}$$
+
+For a sample with `isDelta`, no BSDF sample can find the light, so the term has no $p_k$. With the probability $P_c$ of `choicePdf` and the irradiance $H_j$, it is:
+
+$$\frac{\beta_j \, f_j(\omega) \, H_j}{P_c \, \mathrm{mean}_k (r_k)}$$
+
+When the density of a light sample is zero, `shade` adds nothing. This covers a point inside a sphere light, and a rectangle seen from behind or edge-on. It is not an invalid sample.
+
+After a BSDF sample, the path stores $s_k = r_k / p_0(\omega)$ and updates $\beta$ and $r$. When the ray then meets a light, it adds this with the updated values:
+
+$$\frac{\beta_j \, L_j}{\mathrm{mean}_k \left( r_k + s_k \, p_l(\omega) \right)}$$
+
+The value $s$ is zero for camera rays and after a delta event of the BSDF. An emissive mesh is not in the list of lights, so only BSDF samples find it, with $p_l = 0$. The result is unbiased and noisy for small emissive meshes.
+
+COR-47. Russian roulette starts at the fourth interaction. A path survives with the probability $q = \min(0.95, \max_j \beta_j / \mathrm{mean}(r))$, and its $\beta$ is divided by $q$. The probability is the same for every wavelength of the path, so $r$ does not change.
+
+### 9.6. Dome Light
+
+COR-48. The owner decided that `M1` has a dome light (`DEC-24`), and the details here are a proposal. The dome light is `LightShape::Dome` of the scene model, whose image convention SCN-73 states.
+
+For a direction $d$ in the local space of the light, the position in the image, with $v = 0$ at the top row, is:
+
+$$u = \frac{1}{2} - \frac{\mathrm{atan2}(d_x, d_z)}{2 \pi}, \quad v = \frac{\mathrm{atan2}\left(\sqrt{d_x^2 + d_z^2}, d_y\right)}{\pi}$$
+
+The arc cosine of $d_y$ is the same angle, but near the poles its rounding error in `f32` can exceed the height of a texel.
+
+The linear part of the transform has to be a rotation or a reflection with a uniform scale. Any other gives `UnsupportedLight`, because it would change the solid angle of each pixel. The reader includes the up axis of the stage in the transform, so it needs no code here.
+
+COR-49. The renderer reads the image from the bytes of `Image`, as OpenEXR or Radiance HDR, which it recognizes by the first bytes. These rules apply:
+
+- The size comes from the header, and an image above 16,384 by 8,192 pixels is an `InvalidImage` error before any pixel is decoded.
+- A pixel that is not finite is an `InvalidImage` error that gives the count and the first position. The integral of such an image has no value.
+- A negative component becomes 0, and a `Warning` gives the count, because filtering often leaves small negative values in such images.
+- The values are linear Rec. 709. An EXR file that declares other primaries, or has no channels `R`, `G`, and `B`, is an `InvalidImage` error.
+
+COR-50. `slango` 1.0.0 has no floating-point textures, so `domeTexels` is a storage buffer with one `[f32; 4]` for each pixel, and the shader filters it bilinearly. The filter wraps horizontally and clamps at the top and bottom. The largest allowed image needs 2 GiB, and its distribution another 0.5 GiB. Only `light.slang` reads the buffer, so a float texture can replace it later.
+
+COR-51. In the RGB build a texel holds its RGB value. In the spectral build it holds the three coefficients and the scale $2 c_{\max}$ of COR-34, without the illuminant. The shader evaluates the spectrum of each of the four texels and then filters the results, because an interpolated coefficient gives a different colour. The emission of the light supplies the illuminant, so the light at $\lambda$ is the product of the filtered result and the illuminant.
+
+Fitting each pixel would be slow, so the renderer first builds a table of coefficients, once for each process, and interpolates linearly in it. The largest component of $c / (2 c_{\max})$ is always $1/2$, so the table covers three faces of a cube, one for each component that can be the largest, with 33 by 33 entries for each face. It is used only for dome images, whose colours therefore have a small interpolation error in the spectral build.
+
+COR-52. The dome is sampled by texel, and then uniformly in solid angle inside the texel. The weight of a texel is the integral of the bilinearly filtered luminance over its area in the image, times its solid angle. This integral is a fixed blend of the 3 by 3 texels centred on it.
+
+Bilinear filtering spreads a bright texel into its neighbours. A weight from the texel alone would give a black neighbour the probability zero although it emits, so light sampling would miss that light. With the blend, a texel has weight zero only when the filtered image is zero across the whole texel.
+
+The density is constant in a texel and the radiance is not. This adds noise but no bias, because the estimate divides the filtered radiance by the density that `sample` used. A column interval $\Delta\phi$ and the polar angles $\theta_1$ and $\theta_2$ of a row give the solid angle and the density:
+
+$$\Omega = 2 \, \Delta\phi \, \sin\frac{\theta_1 + \theta_2}{2} \, \sin\frac{\theta_2 - \theta_1}{2}, \quad p(\omega) = \frac{P(\mathrm{row}) \, P(\mathrm{column} \mid \mathrm{row})}{\Omega}$$
+
+To sample the polar angle, the shader draws $\zeta$ uniformly between $\sin^2(\theta_1 / 2)$ and $\sin^2(\theta_2 / 2)$ and sets $d_y = 1 - 2 \zeta$ and $\sin\theta = 2 \sqrt{\zeta (1 - \zeta)}$. This is uniform in solid angle. Both formulas avoid a difference of two cosines, which loses its digits near the poles.
+
+COR-53. The probabilities are stored as cumulative sums of `u32` integers with the total $2^{31}$, one array for the rows and one for each row. `sample` searches them with a random integer, and `pdf` takes the difference of two neighbouring entries. Both use the same integers, so rounding of the probabilities cannot make them disagree (PRP-15).
+
+A texel with a positive weight has at least one unit. `sample` returns the density of the texel that it selected. A sampled direction within the rounding error of an edge can fall into the next texel, for which `pdf` returns another density. With the formulas of COR-48 and COR-52 this error is a small fraction of a texel in every row, also at the poles.
+
+A dome without an image, or with an image that is black everywhere, is sampled uniformly over the sphere.
+
+COR-54. A small, bright sun in the image is found by light sampling with the right probability, so diffuse and rough surfaces converge. Paths that reach the sun only after several reflections stay noisy. The renderer does not clamp such samples, because clamping adds bias.
+
+A file in 16-bit floating point cannot hold more than 65,504, so the sun of such a file can be darker than the real one, and the renderer cannot detect it.
+
+### 9.7. Numerical Care
+
+COR-55. The position of a hit is interpolated from the points of the triangle, because the error of a position computed from the length of the ray grows with the distance. A new ray starts at an offset along the geometric normal, on the side into which it leaves, with the method of Waechter and Binder [WAECHTER2019]. A shadow ray to a sphere or a rectangle ends slightly before the light.
+
+A scattered direction that lies on different sides of the shading and the geometric normal has the value zero. The solid angle of a small cone is computed as $4 \pi \sin^2(\theta / 2)$, because $1 - \cos\theta$ loses its digits.
+
+COR-56. `accumulate` replaces a sample that is not finite with zero and counts it (PRP-11). The image stays usable, but the lost samples bias it. Every render counts its invalid samples and gives a `Warning` with their number, whether or not the caller asks for the channel `invalid` of COR-22.
+
+`accumulate` also updates the mean $a$ of the luminance $y$ and the sum $Q$ of its squared deviations with the update of Welford, for the sample number $i$:
+
+$$a_i = a_{i-1} + \frac{y_i - a_{i-1}}{i}, \quad Q_i = Q_{i-1} + (y_i - a_{i-1}) \, (y_i - a_i)$$
+
+Both additions are compensated as in COR-19. The compensation corrects each next addition, and is not collected and added at the end, because every update reads the current mean. The two unused components of `accumulation` hold it.
+
+The channel `variance` is $Q_i / (i (i - 1))$, and positive infinity for one sample. The difference between a mean of squares and a squared mean would lose its digits in `f32` and could be negative.
+
+### 9.8. Bias
+
+COR-57. This table lists every choice of the path tracer that changes the expected image:
+
+| Choice | Effect |
+| --- | --- |
+| `max_depth`, 8 by default | Light from longer paths is missing |
+| Ray offsets and shortened shadow rays | Light can leak or be lost at details smaller than the offset |
+| Shading normals | Light is lost where the shading and geometric normals disagree |
+| Replacing invalid samples | Light is lost, and the count is reported |
+| `f32` sums | Rounding, within the bound of COR-19 for any number of samples |
+| Finite precision of the random numbers | Directions come from a finite set |
+| Densities at the edges of dome texels | Within the rounding error of an edge, `sample` and `pdf` can use different texels (COR-53), so the MIS weights there do not add up to 1 |
+
+Apart from these effects, the wavelengths, light sampling, MIS, and Russian roulette add no bias. The fitted spectra, colour matching functions, and lobes of COR-44 define the model that is rendered.
+
+## 10. User Nodes
+
+COR-58. A texture in `M1` is a Slang type that implements this interface:
+
+```slang
+public struct TextureInputs
+{
+    SpectrumRecord color1;
+    SpectrumRecord color2;
+    float2 tiling;
+    float2 offset;
+}
+
+public interface ITexture
+{
+    static C evaluate<C : IColor>(TextureInputs inputs, SurfacePoint point, C.Domain domain);
+}
+```
+
+This illustration shows a complete node file:
+
+```slang
+import soma.texture;
+
+public struct Stripes : ITexture
+{
+    public static C evaluate<C : IColor>(TextureInputs inputs, SurfacePoint point, C.Domain domain)
+    {
+        float position = point.uv.x * inputs.tiling.x + inputs.offset.x;
+        bool first = frac(position) < 0.5;
+        if (first)
+            return C.evaluate(inputs.color1, domain);
+        return C.evaluate(inputs.color2, domain);
+    }
+}
+```
+
+The interface is generic over the colour type, so one node file works in both colour builds.
+
+COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
+
+```rust
+pub struct NodeFile { /* private */ }
+impl NodeFile {
+    pub fn new(path: impl AsRef<Path>, type_name: &str) -> Result<Self>;
+}
+
+pub struct NodeLibrary { /* private */ }
+impl NodeLibrary {
+    pub fn new() -> Self;
+    pub fn replace(&mut self, definition: &str, file: NodeFile) -> Result<()>;
+    pub fn check(&self, color: ColorMode) -> Result<()>;
+}
+```
+
+`replace` accepts only `ND_checkerboard_color3` in `M1`, and any other name is an `UnknownNode` error. A replacement receives the inputs of the original node. It applies to every material, because the link-time type is one for each kernel.
+
+This answers `OPQ-3` for `M1` alone: a node library is one Slang file and a type name. New node names, inputs that a node declares itself, several textures in one scene, and a library of many files wait for `M2`, which can use dynamic dispatch when slang-rust offers it.
+
+COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII letters, digits, and underscores. It resolves the path to an absolute one, and rejects a path that is not UTF-8 or that contains a quotation mark, a backslash, or a control character. Both go into the generated source, so another value could add code to the wrapper or break it.
+
+COR-61. `NodeLibrary::check` compiles in three steps with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. `Render::new` runs the same steps first, with the kernels that it needs and the `ShaderFiles` of its context:
+
+1. It compiles the node file alone. An error gives the text of Slang unchanged, with its file, line, and column.
+2. It compiles a small module that exports the named type as `ITexture`. An error means that the type is missing, misspelled, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message, such as ``the file `stripes.slang` has no public type `Stripes` that implements `ITexture` ``.
+3. It compiles the path tracing kernel with the node for the colour build that `color` selects, and the debug kernel with the node for `Rgb`, the only colour type of that kernel. An error here gives the lines that name the user's file first, and the full text through `Error::shader_log`.
+
+Without a node file, only the third step runs, with the built-in texture.
+
+The kinds are `InvalidNode` for these steps and `Shader` for a failure without a node file, which is a defect of the renderer. `slang-compiler` returns diagnostics as text only, so the renderer finds the user's lines by the path in them. When no line matches, it shows the whole text.
+
+## 11. Image Output
+
+COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers.
+
+One part was chosen over one part for each layer, because all layers have the same size. The file has attributes for the version of the renderer, the samples, the seed, the colour build, and the number of wavelengths.
+
+COR-63. `write_png` writes an 8-bit preview. It multiplies the image by $2^e$ for the exposure $e$, clamps it, and applies the sRGB transfer function. A data channel is mapped for the preview: normals from -1 to 1 onto 0 to 1, identifiers to a random colour each, and other values from their smallest to their largest finite value. The EXR file never contains mapped values.
+
+COR-64. Both functions write to a temporary file in the target directory and rename it, so a failed write leaves an existing file as it was.
+
+## 12. Command-Line Tool
+
+### 12.1. Commands
+
+COR-65. `soma` has three subcommands. These commands illustrate their use:
+
+```sh
+soma devices
+soma check /tmp/scenes/room.usda --node ND_checkerboard_color3=/tmp/nodes/stripes.slang:Stripes
+soma render /tmp/scenes/room.usda --output /tmp/room.exr --samples 256 --aov depth,normal-shading
+soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view instance --preview /tmp/ids.png
+```
+
+- `devices` prints one adapter name on each line of standard output.
+- `check` reads the scene, translates its materials and lights, decodes a dome image, and compiles the kernels with the node files (COR-61). It needs no GPU and writes no image.
+- `render` renders one image.
+
+These options apply to `check` and `render`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--time CODE` | The default time | The time code to read |
+| `--lenient` | Off, which is strict | Use `Strictness::Lenient` in the reader. It does not affect errors of the renderer |
+| `--asset-root DIR` | None | Another asset root. It can be repeated |
+| `--node NAME=FILE:TYPE` | None | Replace a built-in node |
+| `--default-material` | Off | Replace every material with the default one |
+| `--color rgb\|spectral` | `spectral` | The colour build |
+| `--wavelengths N` | 4 | Wavelengths of a path in the spectral build |
+
+These options apply to `render` only:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--output FILE` | Required | The EXR file |
+| `--preview FILE` | None | An additional PNG file |
+| `--exposure STOPS` | 0 | Exposure of the preview |
+| `--camera NAME` | The only camera | The prim path of a camera. It is required when the scene has several |
+| `--resolution WxH` | `1280x720` | The size of the image |
+| `--region X,Y,W,H` | The whole image | The part to render |
+| `--kernel path\|debug` | `path` | The kernel |
+| `--view NAME` | `solid` | What the debug kernel shows: `solid`, `wireframe`, `occlusion`, or a channel |
+| `--solid-color NAME` | `material` | The colouring of the solid view, also behind a wireframe: `material`, `object`, `random`, or `texture` |
+| `--wireframe-over solid\|none` | `solid` | Whether the wireframe lies over the solid view or stands alone |
+| `--occlusion-distance X` | A tenth of the diagonal of the scene | The length of the rays of `occlusion`, in scene units |
+| `--aov NAMES` | None | Channels of COR-22 to add, separated by commas |
+| `--samples N` | 64 | Samples for each pixel |
+| `--seed N` | 0 | Seed of the random numbers |
+| `--max-depth N` | 8 | Surface interactions of a path |
+| `--adapter TEXT` | The default adapter | Part of an adapter name |
+
+An option of another kernel or view, `--samples` with a debug channel, or `--wavelengths` with `--color rgb`, is a usage error, so the tool ignores no option silently.
+
+### 12.2. Output and Exit Status
+
+COR-66. Results go to standard output, and progress, warnings, and errors go to standard error. On a terminal, one line shows the samples, the time, and the estimate of the time left. Otherwise a line appears at most every ten seconds.
+
+An error prints its message, its sources, and each diagnostic with its file and position.
+
+The first interrupt from the keyboard cancels the pass, writes the image of the samples so far, and exits. A second one ends the process at once.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | Success, including a run with warnings |
+| 1 | The scene, a material, a light, or a node file has an error, or the scene is too large (`SceneTooLarge`) |
+| 2 | The command line is wrong, or its values give an `InvalidRenderTarget` error |
+| 3 | No suitable GPU, not enough GPU memory, or a failure of the GPU |
+| 4 | An output file cannot be written |
+| 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
+| 130 | Interrupted. The image exists if at least one pass was complete |
+
+## 13. Errors
+
+COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those of SCN-30:
+
+| `ErrorKind` | Condition |
+| --- | --- |
+| `NoGpu` | No adapter matches |
+| `GpuUnsupported` | The adapter lacks a feature that the renderer needs |
+| `OutOfGpuMemory` | An allocation failed (COR-11) |
+| `GpuFailure` | Any other failure of the GPU layer (COR-12) |
+| `SceneTooLarge` | A limit of COR-14 or COR-45 |
+| `InvalidRenderTarget` | An unknown camera, a setting outside its range, or a diagnostic with the debug kernel |
+| `NoCompletePass` | An image is read before the first complete pass (COR-20) |
+| `UnsupportedMaterial` | COR-43 |
+| `InvalidMaterial` | COR-33 and COR-34 |
+| `UnsupportedLight` | COR-45 and COR-48 |
+| `InvalidImage` | COR-49 |
+| `UnknownNode`, `InvalidNode` | COR-59 to COR-61 |
+| `Shader` | A shader of the renderer does not compile |
+| `Output` | An image file cannot be written |
+
+The source of an error holds its text in a private type, so no type of `slango` becomes part of the API.
+
+## 14. Tests
+
+COR-68. A test that needs a GPU is in a module named `gpu`, whose tests have names that start with `gpu_`. The default profile of nextest leaves them out through its filter, and a profile named `gpu` selects them.
+
+`just test-gpu` runs that profile on the owner's machine before each merge (`DEC-22`). It fails when no GPU exists, so a missing driver does not look like success. `just update-golden-images` regenerates the reference images (TEST-14 of `docs/rust-coding-standards.md`).
+
+These layers run in CI, without a GPU:
+
+| Layer | Oracle | What it catches |
+| --- | --- | --- |
+| Albedo tables | A sample of the entries, computed again (COR-74) | Shipped data that no longer matches the lobe |
+| Spectra and film constants | Integration on a finer grid in independent code | A fit that misses its RGB value, and a wrong white point |
+| Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input ignored silently |
+| Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
+| Node files | Snapshots of the messages | An error that names the wrapper instead of the user's file |
+| Compiling every kernel | Slang, for both colour builds | A kernel that compiles with one colour type only |
+| Image files | Reading back what was written | Wrong channel names, types, or bits |
+| Command-line tool | Snapshots of the output and the exit status | Changed messages and codes |
+
+These layers run on a GPU, in both colour builds where a kernel carries light:
+
+| Layer | Oracle | What it catches |
+| --- | --- | --- |
+| Debug channels | A ray caster on the CPU, written for the tests | A ray query whose hit or distance differs from the reference beyond a tolerance, and a wrong transform, index, or normal, including mirrored instances |
+| `sample` against `pdf` | A chi-squared test of the histogram of directions, with a bin of its own for the rejected samples of the microfacet lobe, which point below the surface. The integral of the density and the share of that bin add up to 1 | A mismatch in a BSDF, a light, or the dome |
+| Furnace | The known radiance of a constant environment | Energy that a BSDF creates, and wrong weights |
+| Analytic scenes | The irradiance of a sphere, rectangle, and distant light on a diffuse plane | A wrong unit, area, or density |
+| One technique at a time | Agreement within the statistical error between light sampling, BSDF sampling, and both | Wrong MIS weights |
+| Golden images | Committed images with a tolerance | Any other change |
+
+COR-69. The furnace test uses a distant light of 360 degrees, which covers every direction. A white diffuse surface then returns the radiance of the light, both without a specular lobe and with an untinted one at any roughness. Every other material returns at most that.
+
+Both comparisons allow a tolerance of 0.005 of the radiance of the light, which includes the interpolation error of COR-74. They use only hits whose cosine $\mu$ is at least 0.01.
+
+COR-70. The spectral build has these tests of its own:
+
+- A constant reflectance under D65 renders with equal RGB components. An emission with equal energy at every wavelength is not neutral in this working space. Its expected chromaticity is computed from the functions of COR-30, whose fit moves it from (1/3, 1/3) by about 0.0003.
+- An RGB reflectance and an RGB emission return to the same RGB value through the whole renderer, within a tolerance.
+- A metameric pair of tabulated reflectances looks alike under D65 and different under a blackbody of low temperature.
+- Images with 1, 4, and 8 wavelengths agree within their statistical error, including one with the dispersive dielectric of the tests.
+- A scene of diffuse surfaces under direct light agrees between the two colour builds in two cases: coloured surfaces under a light with a neutral colour and no colour temperature, and neutral surfaces under a coloured light whose RGB value has no negative component. A coloured light on a coloured surface differs, and so do several reflections between coloured surfaces, because a product of spectra is not a product of RGB values.
+
+COR-71. The dome light has these tests:
+
+- A dome without an image, and one with a constant image, give the image of the furnace test.
+- The test of `sample` against `pdf` uses an image with one bright texel among black ones, texels at both poles, and texels at the seam between the left and right edges.
+- One bright texel lights the side of an object that faces it, for each axis, for a rotated dome, and for a scene in which Z is up. The expected direction is written by hand from the convention of SCN-73, not computed with the code under test.
+
+## 15. Open Questions
+
+| Label | Question | Needed by |
+| --- | --- | --- |
+| `COQ-2` | Does Adobe's `openpbr-bsdf` compile to SPIR-V through `slango`, so that it can check the lobes in the RGB build? | Step 8 of Section 16 |
+| `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | Step 6 of Section 16 |
+| `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
+| `COQ-5` | How does CI keep the built Slang library between runs (Section 18)? | Step 1 of Section 16 |
+| `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | Step 6 of Section 16 |
+
+## 16. Order of Implementation
+
+COR-72. Each step leaves `just check` passing and ends with a result that a person can look at or a test that did not exist before:
+
+1. Add the dependencies, `GpuContext`, the wrapper, and `soma devices`. A test runs a compute shader whose types come from a node file. This step also settles whether a wrapper can use a `ParameterBlock` whose type an imported module declares, which is untested.
+2. Upload points, triangles, and instances. `soma render` writes `depth` and `normal-geometric` of a USD scene to an EXR file.
+3. Add the other geometry channels, the identifiers, the regions, and the PNG preview.
+4. Add the translation of materials, `Checker`, the material channels, and the views.
+5. Add node files with their messages, and `soma check`.
+6. Add both colour types with the tests of COR-70 that need no light transport.
+7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, and the diagnostics, tested by the furnace.
+8. Add the specular and metal lobes, with the tables of COR-74 and the recipe that generates them.
+9. Add the dome light.
+10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.
+
+`M1` leaves out these parts beyond those that the sections above name: depth of field, motion blur, image textures on surfaces, opacity in the path tracer, denoising, rendering on several GPUs, updating a scene in place, and continuing a render from a file.
+
+## 17. Security Considerations
+
+A node file is code that the user chose to run (PRP-27). Slang can import any file that the user can read, and `slango` adds no bounds checks, so a faulty node can read or write outside a buffer on the GPU. A scene file cannot name a node file, and the renderer never derives a path of Slang code from a scene.
+
+The directory of COR-6 is readable and writable only by the user. Another user could otherwise replace a kernel between its writing and its compilation.
+
+## 18. Operational Considerations
+
+`slango` builds Slang from source on the first build in a target directory. That needs `git`, CMake 3.22 or newer, Ninja, a C++20 compiler, Python 3, libclang, and network access. No option selects a prebuilt library, and `cargo check` and Clippy need the native build too.
+
+Each CI job builds the workspace in a target directory of its own, with a time limit of 60 minutes. Without a cache, every job repeats the native build, which can take a large part of that limit. The change of step 1 installs the tools in every job and settles `COQ-5`.
+
+A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
+
+The process can abort when a C++ exception escapes from Slang or slang-rhi. The tool cannot catch this, so it prints no message of its own.
+
+## 19. References
+
+- [CIE-D65] CIE, metadata of the data set for the standard illuminant D65, <https://files.cie.co.at/Publications-datasets/CIE_std_illum_D65.csv_metadata_v2.json>.
+- [JAKOB2019] Jakob and Hanika, "A Low-Dimensional Function Space for Efficient Spectral Upsampling", Computer Graphics Forum 38(2), 2019, <https://rgl.epfl.ch/publications/Jakob2019Spectral>.
+- [JARZYNSKI2020] Jarzynski and Olano, "Hash Functions for GPU Rendering", Journal of Computer Graphics Techniques 9(3), 2020, <https://jcgt.org/published/0009/03/02/>.
+- [MITSUBA3] Mitsuba 3, the file `include/mitsuba/core/spectrum.h`, <https://github.com/mitsuba-renderer/mitsuba3>.
+- [PBRT4] pbrt-v4, the file `src/pbrt/util/spectrum.cpp`, under Apache-2.0, <https://github.com/mmp/pbrt-v4>.
+- [RGB2SPEC] The reference code of [JAKOB2019], <https://github.com/mitsuba-renderer/rgb2spec>.
+- [USDLUX] OpenUSD, the schema UsdLux, attribute `inputs:normalize` of `LightAPI`, <https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/release/pxr/usd/usdLux/schema.usda>.
+- [VEACH1997] Veach, "Robust Monte Carlo Methods for Light Transport Simulation", Ph.D. dissertation, 1997, <https://graphics.stanford.edu/papers/veach_thesis/>.
+- [WAECHTER2019] Waechter and Binder, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing Gems, 2019, <https://research.nvidia.com/publication/2019-03_fast-and-robust-method-avoiding-self-intersection>.
+- [WILKIE2014] Wilkie et al., "Hero Wavelength Spectral Sampling", Computer Graphics Forum, 2014, <https://cgg.mff.cuni.cz/publications/hero-wavelength-spectral-sampling/>.
+- [WYMAN2013] Wyman, Sloan, and Shirley, `Simple Analytic Approximations to the CIE XYZ Color Matching Functions`, Journal of Computer Graphics Techniques 2(2), 2013, <https://jcgt.org/published/0002/02/01/>.

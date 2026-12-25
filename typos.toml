@@ -1,7 +1,15 @@
 [default]
-# The full name of a cited author, whose surname typos would report.
-extend-ignore-re = ["Rob Ede"]
+# Cited author names, MaterialX node definition names and a misspelled page name in a cited address, which typos would flag.
+extend-ignore-re = [
+    "Rob Ede",
+    '\bND_[A-Za-z0-9_]+\b',
+    '\bPlanetaryEnvrionment\b',
+]
+
+[default.extend-words]
+metalness = "metalness"
 
 [default.extend-identifiers]
 # A fragment of the shell name pattern in the shebang checks.
 ba = "ba"
+MIS = "MIS"

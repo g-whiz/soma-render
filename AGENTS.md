@@ -25,7 +25,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
    A continuous integration (CI) workflow MUST verify the SHA-256 checksum of every file that its own steps download, when upstream publishes one, and MUST stop before it uses a file whose checksum differs, because a tampered file runs with the permissions of the job. A workflow pins every action to a full commit SHA and grants its token read access only.
 8. **Every action is a `just` recipe.** Every command, build step, and check is a recipe with a help comment in the root `justfile`, which is one flat file with `[group]` attributes and no `just` modules. The agent invokes no script under `scripts/` directly when a recipe wraps it. Every shell script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and all shell is `shellcheck`-clean.
 9. **No attribution.** No commit, pull request, issue, or file contains a generated-by line, a `Co-Authored-By` trailer, or a link to an agent session.
-10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`, which the first research document creates. The agent writes a README only when the owner asks for one.
+10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`. The agent writes a README only when the owner asks for one.
 11. **Work in a worktree.** Files change only in a git worktree under `.worktrees/`, never in the main checkout. Branches are named `feature/<short-description>`, lowercase and hyphenated. The agent commits and pushes its branch without asking, opens no pull request, and never force-pushes.
 
     The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. Once GPU tests exist, the agent also waits until they pass as `DEC-22` of `docs/design/architecture.md` requires. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
@@ -37,9 +37,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-24, the workspace holds one crate, `soma-render`, an unpublished library with crate documentation, a `VERSION` constant, and one test. It has no renderer code and no dependencies. The checks, the git hooks, the CI workflow, and the architecture and roadmap documents exist.
+As of 2026-12-25, the workspace holds one crate, `soma-render`, an unpublished library with crate documentation, a `VERSION` constant, and one test. It has no renderer code and no dependencies. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
-These do not exist: a README, a design document of a component, a research document, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -50,6 +50,9 @@ A change that alters what exists updates this section in the same short form, wi
 | `crates/` | One directory for each crate of the workspace |
 | `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |
 | `docs/design/roadmap.md` | The milestones and the Octane parity track |
+| `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |
+| `docs/design/rendering-core.md` | The design of the kernels, colour, user nodes, image output, and the command-line tool |
+| `docs/research/octane-inventory.md` | The features of Octane and their proposed treatment |
 | `docs/writing-documentation.md` | The writing guide, for documents and API documentation |
 | `docs/avoiding-claudelish.md` | The habits of machine-written prose to avoid |
 | `docs/writing-readmes.md` | The rules for a README, once the project has one |
@@ -66,7 +69,7 @@ Each crate with integration tests has one test binary, `tests/<suite>/main.rs` (
 
 - The crates build on stable Rust only, in edition 2024 with Cargo resolver 3.
 - The minimum supported Rust version (MSRV) is 1.99, which `rust-version` in the root `Cargo.toml` declares.
-- Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n` is a proposal, and the agent MUST NOT present it as decided, because the owner has not approved it.
+- Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n`, and a paragraph labelled `COR-n` in `docs/design/rendering-core.md` or `SCN-n` in `docs/design/scene-and-usd.md`, is a proposal unless it cites a `DEC` label, and the agent MUST NOT present it as decided, because the owner has not approved it.
 - `just` runs every command, and CI runs the same recipes on Linux.
 - CI installs the latest version of each tool.
 - Nothing is published without the owner's explicit go-ahead.
