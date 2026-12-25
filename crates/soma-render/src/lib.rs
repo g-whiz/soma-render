@@ -54,9 +54,11 @@
 //!
 //! # Platform support
 //!
-//! The scene model behaves the same on every platform with the Rust standard
-//! library. The module [`gpu`] is tested on Linux with Vulkan, on a GPU with
-//! ray queries.
+//! The crate builds only on Linux with the GNU C library and on x86-64 Windows
+//! with the Microsoft toolchain, and it cannot be cross-compiled, because these
+//! are limits of its dependency `slango`. They apply to a program that uses
+//! only the scene model too. The crate is tested on Linux, and its module
+//! [`gpu`] with Vulkan on a GPU with ray queries.
 //!
 //! # Slang
 //!

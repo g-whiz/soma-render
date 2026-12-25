@@ -12,7 +12,9 @@ fn devices_without_a_driver_reports_that_no_gpu_was_found() {
     assert_eq!(output.stdout, b"");
     assert_eq!(
         errors.lines().next(),
-        Some("error: cannot list the GPUs: no GPU with a driver was found")
+        Some(
+            "error: cannot list the GPUs: no GPU was found, or the driver of the GPU does not load"
+        )
     );
 }
 
@@ -25,8 +27,8 @@ mod gpu {
         let names = String::from_utf8(output.stdout).unwrap();
 
         assert_eq!(output.status.code(), Some(0));
-        assert!(names.lines().count() > 0);
-        assert!(names.lines().all(|name| !name.trim().is_empty()), "{names}");
+        let expected = soma_render::gpu::adapter_names().unwrap().join("\n") + "\n";
+        assert_eq!(names, expected);
         assert_eq!(output.stderr, b"");
     }
 }

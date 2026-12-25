@@ -1,0 +1,30 @@
+//! Crate documentation.
+
+/// A crate-private struct.
+/// Its second line is not reported again.
+#[derive(Debug)]
+pub(crate) struct Restricted {
+    /// A crate-private field.
+    pub(super) field: u32,
+    /// A field without a visibility, which the check leaves out.
+    other: u32,
+}
+
+/// A private function.
+fn private() {}
+
+/// A private function with qualifiers.
+const unsafe extern "C" fn qualified() {}
+
+/// A private constant.
+const LIMIT: u32 = 1;
+
+/// A private module.
+mod inner {
+    /// A function that is visible in one module.
+    pub(in crate::inner) fn nested() {}
+}
+
+/// A private function after an attribute that holds an item: `fn`.
+#[expect(dead_code, reason = "pub fn {")]
+fn attributed() {}

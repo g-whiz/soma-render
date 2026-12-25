@@ -42,15 +42,7 @@ fn exit_status(kind: ErrorKind) -> u8 {
         ErrorKind::NoGpu | ErrorKind::GpuUnsupported | ErrorKind::GpuFailure => 3,
         ErrorKind::TemporaryFiles => 4,
         ErrorKind::Shader => 5,
-        ErrorKind::InvalidValue
-        | ErrorKind::InvalidTopology
-        | ErrorKind::InvalidGraph
-        | ErrorKind::MaterialCountMismatch
-        | ErrorKind::UnknownIdentifier
-        | ErrorKind::StillReferenced
-        | ErrorKind::TooLarge
-        | ErrorKind::InvalidNode
-        | _ => 1,
+        _ => 1,
     }
 }
 
@@ -73,21 +65,39 @@ impl StdError for Failure {
 }
 
 fn main() -> ExitCode {
-    let result = match Arguments::parse().command {
-        Command::Devices => devices(),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    match run() {
+        Ok(status) => status,
         Err(failure) => {
             #[expect(
                 let_underscore_drop,
                 clippy::let_underscore_must_use,
                 reason = "a failed write to standard error has no other stream to be reported on"
             )]
-            let _ = report(&failure);
+            let _ = report(&mut io::stderr().lock(), &failure);
             ExitCode::from(failure.exit_status())
         }
     }
+}
+
+fn run() -> Result<ExitCode, Failure> {
+    let arguments = match Arguments::try_parse() {
+        Ok(arguments) => arguments,
+        Err(message) => return print_message(&message),
+    };
+    match arguments.command {
+        Command::Devices => devices()?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_message(message: &clap::Error) -> Result<ExitCode, Failure> {
+    let printed = message.print().and_then(|()| io::stdout().flush());
+    if !message.use_stderr() {
+        printed.map_err(Failure::Output)?;
+    }
+    Ok(ExitCode::from(
+        u8::try_from(message.exit_code()).unwrap_or(2),
+    ))
 }
 
 fn devices() -> Result<(), Failure> {
@@ -99,8 +109,7 @@ fn devices() -> Result<(), Failure> {
     output.flush().map_err(Failure::Output)
 }
 
-fn report(failure: &Failure) -> io::Result<()> {
-    let mut output = io::stderr().lock();
+fn report(output: &mut impl io::Write, failure: &Failure) -> io::Result<()> {
     writeln!(output, "error: {failure}")?;
     let mut source = failure.source();
     while let Some(error) = source {
@@ -116,7 +125,7 @@ mod tests {
 
     use soma_render::ErrorKind;
 
-    use super::{Failure, exit_status};
+    use super::{Failure, exit_status, report};
 
     #[test]
     fn exit_status_tells_the_causes_of_a_failure_apart() {
@@ -139,5 +148,21 @@ mod tests {
         }
         let output = Failure::Output(io::Error::other("the disk is full"));
         assert_eq!(output.exit_status(), 4);
+    }
+
+    #[test]
+    fn report_prints_every_cause_on_a_line_of_its_own() {
+        let mut output = Vec::new();
+        let disk = Failure::Output(io::Error::other("the disk is full"));
+        let nested = Failure::Output(io::Error::other(disk));
+
+        report(&mut output, &nested).unwrap();
+
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "error: cannot write to standard output\n\
+             caused by: cannot write to standard output\n\
+             caused by: the disk is full\n"
+        );
     }
 }

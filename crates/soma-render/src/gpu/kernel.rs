@@ -1,10 +1,13 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::error::Error as StdError;
 use std::path::Path;
 
 use slango::Module;
 use tempfile::TempDir;
 
 use super::GpuContext;
-use crate::node::{NodeFile, importable_path};
+use crate::node::{NodeFile, UNIMPORTABLE, importable_path};
 use crate::{Error, ErrorKind, Result};
 
 const WRITE: &str = "write the shaders to a temporary directory";
@@ -42,9 +45,7 @@ impl ShaderFiles {
             return Err(Error::new(
                 ErrorKind::TemporaryFiles,
                 WRITE,
-                format!(
-                    "the path {shown:?} is not UTF-8 or contains a quotation mark, a backslash, or a control character"
-                ),
+                format!("the path {shown:?} {UNIMPORTABLE}"),
             ));
         }
         let directory = private_directory(&parent).map_err(failed)?;
@@ -72,29 +73,56 @@ fn private_directory(parent: &Path) -> std::io::Result<TempDir> {
     builder.tempdir_in(parent)
 }
 
-/// The part of a wrapper that belongs to one kernel.
 pub(crate) struct KernelSource {
-    /// The name of the file of the kernel in the package of the renderer.
     pub(crate) file: &'static str,
-    /// The parameter blocks and the entry points, which only the module that
-    /// a program loads can declare.
     pub(crate) body: &'static str,
 }
 
-/// A module of the GPU with the text of the node file that it was compiled
-/// from.
-pub(super) struct Loaded {
+struct Loaded<T> {
     node_text: Option<Vec<u8>>,
-    module: Module,
+    module: T,
+}
+
+pub(super) struct KernelCache<T> {
+    loaded: RefCell<HashMap<String, Loaded<T>>>,
+}
+
+impl<T: Clone> KernelCache<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            loaded: RefCell::default(),
+        }
+    }
+
+    fn get_or_compile(
+        &self,
+        source: String,
+        texture: Option<&NodeFile>,
+        compile: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
+        let node_text = texture.map(NodeFile::read).transpose()?;
+        if let Some(loaded) = self.loaded.borrow().get(&source)
+            && loaded.node_text == node_text
+        {
+            return Ok(loaded.module.clone());
+        }
+        let module = compile(&source)?;
+        let unchanged = texture
+            .map(NodeFile::read)
+            .transpose()
+            .is_ok_and(|text| text == node_text);
+        if unchanged {
+            let loaded = Loaded {
+                node_text,
+                module: module.clone(),
+            };
+            self.loaded.borrow_mut().insert(source, loaded);
+        }
+        Ok(module)
+    }
 }
 
 impl GpuContext {
-    /// Returns the compiled `kernel` with the texture of the node file
-    /// `texture`, or with the default texture of the kernel.
-    ///
-    /// The context compiles again only when the text of the node file has
-    /// changed. It does not notice a change of a file that the node file
-    /// imports.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "only tests have a kernel to load")
@@ -105,33 +133,14 @@ impl GpuContext {
         texture: Option<&NodeFile>,
     ) -> Result<Module> {
         let source = wrapper(self.files.directory(), kernel, texture);
-        let node_text = texture.map(NodeFile::read).transpose()?;
-        if let Some(loaded) = self.kernels.borrow().get(&source)
-            && loaded.node_text == node_text
-        {
-            return Ok(loaded.module.clone());
-        }
-        let module = self
-            .device
-            .load_module_from_source("soma_wrapper", &source)
-            .map_err(|error| load_error(kernel, texture, &error))?;
-        let loaded = Loaded {
-            node_text,
-            module: module.clone(),
-        };
-        self.kernels.borrow_mut().insert(source, loaded);
-        Ok(module)
+        self.kernels.get_or_compile(source, texture, |source| {
+            self.device
+                .load_module_from_source("soma_wrapper", source)
+                .map_err(|error| load_error(kernel, texture, &error))
+        })
     }
 }
 
-/// Returns the source of the module that joins `kernel` with `texture`.
-///
-/// It imports the kernel by its absolute path, because Slang looks for a
-/// relative one in the working directory of the process first.
-///
-/// The kernel comes before the node file, and the files of the renderer
-/// import each other as `soma.name`. Slang then knows them by that name when
-/// it reads the node file, and does not search beside the node file for them.
 fn wrapper(directory: &Path, kernel: &KernelSource, texture: Option<&NodeFile>) -> String {
     let package = directory.join(PACKAGE);
     let kernel_file = package.join(kernel.file);
@@ -152,16 +161,24 @@ fn wrapper(directory: &Path, kernel: &KernelSource, texture: Option<&NodeFile>) 
 }
 
 fn load_error(kernel: &KernelSource, texture: Option<&NodeFile>, error: &slango::Error) -> Error {
-    let file = kernel.file;
-    let (kind, detail) = match (error.kind(), texture) {
-        (slango::ErrorKind::Backend, _) => (
-            ErrorKind::GpuFailure,
-            format!("the GPU does not take `{file}`"),
-        ),
+    let from_driver = error.diagnostics().is_empty() && error.source().is_some();
+    let (kind, detail) = load_failure(error.kind(), from_driver, kernel.file, texture);
+    Error::new(kind, LOAD, detail).caused_by(error)
+}
+
+fn load_failure(
+    kind: slango::ErrorKind,
+    from_driver: bool,
+    file: &str,
+    texture: Option<&NodeFile>,
+) -> (ErrorKind, String) {
+    match (kind, texture) {
         (slango::ErrorKind::Unsupported, _) => (
             ErrorKind::GpuUnsupported,
             format!("the GPU lacks a feature that `{file}` needs"),
         ),
+        (slango::ErrorKind::Backend, _) => refused(file),
+        (slango::ErrorKind::Compile, _) if from_driver => refused(file),
         (_, Some(node)) => (
             ErrorKind::InvalidNode,
             format!(
@@ -171,8 +188,14 @@ fn load_error(kernel: &KernelSource, texture: Option<&NodeFile>, error: &slango:
             ),
         ),
         (_, None) => (ErrorKind::Shader, format!("`{file}` does not compile")),
-    };
-    Error::new(kind, LOAD, detail).caused_by(error)
+    }
+}
+
+fn refused(file: &str) -> (ErrorKind, String) {
+    (
+        ErrorKind::GpuFailure,
+        format!("the GPU does not take `{file}`"),
+    )
 }
 
 #[cfg(test)]
@@ -184,7 +207,7 @@ mod tests {
     use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
     use tempfile::TempDir;
 
-    use super::{KernelSource, PACKAGE, SOURCES, ShaderFiles, wrapper};
+    use super::{KernelCache, KernelSource, PACKAGE, SOURCES, ShaderFiles, load_failure, wrapper};
     use crate::ErrorKind;
     use crate::node::NodeFile;
 
@@ -392,6 +415,81 @@ void probe(uint3 thread : SV_DispatchThreadID)
             if let Err(error) = compile(&global, &files, &source) {
                 panic!("{name}: {error}");
             }
+        }
+    }
+
+    #[test]
+    fn get_or_compile_keeps_a_kernel_until_the_node_file_changes() {
+        let (_directory, path) = write_node("stripes.slang", "a");
+        let node = NodeFile::new(&path, "Stripes").unwrap();
+        let cache = KernelCache::new();
+        let load = |module| {
+            cache
+                .get_or_compile("source".into(), Some(&node), |_| Ok(module))
+                .unwrap()
+        };
+
+        assert_eq!(load(1), 1);
+        assert_eq!(load(2), 1);
+        std::fs::write(&path, "b").unwrap();
+        assert_eq!(load(3), 3);
+        assert_eq!(load(4), 3);
+    }
+
+    #[test]
+    fn get_or_compile_does_not_keep_a_kernel_when_the_node_file_changed_meanwhile() {
+        let (_directory, path) = write_node("stripes.slang", "a");
+        let node = NodeFile::new(&path, "Stripes").unwrap();
+        let cache = KernelCache::new();
+        let load = |module, during: &dyn Fn()| {
+            cache
+                .get_or_compile("source".into(), Some(&node), |_| {
+                    during();
+                    Ok(module)
+                })
+                .unwrap()
+        };
+
+        assert_eq!(load(1, &|| std::fs::write(&path, "b").unwrap()), 1);
+        std::fs::write(&path, "a").unwrap();
+        assert_eq!(load(2, &|| std::fs::remove_file(&path).unwrap()), 2);
+        std::fs::write(&path, "a").unwrap();
+        assert_eq!(load(3, &|| {}), 3);
+        assert_eq!(load(4, &|| {}), 3);
+    }
+
+    #[test]
+    fn load_failure_tells_the_gpu_the_node_file_and_the_renderer_apart() {
+        use slango::ErrorKind::{Backend, Compile, Unsupported};
+
+        let node = NodeFile::new(Path::new("/tmp/stripes.slang"), "Stripes").unwrap();
+        for (kind, from_driver, with_node, without) in [
+            (Backend, true, ErrorKind::GpuFailure, ErrorKind::GpuFailure),
+            (Backend, false, ErrorKind::GpuFailure, ErrorKind::GpuFailure),
+            (Compile, true, ErrorKind::GpuFailure, ErrorKind::GpuFailure),
+            (Compile, false, ErrorKind::InvalidNode, ErrorKind::Shader),
+            (
+                Unsupported,
+                true,
+                ErrorKind::GpuUnsupported,
+                ErrorKind::GpuUnsupported,
+            ),
+            (
+                Unsupported,
+                false,
+                ErrorKind::GpuUnsupported,
+                ErrorKind::GpuUnsupported,
+            ),
+        ] {
+            let shown = format!("{kind:?} {from_driver}");
+            let (found, detail) = load_failure(kind, from_driver, "probe.slang", Some(&node));
+            assert_eq!(found, with_node, "{shown}");
+            assert!(detail.contains("probe.slang"), "{detail}");
+            assert_eq!(
+                load_failure(kind, from_driver, "probe.slang", None).0,
+                without,
+                "{shown}"
+            );
         }
     }
 

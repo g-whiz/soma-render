@@ -4,12 +4,11 @@
 //! because creating one can take seconds. [`adapter_names`] lists the GPUs to
 //! choose from, and [`GpuOptions`] says which one to use.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::error::Error as StdError;
 use std::fmt;
 use std::marker::PhantomData;
 
-use slango::{AdapterSelection, Device, DeviceOptions, DeviceType, RayTracingSupport};
+use slango::{AdapterSelection, Device, DeviceOptions, DeviceType};
 
 use crate::{Error, ErrorKind, Result};
 
@@ -17,6 +16,9 @@ mod kernel;
 
 const CREATE: &str = "create the GPU context";
 const LIST: &str = "list the GPUs";
+
+const NONE_FOUND: &str = "no GPU was found, or the driver of the GPU does not load";
+const UNLISTED: &str = "the graphics library failed";
 
 /// The options with which [`GpuContext::new`] chooses a GPU.
 ///
@@ -70,7 +72,7 @@ pub struct GpuOptions {
 /// ```
 pub struct GpuContext {
     device: Device,
-    kernels: RefCell<HashMap<String, kernel::Loaded>>,
+    kernels: kernel::KernelCache<slango::Module>,
     files: kernel::ShaderFiles,
     thread_bound: PhantomData<*const ()>,
 }
@@ -89,13 +91,14 @@ impl GpuContext {
     /// Returns an [`Error`] of one of these kinds:
     ///
     /// - [`ErrorKind::NoGpu`] when no name of a GPU contains
-    ///   [`GpuOptions::adapter`], or when the machine has no GPU with a
-    ///   driver.
+    ///   [`GpuOptions::adapter`], or when no GPU is found, because the machine
+    ///   has none or because its driver does not load.
     /// - [`ErrorKind::GpuUnsupported`] when the GPU has no acceleration
     ///   structures or no ray queries.
     /// - [`ErrorKind::TemporaryFiles`] when the shaders cannot be written to a
     ///   temporary directory.
-    /// - [`ErrorKind::GpuFailure`] when the driver fails in another way.
+    /// - [`ErrorKind::GpuFailure`] when the driver finds the GPU and cannot
+    ///   connect to it, or fails in another way.
     pub fn new(options: &GpuOptions) -> Result<Self> {
         let files = kernel::ShaderFiles::new()?;
         let adapter = options
@@ -107,16 +110,15 @@ impl GpuContext {
             .with_search_path(files.directory());
         let device = Device::new(&device_options)
             .map_err(|error| creation_error(options.adapter.as_deref(), &error))?;
-        if let Some(feature) = missing_feature(device.ray_tracing_support()) {
-            return Err(Error::new(
-                ErrorKind::GpuUnsupported,
-                CREATE,
-                format!("the GPU `{}` has no {feature}", device.adapter_name()),
-            ));
-        }
+        let support = device.ray_tracing_support();
+        check_features(
+            device.adapter_name(),
+            support.acceleration_structures(),
+            support.ray_queries(),
+        )?;
         Ok(Self {
             device,
-            kernels: RefCell::default(),
+            kernels: kernel::KernelCache::new(),
             files,
             thread_bound: PhantomData,
         })
@@ -160,62 +162,218 @@ impl fmt::Debug for GpuContext {
 ///
 /// # Errors
 ///
-/// Returns an [`Error`] of the kind [`ErrorKind::NoGpu`] when the machine has
-/// no GPU with a driver.
+/// Returns an [`Error`] of one of these kinds:
+///
+/// - [`ErrorKind::NoGpu`] when no GPU is found, because the machine has none
+///   or because its driver does not load. The two cases look the same here.
+/// - [`ErrorKind::GpuFailure`] when the graphics library cannot list the GPUs.
 pub fn adapter_names() -> Result<Vec<String>> {
-    let none = || Error::new(ErrorKind::NoGpu, LIST, "no GPU with a driver was found");
-    let names =
-        Device::adapter_names(DeviceType::Platform).map_err(|error| none().caused_by(&error))?;
+    require_names(Device::adapter_names(DeviceType::Platform))
+}
+
+fn require_names<E: StdError + 'static>(
+    listed: std::result::Result<Vec<String>, E>,
+) -> Result<Vec<String>> {
+    let names = listed
+        .map_err(|error| Error::new(ErrorKind::GpuFailure, LIST, UNLISTED).caused_by(&error))?;
     if names.is_empty() {
-        return Err(none());
+        return Err(Error::new(ErrorKind::NoGpu, LIST, NONE_FOUND));
     }
     Ok(names)
 }
 
 fn creation_error(adapter: Option<&str>, error: &slango::Error) -> Error {
-    let (kind, detail) = match (error.kind(), adapter) {
-        (slango::ErrorKind::NoAdapter, Some(name)) => {
-            (ErrorKind::NoGpu, format!("no GPU matches `{name}`"))
+    let listed = Device::adapter_names(DeviceType::Platform).ok();
+    let (kind, detail) = creation_failure(error.kind(), adapter, listed.as_deref());
+    Error::new(kind, CREATE, detail).caused_by(error)
+}
+
+fn creation_failure(
+    kind: slango::ErrorKind,
+    adapter: Option<&str>,
+    listed: Option<&[String]>,
+) -> (ErrorKind, String) {
+    match (kind, listed, adapter) {
+        (slango::ErrorKind::NoAdapter, None, _) => (ErrorKind::GpuFailure, UNLISTED.to_owned()),
+        (slango::ErrorKind::NoAdapter, Some([]), _) => (ErrorKind::NoGpu, NONE_FOUND.to_owned()),
+        (slango::ErrorKind::NoAdapter, Some(names), Some(wanted))
+            if !names.iter().any(|name| name.contains(wanted)) =>
+        {
+            (ErrorKind::NoGpu, format!("no GPU matches `{wanted}`"))
         }
-        (slango::ErrorKind::NoAdapter, None) => (
-            ErrorKind::NoGpu,
-            "no GPU with a driver was found".to_owned(),
-        ),
         _ => (
             ErrorKind::GpuFailure,
             "the driver refused the connection".to_owned(),
         ),
-    };
-    Error::new(kind, CREATE, detail).caused_by(error)
+    }
 }
 
-fn missing_feature(support: RayTracingSupport) -> Option<&'static str> {
-    if !support.acceleration_structures() {
-        Some("acceleration structures")
-    } else if !support.ray_queries() {
-        Some("ray queries")
+fn check_features(adapter: &str, acceleration_structures: bool, ray_queries: bool) -> Result<()> {
+    let missing = if !acceleration_structures {
+        "acceleration structures"
+    } else if !ray_queries {
+        "ray queries"
     } else {
-        None
-    }
+        return Ok(());
+    };
+    Err(Error::new(
+        ErrorKind::GpuUnsupported,
+        CREATE,
+        format!("the GPU `{adapter}` has no {missing}"),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use slango::RayTracingSupport;
+    use std::error::Error as StdError;
+    use std::io;
 
-    use super::missing_feature;
+    use super::{check_features, creation_failure, require_names};
+    use crate::ErrorKind;
 
     #[test]
-    fn missing_feature_names_what_a_gpu_without_ray_tracing_lacks() {
+    fn check_features_names_what_the_gpu_lacks() {
+        for (acceleration_structures, ray_queries, missing) in [
+            (false, false, "acceleration structures"),
+            (false, true, "acceleration structures"),
+            (true, false, "ray queries"),
+        ] {
+            let error =
+                check_features("Example", acceleration_structures, ray_queries).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::GpuUnsupported);
+            assert_eq!(
+                error.to_string(),
+                format!("cannot create the GPU context: the GPU `Example` has no {missing}")
+            );
+        }
+        check_features("Example", true, true).unwrap();
+    }
+
+    #[test]
+    fn require_names_tells_an_empty_list_from_a_failed_one() {
+        let names = vec!["Example".to_owned()];
         assert_eq!(
-            missing_feature(RayTracingSupport::default()),
-            Some("acceleration structures")
+            require_names(Ok::<_, io::Error>(names.clone())).unwrap(),
+            names
         );
+
+        let empty = require_names(Ok::<_, io::Error>(Vec::new())).unwrap_err();
+        assert_eq!(empty.kind(), ErrorKind::NoGpu);
+        assert_eq!(
+            empty.to_string(),
+            "cannot list the GPUs: no GPU was found, or the driver of the GPU does not load"
+        );
+
+        let failed = require_names(Err(io::Error::other("no instance"))).unwrap_err();
+        assert_eq!(failed.kind(), ErrorKind::GpuFailure);
+        assert_eq!(
+            failed.to_string(),
+            "cannot list the GPUs: the graphics library failed"
+        );
+        assert_eq!(failed.source().unwrap().to_string(), "no instance");
+    }
+
+    #[test]
+    fn creation_failure_blames_the_driver_only_for_a_gpu_that_is_listed() {
+        const NO_GPU: &str = "no GPU was found, or the driver of the GPU does not load";
+        const REFUSED: &str = "the driver refused the connection";
+        const FAILED: &str = "the graphics library failed";
+
+        let names = ["Example 4070".to_owned(), "llvmpipe".to_owned()];
+        let no_adapter = slango::ErrorKind::NoAdapter;
+        let request = slango::ErrorKind::DeviceRequest;
+        for (error, adapter, listed, kind, detail) in [
+            (no_adapter, None, None, ErrorKind::GpuFailure, FAILED),
+            (
+                no_adapter,
+                Some("4070"),
+                None,
+                ErrorKind::GpuFailure,
+                FAILED,
+            ),
+            (
+                no_adapter,
+                None,
+                Some(&names[..0]),
+                ErrorKind::NoGpu,
+                NO_GPU,
+            ),
+            (
+                no_adapter,
+                Some("4070"),
+                Some(&names[..0]),
+                ErrorKind::NoGpu,
+                NO_GPU,
+            ),
+            (
+                no_adapter,
+                Some("4090"),
+                Some(&names[..]),
+                ErrorKind::NoGpu,
+                "no GPU matches `4090`",
+            ),
+            (
+                no_adapter,
+                Some("4070"),
+                Some(&names[..]),
+                ErrorKind::GpuFailure,
+                REFUSED,
+            ),
+            (
+                no_adapter,
+                None,
+                Some(&names[..]),
+                ErrorKind::GpuFailure,
+                REFUSED,
+            ),
+            (
+                request,
+                None,
+                Some(&names[..]),
+                ErrorKind::GpuFailure,
+                REFUSED,
+            ),
+        ] {
+            assert_eq!(
+                creation_failure(error, adapter, listed),
+                (kind, detail.to_owned()),
+                "{error:?} {adapter:?} {listed:?}"
+            );
+        }
     }
 
     mod gpu {
+        use slang_rhi::{AdapterType, DeviceType};
+
         use crate::ErrorKind;
         use crate::gpu::{GpuContext, GpuOptions, adapter_names};
+
+        #[test]
+        fn gpu_new_uses_hardware_unless_software_is_allowed() {
+            const ALLOW: &str = "SOMA_ALLOW_SOFTWARE_GPU";
+
+            let context = GpuContext::new(&GpuOptions::default()).unwrap();
+            let name = context.adapter_name();
+            let api = if cfg!(windows) {
+                DeviceType::D3d12
+            } else {
+                DeviceType::Vulkan
+            };
+            let software = slang_rhi::adapters(api)
+                .unwrap()
+                .iter()
+                .find(|adapter| adapter.name() == name)
+                .unwrap()
+                .adapter_type()
+                == AdapterType::Software;
+
+            let kind = if software { "software renderer" } else { "GPU" };
+            println!("the GPU tests run on the {kind} `{name}`");
+            assert!(
+                !software || std::env::var_os(ALLOW).is_some_and(|value| value == "1"),
+                "`{name}` is a software renderer, so these tests do not cover a GPU. Set {ALLOW}=1 to accept that"
+            );
+        }
 
         #[test]
         fn gpu_new_uses_the_adapter_with_a_matching_name() {

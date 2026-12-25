@@ -1,0 +1,34 @@
+//! Crate documentation.
+
+/// A public trait.
+pub trait Shape {
+    /// A method, which is as public as its trait.
+    fn area(&self) -> f64;
+}
+
+/// A public enum.
+#[derive(Debug)]
+pub enum Kind {
+    /// A variant.
+    First,
+}
+
+/// Help text that a derive macro reads.
+#[derive(Parser)]
+struct Arguments {
+    /// The help text of an argument.
+    name: String,
+}
+
+/// Reads a byte.
+///
+/// # Safety
+///
+/// `pointer` points to a byte.
+unsafe fn read(pointer: *const u8) -> u8 {
+    // SAFETY: the caller keeps the contract.
+    unsafe { *pointer }
+}
+
+/// A public function with qualifiers.
+pub const unsafe extern "C" fn qualified() {}

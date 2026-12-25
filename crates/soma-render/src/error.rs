@@ -25,8 +25,8 @@ pub enum ErrorKind {
     StillReferenced,
     /// A count or a new identifier does not fit in a [`u32`].
     TooLarge,
-    /// No graphics processing unit (GPU) matches the request, or the machine
-    /// has no driver for one.
+    /// No graphics processing unit (GPU) matches the request, or none was
+    /// found, because the machine has none or because its driver does not load.
     NoGpu,
     /// The GPU lacks a feature that the renderer needs.
     GpuUnsupported,

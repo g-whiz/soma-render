@@ -74,7 +74,7 @@ Each crate with integration tests has one test binary, `tests/<suite>/main.rs` (
 - The minimum supported Rust version (MSRV) is 1.99, which `rust-version` in the root `Cargo.toml` declares.
 - Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n`, and a paragraph labelled `COR-n` in `docs/design/rendering-core.md` or `SCN-n` in `docs/design/scene-and-usd.md`, is a proposal unless it cites a `DEC` label, and the agent MUST NOT present it as decided, because the owner has not approved it.
 - `just` runs every command, and CI runs the same recipes on Linux.
-- CI installs the latest version of each tool.
+- CI installs the latest version of each tool, except for the `apt` packages that build Slang, whose versions come from the Ubuntu archive.
 - Nothing is published without the owner's explicit go-ahead.
 
 Section 4 of the coding standard governs the lints and the tools.
@@ -94,7 +94,7 @@ Run `just hooks-install` once in each clone. It installs the git hooks.
 
 Run `just check` before every merge. It needs network access, because `cargo deny` fetches the advisory database. `just fmt` formats Rust and TOML files, and `just --list` shows the narrower recipes. `just check` leaves out `check-features`, `check-msrv`, and `coverage`, which CI runs.
 
-`just test-gpu` runs the GPU tests that Hard Rule 11 requires, and it needs a machine with a GPU. Section 18 of `docs/design/rendering-core.md` lists the tools that the first build needs.
+`just test-gpu` runs the GPU tests that Hard Rule 11 requires, and it needs a hardware GPU. Section 18 of `docs/design/rendering-core.md` lists the tools that the first build needs.
 
 A checker and its fixtures change together. The recipe of its self-test, such as `just check-prose-self-test`, compares the findings on the fixtures with the expected ones.
 

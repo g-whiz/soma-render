@@ -22,7 +22,13 @@ comment that starts with four slashes, every block comment, including the
 block documentation forms /** */ and /*! */, and every comment of any kind
 that contains the word TODO or FIXME. Comments are found by reading Rust
 tokens, so text inside string, raw string, byte string, C string, and
-character literals is never reported. Documentation written as a
+character literals is never reported. Also reports a /// comment on an
+item that is certainly not public, unless the comment has a # Safety
+heading: anything with a restricted visibility, such as pub(crate), and a
+function, constant, static, type alias, trait, or module without pub that
+is outside every brace. It leaves out private structs and enums, because a
+derive macro can turn their comments into help text, and everything
+without pub inside braces, which can be a method of a public trait. Documentation written as a
 #[doc = ...] attribute is a literal, not a comment, so it is not read.
 Generated files are checked like any other file.
 With no files, checks every .rs file in the git repository that contains
@@ -31,6 +37,9 @@ to its root. Prints one path:line: message line per finding. Exits 1 if
 there are findings, and 2 if a file cannot be read, is not valid UTF-8,
 or the setup is broken, after checking every readable file."""
 
+SAFETY_HEADING = re.compile(r"^///\s*#+\s+Safety\s*$", re.MULTILINE)
+QUALIFIERS = {"async", "const", "extern", "safe", "unsafe"}
+ITEMS = {"const", "fn", "mod", "static", "trait", "type"}
 MARKER = re.compile(r"\b(TODO|FIXME)\b")
 SAFETY = "// SAFETY:"
 
@@ -51,8 +60,55 @@ def block_message(token):
     return "block comment, which is neither API documentation nor a safety comment"
 
 
-def check_source(shown, source):
+def private_item(source, index, depth):
+    tokens = source.tokens
+    while index < len(tokens):
+        token = tokens[index]
+        if token.kind == "comment":
+            index += 1
+        elif rust_lexer.is_punct(source, token, "#"):
+            after = rust_lexer.skip_attribute(source, index, False)
+            if after is None:
+                return False
+            index = after
+        else:
+            break
+    words = [source.text[token.start:token.end] for token in tokens[index:index + 6]]
+    if words[:2] == ["pub", "("]:
+        return True
+    if depth:
+        return False
+    for word in words:
+        if word in ITEMS:
+            return True
+        if word not in QUALIFIERS and not word.startswith('"'):
+            return False
+    return False
+
+
+def private_documentation(source):
     findings = []
+    depth = 0
+    index = 0
+    tokens = source.tokens
+    while index < len(tokens):
+        token = tokens[index]
+        if token.kind == "punct":
+            depth += {"{": 1, "}": -1}.get(source.text[token.start], 0)
+        if token.doc != "outer" or token.style != "line":
+            index += 1
+            continue
+        first = token
+        while index < len(tokens) and tokens[index].doc == "outer" and tokens[index].style == "line":
+            index += 1
+        body = source.text[first.start:tokens[index - 1].end]
+        if private_item(source, index, depth) and not SAFETY_HEADING.search(body):
+            findings.append((source.line(first.start), "documentation comment on an item that is not public"))
+    return findings
+
+
+def check_source(shown, source):
+    findings = private_documentation(source)
     text = source.text
     previous = None
     in_safety = False

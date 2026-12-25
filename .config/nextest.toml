@@ -4,3 +4,8 @@ default-filter = "not test(/(^|::)gpu::gpu_/)"
 
 [profile.gpu]
 default-filter = "test(/(^|::)gpu::gpu_/)"
+
+[[profile.gpu.overrides]]
+filter = "test(=gpu::tests::gpu::gpu_new_uses_hardware_unless_software_is_allowed)"
+priority = 100
+success-output = "immediate"

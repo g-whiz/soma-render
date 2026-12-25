@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      BUILD_DIRECTORY: target
       CACHE_NAME: check
     steps:
       - &checkout
@@ -65,22 +66,41 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends cmake g++ libclang-dev ninja-build python3
       - &read-tool-versions
-        name: Read the versions of the tools that the cached build depends on
+        name: Read the versions of the tools and the crates that the build of Slang depends on
         id: tools
         run: |
           set -euo pipefail
-          versions="$(rustc --version --verbose; c++ --version; cmake --version; dpkg-query --show libclang-dev)"
+          tools="$(rustc --version --verbose && c++ --version && cmake --version && dpkg-query --show libclang-dev)"
+          crates="$(grep --after-context=1 '^name = "slang' Cargo.lock)"
+          versions="$(printf '%s\n' "${tools}" "${crates}")"
           printf '%s\n' "${versions}"
           printf 'hash=%s\n' "$(sha256sum <<<"${versions}" | cut --delimiter=' ' --fields=1)" >>"${GITHUB_OUTPUT}"
-      - &cache-target
-        name: Cache the Cargo target directory with the built Slang
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &restore-slang
+        name: Restore the built Slang
+        id: slang
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target
-          key: target-${{ env.CACHE_NAME }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: target-${{ env.CACHE_NAME }}-${{ steps.tools.outputs.hash }}-
+          path: |
+            ${{ env.BUILD_DIRECTORY }}/CACHEDIR.TAG
+            ${{ env.BUILD_DIRECTORY }}/slang-src
+          key: slang-${{ env.CACHE_NAME }}-${{ steps.tools.outputs.hash }}
       - name: Run just check
         run: just check
+      - &save-slang
+        name: Save the built Slang, unless its build did not finish
+        if: >-
+          always()
+          && steps.slang.outputs.cache-primary-key != ''
+          && steps.slang.outputs.cache-hit != 'true'
+          && hashFiles(format('{0}/CACHEDIR.TAG', env.BUILD_DIRECTORY)) != ''
+          && hashFiles(format('{0}/slang-src/slang-rhi-sys/*/stamp', env.BUILD_DIRECTORY)) != ''
+          && hashFiles(format('{0}/slang-src/slang-glslang-sys/*/stamp', env.BUILD_DIRECTORY)) != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.BUILD_DIRECTORY }}/CACHEDIR.TAG
+            ${{ env.BUILD_DIRECTORY }}/slang-src
+          key: ${{ steps.slang.outputs.cache-primary-key }}
 
   ci-only:
     name: Run ${{ matrix.recipe }} on Linux
@@ -91,6 +111,7 @@ jobs:
       matrix:
         recipe: [check-features, check-msrv]
     env:
+      BUILD_DIRECTORY: target
       CACHE_NAME: ${{ matrix.recipe }}
     steps:
       - *checkout
@@ -103,17 +124,19 @@ jobs:
           fallback: none
       - *install-slang-tools
       - *read-tool-versions
-      - *cache-target
+      - *restore-slang
       - name: Run the recipe
         env:
           RECIPE: ${{ matrix.recipe }}
         run: just "${RECIPE}"
+      - *save-slang
 
   coverage:
     name: Measure test coverage on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      BUILD_DIRECTORY: target/llvm-cov-target
       CACHE_NAME: coverage
     steps:
       - *checkout
@@ -126,9 +149,10 @@ jobs:
           fallback: none
       - *install-slang-tools
       - *read-tool-versions
-      - *cache-target
+      - *restore-slang
       - name: Write the coverage report
         run: just coverage
+      - *save-slang
       - name: Keep the coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

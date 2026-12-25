@@ -293,7 +293,14 @@ In other files, such as the `justfile`, scripts, and configuration files, the on
 
 An author MUST NOT write any other comment in Rust source, including a line comment that explains code, a `TODO`, or a `FIXME`. The compiler does not check a comment, so a stale comment contradicts the code, and an agent that reads both tends to trust the comment.
 
-Checked by: rustc `missing_docs` for API documentation on public items, `clippy::undocumented_unsafe_blocks` for safety comments, and `check-rust-comments` for the absence of other comments in Rust source. The comments in other files are a judgement rule.
+Checked by: rustc `missing_docs` for API documentation on public items, `clippy::undocumented_unsafe_blocks` for safety comments, and `check-rust-comments` for the absence of other comments in Rust source.
+
+Among the items that are not public, `check-rust-comments` reports a `///` comment without a `# Safety` heading only on these:
+
+- An item with a restricted visibility, such as `pub(crate)`.
+- A function, constant, static, type alias, trait, or module without `pub` that is outside every brace.
+
+For every other item that is not public, such as a private structure, and for the comments in other files, the rule is a judgement rule.
 
 ### 7.3. Shape of an Item's Documentation
 

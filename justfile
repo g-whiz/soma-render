@@ -212,7 +212,7 @@ check-doctest:
 test:
     CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile default --no-tests=warn
 
-# Run the tests that need a GPU, which the default tests leave out, failing when the machine has no GPU with a driver
+# Run the tests that need a GPU, which the default tests leave out, and print the adapter, failing without one or on a software renderer unless SOMA_ALLOW_SOFTWARE_GPU=1 is set
 [group('rust')]
 test-gpu:
     CARGO_BUILD_WARNINGS=deny cargo nextest run --workspace --all-features --profile gpu --no-tests=fail

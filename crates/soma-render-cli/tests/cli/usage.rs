@@ -19,3 +19,14 @@ fn soma_rejects_an_unknown_command() {
 fn devices_rejects_an_argument() {
     insta::assert_snapshot!(transcript(&soma(&["devices", "all"]).output().unwrap()));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn soma_help_reports_that_standard_output_is_full() {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = soma(&["--help"]).stdout(full).output().unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}

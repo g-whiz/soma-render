@@ -33,9 +33,7 @@ impl NodeFile {
             invalid(format!("the path {shown:?} has no absolute form")).caused_by(&error)
         })?;
         let Some(importable) = importable_path(&absolute) else {
-            return Err(invalid(format!(
-                "the path {shown:?} is not UTF-8 or contains a quotation mark, a backslash, or a control character"
-            )));
+            return Err(invalid(format!("the path {shown:?} {UNIMPORTABLE}")));
         };
         if absolute.extension().is_none_or(|it| it != "slang") {
             return Err(invalid(format!(
@@ -63,7 +61,9 @@ impl NodeFile {
     }
 }
 
-/// Returns `path` as text that a string literal of Slang can hold unchanged.
+pub(crate) const UNIMPORTABLE: &str =
+    "is not UTF-8 or contains a quotation mark, a backslash, or a control character";
+
 pub(crate) fn importable_path(path: &Path) -> Option<&str> {
     path.to_str().filter(|text| {
         !text

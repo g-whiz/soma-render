@@ -26,7 +26,7 @@ An agent that writes code reads the judgement rules in Appendix A, and then the 
 
 A reviewer also starts from Appendix A, and reads the full rule in Sections 4.4 to 13 when a finding needs it. Section 16 says what to do when a design question falls outside every rule.
 
-Code contains only the comments that Section 7.2 of the writing guide lists, which `scripts/check-rust-comments` enforces, and API documentation follows Section 7 of the writing guide. This document does not repeat those rules.
+Code contains only the comments that Section 7.2 of the writing guide lists, which `scripts/check-rust-comments` enforces in part, and API documentation follows Section 7 of the writing guide. This document does not repeat those rules.
 
 ### 1.3. Sources and Precedence
 
@@ -470,7 +470,7 @@ The configuration of the tools that need one exists in the repository: `deny.tom
 | `taplo` | Formatting and validity of Tom's Obvious Minimal Language (TOML) files | Run by the check |
 | `actionlint` | GitHub Actions workflow files | Run by the check |
 | `shellcheck` | Shell scripts, and the shell inside every recipe | Run by the check |
-| `scripts/check-rust-comments` | That Rust source holds no comment other than API documentation and safety comments (Section 7.2 of the writing guide) | Run by the check |
+| `scripts/check-rust-comments` | That Rust source holds no comment other than documentation and safety comments, and no `///` comment on the non-public items that Section 7.2 of the writing guide lists | Run by the check |
 | `scripts/check-doc-headings` | The names, levels, order, and uniqueness of the headings in item documentation (Section 7.3 of the writing guide) | Run by the check |
 | `scripts/check-doctest-attributes` | That no documentation code block is marked `ignore` (Section 7.5 of the writing guide) | Run by the check |
 | `scripts/check-feature-docs` | That the crate-level documentation of each library names every Cargo feature in its `# Features` section (Section 7.8 of the writing guide) | Run by the check |
@@ -510,7 +510,7 @@ The command for `cargo semver-checks` is chosen with the first release, because 
 
 The CI job `coverage` runs the `coverage` recipe on Linux and uploads the report as an artifact, which is the only result of the job. Every command of the check and of CI that runs nextest passes `--no-tests=warn`, because nextest otherwise fails a run that selects no test, and only a command-line option or an environment variable changes that.
 
-The recipe `test-gpu` runs outside the check and CI. It passes `--no-tests=fail`, so that a filter that selects no test does not look like success.
+The recipe `test-gpu` runs outside the check and CI. It passes `--no-tests=fail`, so that a filter that selects no test does not look like success. Section 14 of `docs/design/rendering-core.md` says when it accepts a software renderer.
 
 `cargo fmt --all` alone formats only the files that the module tree of each crate reaches, so it skips a file that a crate includes with `include!`. The file list after `--` makes rustfmt read every Rust file of the repository, including those. The recipes `fmt` and `check-fmt` compute the list, and each fails with its own message when `git ls-files` fails or lists no Rust file.
 
