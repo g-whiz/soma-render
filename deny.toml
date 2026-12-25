@@ -8,7 +8,7 @@ unused-ignored-advisory = "deny"
 ignore = []
 
 [licenses]
-allow = []
+allow = ["MIT"]
 exceptions = [{ crate = "soma-render", allow = ["GPL-3.0-or-later"] }]
 confidence-threshold = 0.8
 include-dev = true

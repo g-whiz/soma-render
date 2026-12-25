@@ -10,6 +10,9 @@ rust-version = "1.99"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/g-whiz/soma-render"
 
+[workspace.dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

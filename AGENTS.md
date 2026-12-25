@@ -37,7 +37,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-25, the workspace holds one crate, `soma-render`, an unpublished library with crate documentation, a `VERSION` constant, and one test. It has no renderer code and no dependencies. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+As of 2026-12-25, the workspace holds one crate, `soma-render`, an unpublished library with the scene model in its modules `math` and `scene`. It has no renderer code, and its only dependency is `proptest`, for tests. The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
 These do not exist: a README, a command-line tool, any Slang source, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
