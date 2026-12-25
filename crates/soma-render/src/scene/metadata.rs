@@ -1,5 +1,6 @@
-use super::check::{is_positive, require};
+use super::check::is_positive;
 use crate::Result;
+use crate::error::require;
 
 /// The units, the up axis, and the time line of a [`Scene`](super::Scene).
 ///

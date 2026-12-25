@@ -270,17 +270,20 @@ mod tests {
 
     #[test]
     fn color_matching_is_close_to_the_standard_observer() {
-        let tolerances = [2.0e-4_f64, 6.4e-5, 4.9e-4].map(f64::sqrt);
-        for (nm, expected) in [
-            (450.0, [0.3362, 0.0380, 1.7721]),
-            (500.0, [0.0049, 0.3230, 0.2720]),
-            (550.0, [0.4334, 0.9950, 0.0087]),
-            (600.0, [1.0622, 0.6310, 0.0008]),
-            (650.0, [0.2835, 0.1070, 0.0000]),
+        for (nm, expected, tolerances) in [
+            (400.0, [0.0143, 0.0004, 0.0679], [0.004, 0.002, 0.011]),
+            (420.0, [0.1344, 0.0040, 0.6456], [0.011, 0.003, 0.014]),
+            (450.0, [0.3362, 0.0380, 1.7721], [0.012, 0.007, 0.014]),
+            (480.0, [0.0956, 0.1390, 0.8130], [0.008, 0.001, 0.006]),
+            (500.0, [0.0049, 0.3230, 0.2720], [0.004, 0.008, 0.002]),
+            (520.0, [0.0633, 0.7100, 0.0782], [0.010, 0.005, 0.011]),
+            (550.0, [0.4334, 0.9950, 0.0087], [0.001, 0.001, 0.001]),
+            (600.0, [1.0622, 0.6310, 0.0008], [0.010, 0.005, 0.002]),
+            (650.0, [0.2835, 0.1070, 0.0000], [0.001, 0.005, 0.001]),
         ] {
             let actual = color_matching(nm);
             let errors = [0, 1, 2].map(|index| actual[index] - expected[index]);
-            println!("{nm} nm: errors {errors:.5?}, tolerances {tolerances:.5?}");
+            println!("{nm} nm: errors {errors:.5?}, tolerances {tolerances:?}");
             for (error, tolerance) in errors.into_iter().zip(tolerances) {
                 assert!(error.abs() <= tolerance, "{nm} nm: {actual:?}");
             }

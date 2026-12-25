@@ -40,8 +40,9 @@ pub struct Node {
     /// The name, which is unique in the graph.
     pub name: Arc<str>,
     /// The name of the `MaterialX` node definition that says what the node
-    /// computes, such as `ND_open_pbr_surface_surfaceshader`. `MaterialX` is an
-    /// open standard for describing materials.
+    /// computes, such as `ND_open_pbr_surface_surfaceshader`.
+    ///
+    /// `MaterialX` is an open standard for describing materials.
     pub definition: Arc<str>,
     /// The inputs that the graph sets, by name.
     pub inputs: BTreeMap<Arc<str>, Input>,

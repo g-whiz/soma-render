@@ -16,7 +16,7 @@
 
 mod camera;
 mod change;
-pub(crate) mod check;
+mod check;
 mod edit;
 mod id;
 mod light;

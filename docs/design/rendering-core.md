@@ -632,7 +632,9 @@ The tables are the same for every process and slow to compute, so the crate ship
 
 In the first table $\mu$ changes fastest, then the roughness, then $t$, and the second has the same order without $\mu$. Each file starts with the number of entries of the table along each axis, as `u32`, and then holds its values, as `f32`, all in little-endian order. The number for $t$ includes the entries that the first file leaves out.
 
-`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel. For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023]. In the stretched space of the GGX lobe, the directions reflected at these normals are distributed uniformly on the cap $z \ge -h$, where $h$ is the height of the stretched view direction. The normal is the half vector of the view direction and the reflected one.
+`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel. For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023].
+
+In the stretched space of the GGX lobe, the directions reflected at these normals are distributed uniformly on the cap $z \ge -h$, where $h$ is the height of the stretched outgoing direction. The normal is the half vector of the outgoing direction and the reflected one.
 
 The generator uses only addition, subtraction, multiplication, division, and square roots, whose results IEEE 754 defines exactly. The files are therefore the same on every machine, and the test that recomputes a sample of the entries compares every bit.
 
@@ -949,7 +951,7 @@ These layers run in CI, without a GPU:
 
 | Layer | Oracle | What it catches |
 | --- | --- | --- |
-| Albedo tables | A sample of the entries, computed again (COR-74) | Shipped data that no longer matches the lobe |
+| Albedo tables | A sample of the entries, computed again (COR-74), and a separate integration of the lobe | Shipped data that no longer matches the generator, and a wrong generator |
 | Spectra and film constants | Integration on a finer grid in independent code, and published CIE values | A fit that misses its RGB value, a wrong white point, and wrong colour matching functions |
 | Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input ignored silently |
 | Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
