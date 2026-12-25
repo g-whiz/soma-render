@@ -196,11 +196,7 @@ impl SceneEdit<'_> {
     /// Returns [`ErrorKind::UnknownIdentifier`] when the material does not exist
     /// or the edit has removed it.
     pub fn replace_material(&mut self, id: MaterialId, material: Material) -> Result<()> {
-        match self.materials.target(&self.scene.materials, id)? {
-            Target::Added(added) => *added = material,
-            Target::Existing(patch) => *patch = Some(material),
-        }
-        Ok(())
+        self.materials.replace(&self.scene.materials, id, material)
     }
 
     /// Removes a material.
@@ -241,11 +237,7 @@ impl SceneEdit<'_> {
     /// the edit has removed it.
     pub fn replace_light(&mut self, id: LightId, light: Light) -> Result<()> {
         light.check()?;
-        match self.lights.target(&self.scene.lights, id)? {
-            Target::Added(added) => *added = light,
-            Target::Existing(patch) => *patch = Some(light),
-        }
-        Ok(())
+        self.lights.replace(&self.scene.lights, id, light)
     }
 
     /// Removes a light.
@@ -283,11 +275,7 @@ impl SceneEdit<'_> {
     /// or the edit has removed it.
     pub fn replace_camera(&mut self, id: CameraId, camera: Camera) -> Result<()> {
         camera.check()?;
-        match self.cameras.target(&self.scene.cameras, id)? {
-            Target::Added(added) => *added = camera,
-            Target::Existing(patch) => *patch = Some(camera),
-        }
-        Ok(())
+        self.cameras.replace(&self.scene.cameras, id, camera)
     }
 
     /// Removes a camera.
@@ -320,7 +308,7 @@ impl SceneEdit<'_> {
     ///
     /// The result holds only net effects. A value that ends up equal to the one
     /// before the edit is no change, and neither is an item that the edit both
-    /// added and removed. The crate-level documentation has an example.
+    /// added and removed. The [crate-level documentation](crate) has an example.
     ///
     /// # Errors
     ///
@@ -370,17 +358,18 @@ impl SceneEdit<'_> {
         for (id, object) in self.objects.added() {
             self.check_materials(id, &object.mesh, &object.materials)?;
         }
-        for (id, patch) in self.objects.patches() {
-            if let Some(object) = self.scene.objects.get(id) {
-                let mesh = patch.mesh.as_ref().unwrap_or(&object.mesh);
-                let materials = patch.materials.as_ref().unwrap_or(&object.materials);
-                self.check_materials(id, mesh, materials)?;
-            }
+        for (id, object, patch) in self.objects.patches(&self.scene.objects) {
+            let mesh = patch.mesh.as_ref().unwrap_or(&object.mesh);
+            let materials = patch.materials.as_ref().unwrap_or(&object.materials);
+            self.check_materials(id, mesh, materials)?;
         }
         if self.materials.removes_existing() {
             for (id, object) in self.scene.objects.iter() {
-                if !self.objects.changes_existing(id) {
-                    self.check_materials(id, &object.mesh, &object.materials)?;
+                let mut used = object.materials.iter().flatten();
+                if let Some(&removed) = used.find(|&&used| self.materials.is_removed(used))
+                    && !self.objects.changes_existing(id)
+                {
+                    self.check_material(id, removed)?;
                 }
             }
         }
@@ -406,12 +395,16 @@ impl SceneEdit<'_> {
             ));
         }
         for &material in materials.iter().flatten() {
-            self.materials
-                .check_reference(&self.scene.materials, material, || {
-                    format!("object {}", id.get())
-                })?;
+            self.check_material(id, material)?;
         }
         Ok(())
+    }
+
+    fn check_material(&self, id: ObjectId, material: MaterialId) -> Result<()> {
+        self.materials
+            .check_reference(&self.scene.materials, material, || {
+                format!("object {}", id.get())
+            })
     }
 
     fn check_instances(&self) -> Result<()> {
@@ -437,8 +430,17 @@ impl SceneEdit<'_> {
 
 impl fmt::Debug for SceneEdit<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            scene,
+            metadata: _,
+            objects: _,
+            instances: _,
+            materials: _,
+            lights: _,
+            cameras: _,
+        } = self;
         f.debug_struct("SceneEdit")
-            .field("scene", &self.scene)
+            .field("scene", scene)
             .finish_non_exhaustive()
     }
 }

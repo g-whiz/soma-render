@@ -158,6 +158,23 @@ fn commit_reports_only_net_changes() {
 }
 
 #[test]
+fn replacing_an_item_of_the_same_edit_keeps_the_last_value() {
+    let mut scene = scene();
+    let mut edit = scene.edit();
+    let light_id = edit.add_light(light(1.0)).unwrap();
+    let camera_id = edit.add_camera(camera(1.0)).unwrap();
+    edit.replace_light(light_id, light(2.0)).unwrap();
+    edit.replace_camera(camera_id, camera(2.0)).unwrap();
+    let changes = edit.commit().unwrap();
+    assert_eq!(
+        list(&changes),
+        [Change::LightAdded(light_id), Change::CameraAdded(camera_id)]
+    );
+    assert_eq!(scene.light(light_id), Some(&light(2.0)));
+    assert_eq!(scene.camera(camera_id), Some(&camera(2.0)));
+}
+
+#[test]
 fn revisions_follow_the_commits_of_one_scene() {
     let mut scene = scene();
     let start = scene.revision();

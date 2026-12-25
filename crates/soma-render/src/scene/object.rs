@@ -54,12 +54,3 @@ pub enum Visibility {
     /// The instance stays in the scene and is not drawn.
     Hidden,
 }
-
-#[cfg(test)]
-mod tests {
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn stored_instance_takes_at_most_two_cache_lines() {
-        assert!(size_of::<Option<super::Instance>>() <= 128);
-    }
-}

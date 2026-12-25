@@ -42,8 +42,9 @@ impl Eq for Revision {}
 
 impl fmt::Debug for Revision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { number, scene: _ } = self;
         f.debug_struct("Revision")
-            .field("number", &self.number)
+            .field("number", number)
             .finish_non_exhaustive()
     }
 }

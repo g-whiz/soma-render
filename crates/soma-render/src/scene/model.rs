@@ -34,7 +34,7 @@ pub struct Scene {
 impl Scene {
     /// Creates a scene without items.
     ///
-    /// The crate-level documentation has an example.
+    /// The [crate-level documentation](crate) has an example.
     ///
     /// # Errors
     ///
@@ -163,10 +163,19 @@ impl Clone for Scene {
 
 impl fmt::Debug for Scene {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            metadata: _,
+            revision,
+            objects,
+            instances,
+            materials: _,
+            lights: _,
+            cameras: _,
+        } = self;
         f.debug_struct("Scene")
-            .field("revision", &self.revision)
-            .field("object_count", &self.objects.iter().len())
-            .field("instance_count", &self.instances.iter().len())
+            .field("revision", revision)
+            .field("object_count", &objects.iter().len())
+            .field("instance_count", &instances.iter().len())
             .finish_non_exhaustive()
     }
 }

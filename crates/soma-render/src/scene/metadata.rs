@@ -4,8 +4,8 @@ use crate::Result;
 /// The units, the up axis, and the time line of a [`Scene`](super::Scene).
 ///
 /// The scene keeps the units and the up axis of its source and converts
-/// nothing, so these fields say how to read its numbers. The crate-level
-/// documentation has an example.
+/// nothing, so these fields say how to read its numbers. The
+/// [crate-level documentation](crate) has an example.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     clippy::exhaustive_structs,

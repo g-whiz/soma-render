@@ -23,7 +23,7 @@ pub enum ErrorKind {
     UnknownIdentifier,
     /// An item was removed while another item still names it.
     StillReferenced,
-    /// A count does not fit in a [`u32`].
+    /// A count or a new identifier does not fit in a [`u32`].
     TooLarge,
 }
 
