@@ -1,8 +1,8 @@
 use super::film::{Film, from_columns, position};
 use crate::Result;
+use crate::error::require;
 use crate::math::{Rgb, dot};
 use crate::render::grid::round;
-use crate::scene::check::require;
 
 const LARGEST_FITTED: f64 = 500.0;
 const LARGEST_CONSTANT: f64 = 1.0e6;

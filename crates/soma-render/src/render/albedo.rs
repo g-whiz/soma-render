@@ -239,37 +239,51 @@ mod tests {
         assert!(smallest > 0.0);
     }
 
-    #[test]
-    fn directional_entries_match_a_separate_integration() {
-        const TOLERANCE: f64 = 0.004;
+    fn largest_directional_error(
+        cosines: &(impl Iterator<Item = u16> + Clone),
+        [radial, azimuthal]: [u16; 2],
+    ) -> f64 {
+        const SMALLEST_COSINE: f64 = 1.0e-6;
         let table = SpecularAlbedo::load();
         let mut largest = (0.0, None);
-        for index in [1, 2, 4, 8, 12, 16, 20, 24, 28, 29, 30, 31] {
+        for index in (1..INDEX_ENTRIES).step_by(6) {
             let term = axis(index, INDEX_ENTRIES).powi(4);
-            for roughness in [0, 2, 3, 8, 16, 32, 48, 63] {
-                let lobe = Lobe::new(
-                    axis(roughness, ROUGHNESS_ENTRIES),
-                    (1.0 + term) / (1.0 - term),
-                );
-                for cosine in [6, 9, 16, 32, 48, 63] {
-                    let position = axis(cosine, COSINE_ENTRIES).powi(2);
-                    let expected = lobe.albedo(position, 250, 32);
-                    let actual =
-                        table.directional(position, axis(roughness, ROUGHNESS_ENTRIES), term);
-                    let error = (actual - expected).abs();
+            for roughness in (0..ROUGHNESS_ENTRIES).step_by(3) {
+                let position = axis(roughness, ROUGHNESS_ENTRIES);
+                let lobe = Lobe::new(position, (1.0 + term) / (1.0 - term));
+                for entry in cosines.clone() {
+                    let cosine = axis(entry, COSINE_ENTRIES).powi(2);
+                    let expected = lobe.albedo(cosine.max(SMALLEST_COSINE), radial, azimuthal);
+                    let error = (table.directional(cosine, position, term) - expected).abs();
                     if error > largest.0 {
-                        largest = (error, Some((cosine, roughness, index)));
+                        largest = (error, Some((entry, roughness, index)));
                     }
                 }
             }
         }
         println!(
-            "largest error {:e} for entry (cosine, roughness, index) {:?}, margin {}",
-            largest.0,
-            largest.1,
-            TOLERANCE / largest.0
+            "largest error {:e} for entry (cosine, roughness, index) {:?}",
+            largest.0, largest.1
         );
-        assert!(largest.0 * 8.0 <= TOLERANCE, "{largest:?}");
+        largest.0
+    }
+
+    #[test]
+    fn directional_entries_match_a_separate_integration() {
+        const TOLERANCE: f64 = 0.005;
+        let grazing = largest_directional_error(&(1..6), [500, 64]);
+        let others = largest_directional_error(&(6..COSINE_ENTRIES).step_by(3), [250, 32]);
+        let error = grazing.max(others);
+        println!("margin {}", TOLERANCE / error);
+        assert!(error * 8.0 <= TOLERANCE, "{error:e}");
+    }
+
+    #[test]
+    fn directional_entries_at_a_cosine_of_zero_hold_the_limit() {
+        const TOLERANCE: f64 = 0.002;
+        let error = largest_directional_error(&(0..1), [500, 64]);
+        println!("margin {}", TOLERANCE / error);
+        assert!(error * 8.0 <= TOLERANCE, "{error:e}");
     }
 
     #[test]

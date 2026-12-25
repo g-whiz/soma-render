@@ -1,16 +1,20 @@
 use super::film::Film;
 
-fn bell(offset: f64, below: f64, above: f64) -> f64 {
-    let inverse_sigma = if offset < 0.0 { below } else { above };
-    (-(offset * inverse_sigma).powi(2) / 2.0).exp()
+fn lobe(offset: f64, inverse_width_below: f64, inverse_width_above: f64) -> f64 {
+    let inverse_width = if offset < 0.0 {
+        inverse_width_below
+    } else {
+        inverse_width_above
+    };
+    (-(offset * inverse_width).powi(2) / 2.0).exp()
 }
 
 fn matching(nm: f64) -> [f64; 3] {
     [
-        1.056 * bell(nm - 599.8, 0.0264, 0.0323) + 0.362 * bell(nm - 442.0, 0.0624, 0.0374)
-            - 0.065 * bell(nm - 501.1, 0.0490, 0.0382),
-        0.286 * bell(nm - 530.9, 0.0613, 0.0322) + 0.821 * bell(nm - 568.8, 0.0213, 0.0247),
-        0.681 * bell(nm - 459.0, 0.0385, 0.0725) + 1.217 * bell(nm - 437.0, 0.0845, 0.0278),
+        1.056 * lobe(nm - 599.8, 0.0264, 0.0323) + 0.362 * lobe(nm - 442.0, 0.0624, 0.0374)
+            - 0.065 * lobe(nm - 501.1, 0.0490, 0.0382),
+        0.286 * lobe(nm - 530.9, 0.0613, 0.0322) + 0.821 * lobe(nm - 568.8, 0.0213, 0.0247),
+        0.681 * lobe(nm - 459.0, 0.0385, 0.0725) + 1.217 * lobe(nm - 437.0, 0.0845, 0.0278),
     ]
 }
 

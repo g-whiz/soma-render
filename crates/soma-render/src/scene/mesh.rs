@@ -572,6 +572,8 @@ fn length(vector: [f64; 3]) -> f64 {
 }
 
 fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    #[cfg(test)]
+    tests::SUBTRACTIONS.set(tests::SUBTRACTIONS.get() + 1);
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -581,9 +583,9 @@ fn subtract(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 )]
 fn collect_exact<T>(count: usize, mut values: impl Iterator<Item = T>) -> Arc<[T]> {
     let array = (0..count)
-        .map(|_| values.next().expect("internal error: too few values"))
+        .map(|_| values.next().expect(WRONG_COUNT))
         .collect();
-    assert!(values.next().is_none(), "internal error: too many values");
+    assert!(values.next().is_none(), "{WRONG_COUNT}");
     array
 }
 
@@ -600,6 +602,8 @@ fn check_finite<T: Copy>(name: &str, values: &[T], is_finite: fn(T) -> bool) -> 
 
 const OPERATION: &str = "build mesh";
 
+const WRONG_COUNT: &str =
+    "internal error: a mesh has one value for each triangle or for each corner of a triangle";
 const CONCAVE_TOLERANCE: f64 = 4.0 * f32::EPSILON as f64;
 
 fn topology_error(problem: String) -> Error {
@@ -616,9 +620,7 @@ fn to_u32(name: &str, count: usize) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
+    use std::cell::Cell;
 
     use super::{
         Faces, Interpolation, MaterialSlots, Mesh, MeshBuilder, Sidedness, VertexData, Winding,
@@ -626,6 +628,10 @@ mod tests {
     };
     use crate::ErrorKind;
     use crate::math::{Vec2, Vec3};
+
+    thread_local! {
+        pub(super) static SUBTRACTIONS: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn point(x: f32, y: f32) -> Vec3 {
         Vec3 { x, y, z: 0.0 }
@@ -888,7 +894,9 @@ mod tests {
         for repeated in 0..4 {
             for copies in 1..4 {
                 let (x, y) = arrow[repeated];
-                for copy in [(x, y), (x + 1.0e-7, y)] {
+                let near = (x + 5.0e-7, y + 5.0e-7);
+                assert!(near.0 > x && near.1 > y);
+                for copy in [(x, y), near] {
                     let mut face = arrow.to_vec();
                     face.splice(repeated..repeated, vec![copy; copies]);
                     for _ in 0..face.len() {
@@ -905,6 +913,19 @@ mod tests {
     }
 
     #[test]
+    fn build_merges_points_up_to_the_rounding_of_large_coordinates() {
+        let face = [
+            (-200.0, -200.0),
+            (0.0, -100.0),
+            (0.25, -100.0),
+            (200.0, -200.0),
+            (0.0, 200.0),
+        ]
+        .map(|(x, y)| (x + 1.0e6, y + 1.0e6));
+        assert_eq!(polygon(&face).build().unwrap().concave_face_count(), 1);
+    }
+
+    #[test]
     fn build_ignores_repeated_points_in_convex_faces() {
         let square = [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         for rotation in 0..square.len() {
@@ -918,10 +939,11 @@ mod tests {
     }
 
     #[test]
-    fn build_checks_a_large_face_in_linear_time() {
+    fn build_checks_a_large_face_with_linear_work() {
         const STEP: f32 = 0.75;
         const CORNER: f32 = 1.0e6;
-        const STEPS: u16 = 60_000;
+        const STEPS: u16 = 2000;
+        const SUBTRACTIONS_PER_CORNER: usize = 8;
         let mut face: Vec<(f32, f32)> = (0..STEPS)
             .flat_map(|step| {
                 let position = CORNER + f32::from(step) * STEP;
@@ -938,15 +960,14 @@ mod tests {
             faces.push(longer);
         }
 
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            for face in faces {
-                let mesh = polygon(&face).build().unwrap();
-                sender.send(mesh.concave_face_count()).unwrap();
-            }
-        });
-        for _ in 0..4 {
-            assert_eq!(receiver.recv_timeout(Duration::from_secs(60)), Ok(0));
+        for face in faces {
+            SUBTRACTIONS.set(0);
+            let mesh = polygon(&face).build().unwrap();
+            let subtractions = SUBTRACTIONS.get();
+            println!("{} corners, {subtractions} subtractions", face.len());
+            assert_eq!(mesh.concave_face_count(), 0);
+            assert!(subtractions >= face.len());
+            assert!(subtractions <= SUBTRACTIONS_PER_CORNER * face.len());
         }
     }
 

@@ -131,6 +131,14 @@ impl StdError for Error {
 /// The result type of every fallible function of this crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub(crate) fn require(is_met: bool, operation: &'static str, problem: &str) -> Result<()> {
+    if is_met {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::InvalidValue, operation, problem))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as StdError;

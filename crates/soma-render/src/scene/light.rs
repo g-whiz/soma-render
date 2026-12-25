@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use super::check::{is_positive, is_zero_or_more, require};
+use super::check::{is_positive, is_zero_or_more};
 use super::{Image, Transform};
 use crate::Result;
+use crate::error::require;
 use crate::math::Rgb;
 
 /// A light source with a position or a direction in the world.

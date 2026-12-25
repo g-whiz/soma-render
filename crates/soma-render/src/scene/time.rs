@@ -1,5 +1,5 @@
-use super::check::require;
 use crate::Result;
+use crate::error::require;
 
 /// The time at which a scene is read from a file with animation.
 ///
