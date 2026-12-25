@@ -19,7 +19,7 @@ Options:
       --time <CODE>       The time code at which animated values are read [default: the values without animation]
       --lenient           Leave out broken content of the scene instead of failing
       --asset-root <DIR>  Another directory from which the scene can open files, which can be repeated
-      --adapter <TEXT>    A part of the name of the GPU to use, as `soma devices` prints it
+      --adapter <TEXT>    A part of the name of the GPU to use, as `soma devices` prints it without the mark ` (software renderer)`
   -h, --help              Print help
 --- stderr
 --- end

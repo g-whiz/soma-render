@@ -939,6 +939,7 @@ name = "soma-render-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "exr",
  "insta",
  "soma-render",
  "soma-render-usd",

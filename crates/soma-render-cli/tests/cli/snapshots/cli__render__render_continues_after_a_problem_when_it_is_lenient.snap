@@ -1,0 +1,12 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: </Triangle>: cannot build mesh: face vertex 2 names point 9 of 3
+error: the scene has several cameras, so name one with --camera
+  "/Camera"
+  "/Other"
+--- end

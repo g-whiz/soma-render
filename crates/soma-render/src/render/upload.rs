@@ -20,6 +20,11 @@ const PLACEHOLDER: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0,
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Memory<'a> {
     pub(super) device: &'a Device,
+    pub(super) demand: Demand,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Demand {
     pub(super) geometry_bytes: u64,
     pub(super) film_bytes: u64,
 }
@@ -48,23 +53,32 @@ impl Memory<'_> {
         let cause = error
             .source()
             .and_then(|cause| cause.downcast_ref::<slang_rhi::Error>());
-        let (kind, detail) =
-            if cause.is_some_and(|cause| is_lack_of_memory(cause.kind(), cause.operation())) {
-                (ErrorKind::OutOfGpuMemory, self.demand())
-            } else if error.kind() == slango::ErrorKind::InvalidArgument {
-                let detail = "a buffer is larger than the GPU allows".to_owned();
-                (oversized, detail)
-            } else {
-                (ErrorKind::GpuFailure, "the GPU failed".to_owned())
-            };
+        let refusal = cause.map(|cause| (cause.kind(), cause.operation()));
+        let (kind, detail) = classify(refusal, error.kind(), oversized, self.demand);
         Error::new(kind, ALLOCATE, detail).caused_by(error)
     }
+}
 
-    fn demand(&self) -> String {
-        format!(
-            "the geometry needs {} bytes and its acceleration structures, and the film needs {} bytes",
-            self.geometry_bytes, self.film_bytes
-        )
+fn classify(
+    refusal: Option<(slang_rhi::ErrorKind, slang_rhi::Operation)>,
+    kind: slango::ErrorKind,
+    oversized: ErrorKind,
+    demand: Demand,
+) -> (ErrorKind, String) {
+    let Demand {
+        geometry_bytes,
+        film_bytes,
+    } = demand;
+    if refusal.is_some_and(|(kind, operation)| is_lack_of_memory(kind, operation)) {
+        let detail = format!(
+            "the geometry needs {geometry_bytes} bytes and its acceleration structures, and the film needs {film_bytes} bytes"
+        );
+        (ErrorKind::OutOfGpuMemory, detail)
+    } else if kind == slango::ErrorKind::InvalidArgument {
+        let detail = "a buffer is larger than the GPU allows".to_owned();
+        (oversized, detail)
+    } else {
+        (ErrorKind::GpuFailure, "the GPU failed".to_owned())
     }
 }
 
@@ -111,10 +125,7 @@ impl<'scene> Geometry<'scene> {
         let mut triangles = Vec::with_capacity(triangle_count);
         let mut starts = Vec::with_capacity(meshes.len());
         for mesh in &meshes {
-            starts.push([
-                to_offset("points", points.len())?,
-                to_offset("triangles", triangles.len())?,
-            ]);
+            starts.push([checked_u32(points.len()), checked_u32(triangles.len())]);
             points.extend(
                 mesh.points()
                     .iter()
@@ -155,17 +166,21 @@ impl<'scene> Geometry<'scene> {
             size_of_val(self.normal_transforms.as_slice()),
         ]
         .into_iter()
-        .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
-        .fold(0, u64::saturating_add)
+        .map(|bytes| u64::from(checked_u32(bytes)))
+        .sum()
     }
 
     pub(super) fn upload(&self, memory: &Memory<'_>) -> Result<SceneBuffers> {
+        let triangles = memory.geometry(&self.triangles)?;
+        let points = memory.geometry(self.points.as_flattened())?;
+        let instances = memory.geometry(&self.instances)?;
+        let normal_transforms = memory.geometry(&self.normal_transforms)?;
         Ok(SceneBuffers {
             surfaces: self.build_surfaces(memory)?,
-            points: memory.geometry(self.points.as_flattened())?,
-            triangles: memory.geometry(&self.triangles)?,
-            instances: memory.geometry(&self.instances)?,
-            normal_transforms: memory.geometry(&self.normal_transforms)?,
+            points,
+            triangles,
+            instances,
+            normal_transforms,
         })
     }
 
@@ -327,9 +342,12 @@ fn check_size(name: &str, count: usize, stride: usize) -> Result<()> {
     )))
 }
 
-fn to_offset(name: &str, count: usize) -> Result<u32> {
-    u32::try_from(count)
-        .map_err(|error| too_large(format!("it has too many {name}")).caused_by(&error))
+#[expect(
+    clippy::expect_used,
+    reason = "the scene is rejected before this when an array has more bytes than a u32 can count"
+)]
+fn checked_u32(count: usize) -> u32 {
+    u32::try_from(count).expect("internal error: no array has more than u32::MAX bytes")
 }
 
 fn too_large(problem: String) -> Error {
@@ -340,7 +358,10 @@ fn too_large(problem: String) -> Error {
 mod tests {
     use slang_rhi::{ErrorKind as Rhi, Operation};
 
-    use super::{Geometry, INSTANCE_LIMIT, check_instance_count, check_size, is_lack_of_memory};
+    use super::{
+        Demand, Geometry, INSTANCE_LIMIT, check_instance_count, check_size, classify,
+        is_lack_of_memory,
+    };
     use crate::ErrorKind;
     use crate::math::Affine3;
     use crate::render::testing::{camera, mesh, scene, triangle};
@@ -471,6 +492,60 @@ mod tests {
                 expected,
                 "{kind:?} {operation:?}"
             );
+        }
+    }
+    #[test]
+    fn classify_names_what_the_scene_needs_only_when_memory_is_lacking() {
+        const DEMAND: Demand = Demand {
+            geometry_bytes: 12,
+            film_bytes: 34,
+        };
+        const LACKING: &str = "the geometry needs 12 bytes and its acceleration structures, and the film needs 34 bytes";
+        const OVERSIZED: &str = "a buffer is larger than the GPU allows";
+
+        let refused = Some((Rhi::Failed, Operation::CreateBuffer));
+        let submitted = Some((Rhi::Failed, Operation::Submit));
+        let [backend, invalid] = [
+            slango::ErrorKind::Backend,
+            slango::ErrorKind::InvalidArgument,
+        ];
+        for (refusal, kind, expected, detail) in [
+            (refused, backend, ErrorKind::OutOfGpuMemory, LACKING),
+            (None, invalid, ErrorKind::SceneTooLarge, OVERSIZED),
+            (submitted, backend, ErrorKind::GpuFailure, "the GPU failed"),
+            (None, backend, ErrorKind::GpuFailure, "the GPU failed"),
+        ] {
+            assert_eq!(
+                classify(refusal, kind, ErrorKind::SceneTooLarge, DEMAND),
+                (expected, detail.to_owned()),
+                "{refusal:?} {kind:?}"
+            );
+        }
+    }
+
+    mod gpu {
+        use slango::Buffer;
+
+        use super::super::{Demand, Memory};
+        use crate::ErrorKind;
+        use crate::gpu::{GpuContext, GpuOptions};
+
+        #[test]
+        fn gpu_memory_tells_an_oversized_film_from_an_oversized_scene() {
+            let context = GpuContext::new(&GpuOptions::default()).unwrap();
+            let memory = Memory {
+                device: context.device(),
+                demand: Demand {
+                    geometry_bytes: 0,
+                    film_bytes: 0,
+                },
+            };
+            let film = memory.film::<[u32; 4]>(u32::MAX).unwrap_err();
+            assert_eq!(film.kind(), ErrorKind::InvalidRenderTarget);
+
+            let oversized = Buffer::<[u32; 4]>::zeroed(context.device(), usize::MAX).unwrap_err();
+            let geometry = memory.geometry_failure(&oversized);
+            assert_eq!(geometry.kind(), ErrorKind::SceneTooLarge);
         }
     }
 }

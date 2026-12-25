@@ -19,6 +19,7 @@ soma-render.workspace = true
 soma-render-usd.workspace = true
 
 [dev-dependencies]
+exr.workspace = true
 insta.workspace = true
 tempfile.workspace = true
 

@@ -10,8 +10,8 @@ pub(super) const THREAD_GROUP_SIDE: u32 = 8;
 const LARGEST_SIDE: u32 = 65_535 * THREAD_GROUP_SIDE;
 
 const DEFAULT_RESOLUTION: [NonZeroU32; 2] = [
-    NonZeroU32::new(1280).unwrap(),
-    NonZeroU32::new(720).unwrap(),
+    NonZeroU32::new(1280).expect("internal error: the literal 1280 is not zero"),
+    NonZeroU32::new(720).expect("internal error: the literal 720 is not zero"),
 ];
 
 pub(super) const PIXEL_BYTES: u64 = 16;
@@ -115,6 +115,8 @@ pub enum Channel {
     /// surface.
     ///
     /// The vector points out of the front also where the camera sees the back.
+    /// It is zeros too for a triangle that is so narrow that its direction
+    /// cannot be computed. There, [`Channel::Depth`] is still finite.
     NormalGeometric,
 }
 

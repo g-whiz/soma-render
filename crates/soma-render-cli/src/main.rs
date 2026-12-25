@@ -69,7 +69,7 @@ impl fmt::Display for Failure {
             Self::Scene(error) => error.fmt(f),
             Self::SoftwareRenderer(name) => write!(
                 f,
-                "the default GPU `{name}` is a software renderer, which runs on the processor and is slow. The driver of a hardware GPU may not have loaded. To use the software renderer, name it with --adapter"
+                "the default GPU `{name}` is a software renderer, which is slow, so name it with --adapter to use it"
             ),
             Self::Usage(problem) => f.write_str(problem),
             Self::Output(_) => f.write_str("cannot write to standard output"),

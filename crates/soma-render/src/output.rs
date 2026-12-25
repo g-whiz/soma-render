@@ -5,14 +5,17 @@
 //! holds floating-point numbers.
 
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io::{self, BufWriter, Write as _};
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use exr::prelude::{
-    AnyChannel, AnyChannels, Encoding, FlatSamples, Image, LayerAttributes, WritableImage as _,
-};
+use exr::block::lines::LineRefMut;
+use exr::image::write::samples::{SamplesWriter, WritableSamples};
+use exr::math::RoundingMode;
+use exr::meta::attribute::{LevelMode, SampleType};
+use exr::meta::header::Header;
+use exr::prelude::{AnyChannel, AnyChannels, Encoding, Image, LayerAttributes, WritableImage as _};
 use tempfile::NamedTempFile;
 
 use crate::render::Channel;
@@ -47,9 +50,10 @@ impl RenderedImage {
 
 impl fmt::Debug for RenderedImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let channels: Vec<Channel> = self.layers.iter().map(|layer| layer.channel).collect();
+        let Self { resolution, layers } = self;
+        let channels: Vec<Channel> = layers.iter().map(|layer| layer.channel).collect();
         f.debug_struct("RenderedImage")
-            .field("resolution", &self.resolution)
+            .field("resolution", resolution)
             .field("channels", &channels)
             .finish_non_exhaustive()
     }
@@ -63,7 +67,8 @@ impl fmt::Debug for RenderedImage {
 /// The file has one part, in which each component of a [`Channel`] is a channel
 /// of 32-bit floating-point numbers, such as `depth.Z` or
 /// `normal-geometric.X`. An existing file is replaced only after everything was
-/// written, so it stays as it was when the call fails.
+/// written, so it stays as it was when the call fails. On Unix, the new file
+/// takes over the access permissions of the file that it replaces.
 ///
 /// # Examples
 ///
@@ -86,14 +91,13 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
         .flat_map(|layer| {
             let components = layer.channel.components().iter().enumerate();
             components.map(move |(index, component)| {
-                let values = layer
-                    .pixels
-                    .iter()
-                    .map(|pixel| f32::from_bits(pixel[index]));
-                AnyChannel::new(
-                    format!("{}.{component}", layer.channel).as_str(),
-                    FlatSamples::F32(values.collect()),
-                )
+                let samples = Component {
+                    pixels: &layer.pixels,
+                    width,
+                    index,
+                };
+                let name = format!("{}.{component}", layer.channel);
+                AnyChannel::new(name.as_str(), samples)
             })
         })
         .collect();
@@ -113,6 +117,42 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct Component<'image> {
+    pixels: &'image [[u32; 4]],
+    width: usize,
+    index: usize,
+}
+
+impl<'image> WritableSamples<'_> for Component<'image> {
+    type Writer = Component<'image>;
+
+    fn sample_type(&self) -> SampleType {
+        SampleType::F32
+    }
+
+    fn infer_level_modes(&self) -> (LevelMode, RoundingMode) {
+        (LevelMode::Singular, RoundingMode::Down)
+    }
+
+    fn create_samples_writer(&self, _header: &Header) -> Self::Writer {
+        *self
+    }
+}
+
+impl SamplesWriter for Component<'_> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the encoder sizes the line for its samples, and the trait returns no error"
+    )]
+    fn extract_line(&self, line: LineRefMut<'_>) {
+        let start = line.location.position.y() * self.width + line.location.position.x();
+        let pixels = &self.pixels[start..start + line.location.sample_count];
+        line.write_samples(|column| f32::from_bits(pixels[column][self.index]))
+            .expect("internal error: a line has room for its samples");
+    }
+}
+
 fn write_whole<E: std::error::Error + 'static>(
     path: &Path,
     write: impl FnOnce(&File) -> std::result::Result<(), E>,
@@ -125,8 +165,14 @@ fn write_whole<E: std::error::Error + 'static>(
         Some(parent) if parent != Path::new("") => parent,
         _ => Path::new("."),
     };
-    let temporary = temporary_file(directory).map_err(|error| failed(&error))?;
+    let kept = permissions_to_keep(path).map_err(|error| failed(&error))?;
+    let temporary = temporary_file(directory, kept.is_some()).map_err(|error| failed(&error))?;
     write(temporary.as_file()).map_err(|error| failed(&error))?;
+    if let Some(permissions) = kept {
+        let file = temporary.as_file();
+        file.set_permissions(permissions)
+            .map_err(|error| failed(&error))?;
+    }
     temporary
         .as_file()
         .sync_all()
@@ -137,14 +183,26 @@ fn write_whole<E: std::error::Error + 'static>(
     Ok(())
 }
 
-fn temporary_file(directory: &Path) -> io::Result<NamedTempFile> {
+fn permissions_to_keep(path: &Path) -> io::Result<Option<Permissions>> {
+    match path.symlink_metadata() {
+        Ok(metadata) if cfg!(unix) && metadata.is_file() => Ok(Some(metadata.permissions())),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn temporary_file(directory: &Path, is_private: bool) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".soma-render-");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if is_private { 0o600 } else { 0o666 };
+        builder.permissions(Permissions::from_mode(mode));
     }
+    #[cfg(not(unix))]
+    let _ = is_private;
     builder.tempfile_in(directory)
 }
 
@@ -257,5 +315,25 @@ mod tests {
         write_exr(directory.path().join("image.exr"), &image()).unwrap();
         std::fs::write(directory.path().join("other"), "").unwrap();
         assert_eq!(mode("image.exr"), mode("other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_exr_keeps_the_permissions_of_the_file_that_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        for mode in [0o600, 0o640, 0o400] {
+            std::fs::write(&path, "old").unwrap();
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&path, permissions).unwrap();
+            write_exr(&path, &image()).unwrap();
+
+            let metadata = path.metadata().unwrap();
+            assert!(metadata.len() > 3);
+            assert_eq!(metadata.permissions().mode() & 0o777, mode);
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }

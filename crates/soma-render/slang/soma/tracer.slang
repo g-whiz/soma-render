@@ -8,8 +8,17 @@ public struct Ray
     public float farthest;
 }
 
+bool hasDirection(Ray ray)
+{
+    return all(isfinite(ray.direction)) && any(ray.direction != 0.0);
+}
+
 public Hit closestHit(SceneData scene, Ray ray)
 {
+    Hit hit = {};
+    if (!hasDirection(ray))
+        return hit;
+
     RayDesc description;
     description.Origin = ray.origin;
     description.TMin = ray.nearest;
@@ -22,7 +31,6 @@ public Hit closestHit(SceneData scene, Ray ray)
     {
     }
 
-    Hit hit = {};
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         hit.isFound = true;

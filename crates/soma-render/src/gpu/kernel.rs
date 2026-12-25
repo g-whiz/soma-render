@@ -402,6 +402,10 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let global = GlobalSession::new().unwrap();
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
+        let source = wrapper(files.directory(), &DEBUG, None);
+        if let Err(error) = compile(&global, &files, &source, "showChannel") {
+            panic!("{error}");
+        }
         let elsewhere = tempfile::tempdir().unwrap();
         for parent in [Path::new(&directory), elsewhere.path()] {
             for name in PROBE_IMPORTS {

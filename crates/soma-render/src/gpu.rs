@@ -221,12 +221,16 @@ pub fn adapters() -> Result<Vec<Adapter>> {
     let listed = slang_rhi::adapters(platform).map_err(|error| listing_error(&error))?;
     let describe = |adapter: &slang_rhi::Adapter| Adapter {
         name: adapter.name().to_owned(),
-        kind: match adapter.adapter_type() {
-            AdapterType::Software => AdapterKind::Software,
-            _ => AdapterKind::Hardware,
-        },
+        kind: kind_from(adapter.adapter_type()),
     };
     require_adapters(listed.iter().map(describe).collect())
+}
+
+fn kind_from(adapter_type: AdapterType) -> AdapterKind {
+    match adapter_type {
+        AdapterType::Software => AdapterKind::Software,
+        _ => AdapterKind::Hardware,
+    }
 }
 
 fn listing_error(error: &(dyn StdError + 'static)) -> Error {
@@ -305,8 +309,10 @@ mod tests {
     use std::error::Error as StdError;
     use std::io;
 
+    use slang_rhi::AdapterType;
+
     use super::{
-        Adapter, AdapterKind, chain, check_features, kind_of, listing_error, no_adapter,
+        Adapter, AdapterKind, chain, check_features, kind_from, kind_of, listing_error, no_adapter,
         require_adapters,
     };
     use crate::ErrorKind;
@@ -354,6 +360,18 @@ mod tests {
             "cannot list the GPUs: the graphics library failed"
         );
         assert_eq!(failed.source().unwrap().to_string(), "no instance");
+    }
+
+    #[test]
+    fn kind_from_marks_the_software_type_only() {
+        for (adapter_type, kind) in [
+            (AdapterType::Software, AdapterKind::Software),
+            (AdapterType::Discrete, AdapterKind::Hardware),
+            (AdapterType::Integrated, AdapterKind::Hardware),
+            (AdapterType::Unknown, AdapterKind::Hardware),
+        ] {
+            assert_eq!(kind_from(adapter_type), kind, "{adapter_type:?}");
+        }
     }
 
     #[test]

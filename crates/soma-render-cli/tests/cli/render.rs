@@ -78,12 +78,52 @@ fn render_asks_for_a_camera_when_the_scene_has_several() {
     assert!(!directory.path().join("image.exr").exists());
 }
 
+#[test]
+fn render_rejects_an_asset_root_that_does_not_exist() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = render(directory.path(), SCENE, &["--asset-root", "missing"]);
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_continues_after_a_problem_when_it_is_lenient() {
+    let directory = tempfile::tempdir().unwrap();
+    let broken = SCENE.replace("[0, 1, 2]", "[0, 1, 9]");
+    let scene = format!("{broken}def Camera \"Other\"\n{{\n}}\n");
+    let output = render(directory.path(), &scene, &["--lenient"]);
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_counts_the_problems_that_it_does_not_show() {
+    let directory = tempfile::tempdir().unwrap();
+    let meshes = (0..1003).map(|index| {
+        format!(
+            r#"def Mesh "Mesh{index}"
+{{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 9]
+    point3f[] points = [(0, 0, 0)]
+}}
+"#
+        )
+    });
+    let scene = format!("#usda 1.0\n{}", meshes.collect::<Vec<_>>().concat());
+    let output = render(directory.path(), &scene, &[]);
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        errors.lines().last().unwrap(),
+        "error: 3 more problems of the scene are not shown"
+    );
+}
+
 mod gpu {
+    use exr::prelude::{FlatSamples, read_first_flat_layer_from_file};
     use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
 
     use super::{SCENE, render};
-
-    const EXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 
     #[test]
     fn gpu_render_writes_an_image_on_the_adapter_that_the_user_names() {
@@ -95,12 +135,30 @@ mod gpu {
         assert_eq!(output.stderr, b"");
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, b"");
-        let image = std::fs::read(directory.path().join("image.exr")).unwrap();
-        assert!(image.starts_with(&EXR_MAGIC));
-        for name in ["depth.Z", "normal-geometric.X"] {
-            let name = name.as_bytes();
-            assert!(image.windows(name.len()).any(|window| window == name));
-        }
+        let image = read_first_flat_layer_from_file(directory.path().join("image.exr")).unwrap();
+        let layer = image.layer_data;
+        assert_eq!((layer.size.0, layer.size.1), (32, 16));
+        let channels = layer.channel_data.list;
+        let names: Vec<String> = channels.iter().map(|it| it.name.to_string()).collect();
+        assert_eq!(
+            names,
+            [
+                "depth.Z",
+                "normal-geometric.X",
+                "normal-geometric.Y",
+                "normal-geometric.Z"
+            ]
+        );
+        let value = |channel: usize, column: usize, row: usize| {
+            let FlatSamples::F32(values) = &channels[channel].sample_data else {
+                panic!("{} does not hold 32-bit numbers", names[channel]);
+            };
+            values[row * 32 + column]
+        };
+        let centre = value(0, 16, 8);
+        assert!((5.0..5.01).contains(&centre), "{centre}");
+        assert_eq!([1, 2, 3].map(|axis| value(axis, 16, 8)), [0.0, 0.0, 1.0]);
+        assert_eq!(value(0, 0, 0).to_bits(), f32::INFINITY.to_bits());
     }
 
     #[test]

@@ -6,7 +6,8 @@ use crate::Result;
 use crate::math::dot;
 use crate::scene::Camera;
 
-const LARGEST_COMPONENT: f64 = 1.0e18;
+const FOCAL_AXIS_BITS: u32 = 6;
+const LARGEST_COMPONENT: u32 = 1 << (f32::MANTISSA_DIGITS - FOCAL_AXIS_BITS);
 
 #[derive(Debug)]
 pub(super) struct CameraFrame {
@@ -41,7 +42,7 @@ impl CameraFrame {
         let is_usable = [corner, across, along]
             .as_flattened()
             .iter()
-            .all(|component| component.abs() <= LARGEST_COMPONENT);
+            .all(|component| component.abs() <= f64::from(LARGEST_COMPONENT));
         if !is_usable {
             return Err(invalid("the field of view of the camera is too wide"));
         }
@@ -56,9 +57,9 @@ impl CameraFrame {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU16, NonZeroU32};
 
-    use super::CameraFrame;
+    use super::{CameraFrame, LARGEST_COMPONENT};
     use crate::ErrorKind;
     use crate::math::Affine3;
     use crate::render::testing::camera;
@@ -116,12 +117,50 @@ mod tests {
     }
 
     #[test]
-    fn new_rejects_a_field_of_view_that_overflows() {
-        let camera = Camera {
-            focal_length: 1.0e-30,
+    fn new_rejects_a_field_of_view_that_hides_the_focal_length() {
+        let film = |width: f32| Camera {
+            aperture: [width, 1.0],
             ..camera()
         };
-        let error = CameraFrame::new(&camera, [NonZeroU32::MIN; 2]).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget);
+        let widest = f32::from(u16::try_from(LARGEST_COMPONENT / 8).unwrap()) * 8.0;
+        let new = |width| CameraFrame::new(&film(width), [NonZeroU32::MIN; 2]);
+        assert!(new(widest).is_ok());
+        for width in [widest * 1.001, 2.0_f32.powi(40), f32::MAX] {
+            let error = new(width).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget, "{width}");
+        }
+    }
+
+    #[test]
+    fn new_keeps_the_focal_length_at_the_widest_film_of_a_turned_camera() {
+        let half = f32::from(u16::try_from(LARGEST_COMPONENT / 8).unwrap()) * 4.0;
+        let turn = std::f64::consts::FRAC_1_SQRT_2;
+        let camera = Camera {
+            transform: Transform::new(Affine3 {
+                x_axis: [turn, 0.0, -turn],
+                y_axis: [0.0, 1.0, 0.0],
+                z_axis: [turn, 0.0, turn],
+                translation: [0.0; 3],
+            })
+            .unwrap(),
+            aperture: [2.0 * half, 1.0],
+            ..camera()
+        };
+        let sides = [2048_u16, 1024];
+        let resolution = sides.map(|side| NonZeroU32::from(NonZeroU16::new(side).unwrap()));
+        let frame = CameraFrame::new(&camera, resolution).unwrap();
+        for column in 0..sides[0] {
+            for row in [0, 511, 512, 1023] {
+                let [x, y] = [column, row].map(|index| f32::from(index) + 0.5);
+                let direction = [0, 1, 2].map(|axis| {
+                    f64::from(frame.corner[axis] + x * frame.right[axis] + y * frame.down[axis])
+                });
+                let along_axis = (direction[0] + direction[2]) * -turn;
+                assert!(
+                    (along_axis - 1.0).abs() < 0.5,
+                    "{column},{row}: {along_axis}"
+                );
+            }
+        }
     }
 }

@@ -43,7 +43,7 @@ pub(crate) struct RenderArguments {
     /// Another directory from which the scene can open files, which can be repeated
     #[arg(long, value_name = "DIR")]
     asset_root: Vec<PathBuf>,
-    /// A part of the name of the GPU to use, as `soma devices` prints it
+    /// A part of the name of the GPU to use, as `soma devices` prints it without the mark ` (software renderer)`
     #[arg(long, value_name = "TEXT")]
     adapter: Option<String>,
 }
@@ -73,13 +73,8 @@ fn parse_time(text: &str) -> Result<TimeCode, String> {
 }
 
 pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
-    let mut options = ReadOptions::default();
-    options.time = arguments.time.map_or(SceneTime::Default, SceneTime::At);
-    options.asset_roots = arguments.asset_root;
-    if arguments.lenient {
-        options.strictness = Strictness::Lenient;
-    }
-    let outcome = read_scene(&arguments.scene, &options).map_err(Failure::Scene)?;
+    let outcome =
+        read_scene(&arguments.scene, &read_options(&arguments)).map_err(Failure::Scene)?;
     #[expect(
         let_underscore_drop,
         clippy::let_underscore_must_use,
@@ -100,6 +95,16 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     while render.render_pass().map_err(Failure::Renderer)? != PassStatus::Finished {}
     let image = render.read_image().map_err(Failure::Renderer)?;
     write_exr(&arguments.output, &image).map_err(Failure::Renderer)
+}
+
+fn read_options(arguments: &RenderArguments) -> ReadOptions {
+    let mut options = ReadOptions::default();
+    options.time = arguments.time.map_or(SceneTime::Default, SceneTime::At);
+    options.asset_roots.clone_from(&arguments.asset_root);
+    if arguments.lenient {
+        options.strictness = Strictness::Lenient;
+    }
+    options
 }
 
 pub(crate) fn write_diagnostics(
@@ -139,20 +144,10 @@ fn find_camera(scene: &Scene, wanted: Option<&str>) -> Result<CameraId, Failure>
 }
 
 fn list_cameras(scene: &Scene) -> String {
-    const SHOWN: usize = 10;
-
-    let cameras = scene.cameras();
-    let hidden = cameras.len().saturating_sub(SHOWN);
-    let mut lines = vec![String::new()];
-    lines.extend(
-        cameras
-            .take(SHOWN)
-            .map(|(_, camera)| format!("  {:?}", camera.name)),
-    );
-    if hidden > 0 {
-        lines.push(format!("  and {hidden} more"));
-    }
-    lines.join("\n")
+    let names = scene
+        .cameras()
+        .map(|(_, camera)| format!("\n  {:?}", camera.name));
+    names.collect::<Vec<_>>().concat()
 }
 
 fn open_gpu(adapter: Option<String>) -> Result<GpuContext, Failure> {
@@ -160,23 +155,32 @@ fn open_gpu(adapter: Option<String>) -> Result<GpuContext, Failure> {
     let mut options = GpuOptions::default();
     options.adapter = adapter;
     let context = GpuContext::new(&options).map_err(Failure::Renderer)?;
-    match context.adapter_kind() {
-        AdapterKind::Software if !is_named => {
-            Err(Failure::SoftwareRenderer(context.adapter_name().to_owned()))
-        }
-        AdapterKind::Software | AdapterKind::Hardware => Ok(context),
+    check_adapter(context.adapter_name(), context.adapter_kind(), is_named)?;
+    Ok(context)
+}
+
+fn check_adapter(name: &str, kind: AdapterKind, is_named: bool) -> Result<(), Failure> {
+    match kind {
+        AdapterKind::Software if !is_named => Err(Failure::SoftwareRenderer(name.to_owned())),
+        AdapterKind::Software | AdapterKind::Hardware => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use soma_render::math::Affine3;
-    use soma_render::scene::{Camera, Scene, SceneMetadata, Transform, UpAxis};
-
     use std::num::NonZeroU32;
+    use std::path::{Path, PathBuf};
 
-    use super::{find_camera, parse_resolution, parse_time};
-    use crate::Failure;
+    use clap::Parser as _;
+    use soma_render::gpu::AdapterKind;
+    use soma_render::math::Affine3;
+    use soma_render::scene::{
+        Camera, Scene, SceneMetadata, SceneTime, TimeCode, Transform, UpAxis,
+    };
+    use soma_render_usd::Strictness;
+
+    use super::{check_adapter, find_camera, parse_resolution, parse_time, read_options};
+    use crate::{Arguments, Command, Failure};
 
     fn scene(cameras: &[&str]) -> Scene {
         let mut scene = Scene::new(SceneMetadata {
@@ -229,8 +233,49 @@ mod tests {
             found(&["/A"], Some("/C")).unwrap_err(),
             "the scene has no camera \"/C\"\n  \"/A\""
         );
-        let many = ["/A"; 12];
-        assert!(found(&many, None).unwrap_err().ends_with("\n  and 2 more"));
+        let many = found(&["/A"; 12], None).unwrap_err();
+        assert_eq!(many.matches("\n  \"/A\"").count(), 12);
+    }
+
+    #[test]
+    fn check_adapter_refuses_only_software_that_the_user_did_not_name() {
+        let (hardware, software) = (AdapterKind::Hardware, AdapterKind::Software);
+        for (kind, is_named) in [(hardware, false), (hardware, true), (software, true)] {
+            assert!(check_adapter("Example", kind, is_named).is_ok(), "{kind:?}");
+        }
+        let failure = check_adapter("llvmpipe", software, false).unwrap_err();
+        assert!(matches!(failure, Failure::SoftwareRenderer(name) if name == "llvmpipe"));
+    }
+
+    #[test]
+    fn read_options_follow_the_arguments() {
+        let options = |more: &[&str]| {
+            let required = [
+                "soma", "render", "a.usda", "--output", "a.exr", "--aov", "depth",
+            ];
+            let arguments = Arguments::try_parse_from(required.iter().chain(more)).unwrap();
+            let Command::Render(arguments) = arguments.command else {
+                panic!("the command is not render");
+            };
+            read_options(&arguments)
+        };
+        let default = options(&[]);
+        assert_eq!(default.time, SceneTime::Default);
+        assert_eq!(default.strictness, Strictness::Strict);
+        assert_eq!(default.asset_roots, Vec::<PathBuf>::new());
+
+        let changed = options(&[
+            "--time",
+            "-2.5",
+            "--lenient",
+            "--asset-root",
+            "one",
+            "--asset-root",
+            "two",
+        ]);
+        assert_eq!(changed.time, SceneTime::At(TimeCode::new(-2.5).unwrap()));
+        assert_eq!(changed.strictness, Strictness::Lenient);
+        assert_eq!(changed.asset_roots, [Path::new("one"), Path::new("two")]);
     }
 
     #[test]
