@@ -1,0 +1,137 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def "InstanceA" (
+        instanceable = true
+        prepend references = @./assets/prop.usda@
+    )
+    {
+        double3 xformOp:translate = (1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def "InstanceB" (
+        instanceable = true
+        prepend references = @./assets/prop.usda@
+    )
+    {
+        double3 xformOp:translate = (2, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        over "Tri"
+        {
+            uniform token orientation = "leftHanded"
+        }
+    }
+
+    def Xform "Blue" (
+        instanceable = true
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        references = </_group>
+    )
+    {
+        rel material:binding = </World/Looks/Blue> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    def Xform "Nested" (
+        instanceable = true
+        references = </_group>
+    )
+    {
+    }
+
+    def Xform "Unseen" (
+        instanceable = true
+        references = </_group>
+    )
+    {
+        token visibility = "invisible"
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+
+    def PointInstancer "Scatter"
+    {
+        rel prototypes = [</World/Scatter/Prototypes/Triangle>, </World/Scatter/Prototypes/Prop>]
+        int[] protoIndices = [0, 1, 0, 0]
+        int64[] ids = [10, 20, 30, 40]
+        int64[] invisibleIds = [30]
+        point3f[] positions = [(0, 0, 0), (3, 0, 0), (6, 0, 0), (9, 0, 0)]
+        point3f[] positions.timeSamples = {
+            0: [(0, 0, 0), (3, 0, 0), (6, 0, 0), (9, 0, 0)],
+            24: [(0, 24, 0), (3, 0, 0), (6, 0, 0), (9, 0, 0)],
+        }
+        quath[] orientations = [(1, 0, 0, 0), (0.7071, 0, 0.7071, 0), (1, 0, 0, 0), (1, 0, 0, 0)]
+        float3[] scales = [(1, 1, 1), (2, 2, 2), (1, 1, 1), (1, 2, 3)]
+        double3 xformOp:translate = (0, 0, 7)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Scope "Prototypes"
+        {
+            def Mesh "Triangle"
+            {
+                uniform token subdivisionScheme = "none"
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+                int[] faceVertexCounts = [3]
+                int[] faceVertexIndices = [0, 1, 2]
+                double3 xformOp:translate = (0, 0.5, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }
+
+            def "Prop" (
+                prepend references = @./assets/prop.usda@
+            )
+            {
+            }
+        }
+    }
+
+    def PointInstancer "Outer"
+    {
+        rel prototypes = </World/Outer/Inner>
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(0, 0, 0), (0, 100, 0)]
+
+        def PointInstancer "Inner"
+        {
+            rel prototypes = </_group>
+            int[] protoIndices = [0, 0]
+            point3f[] positions = [(10, 0, 0), (20, 0, 0)]
+            float3 xformOp:scale = (2, 2, 2)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+        }
+    }
+}
+
+class Xform "_group"
+{
+    def Xform "Inner" (
+        instanceable = true
+        references = @./assets/prop.usda@
+    )
+    {
+        float3 xformOp:rotateZYX = (10, 20, 30)
+        uniform token[] xformOpOrder = ["xformOp:rotateZYX"]
+    }
+}

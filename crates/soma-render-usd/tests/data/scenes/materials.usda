@@ -1,0 +1,176 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    prepend apiSchemas = ["MaterialBindingAPI", "CollectionAPI:shiny"]
+)
+{
+    rel material:binding = </World/Looks/Preview>
+    rel material:binding:collection:shiny = [</World.collection:shiny>, </World/Looks/OpenPbr>]
+    uniform token collection:shiny:expansionRule = "expandPrims"
+    rel collection:shiny:includes = </World/Group>
+    rel collection:shiny:excludes = </World/Group/Excluded>
+
+    def Mesh "Inherits"
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+
+    def Mesh "Own" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        rel material:binding = </World/Looks/OpenPbr>
+        rel material:binding:preview = </World/Looks/Preview>
+    }
+
+    def Mesh "Parts" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0)]
+        int[] faceVertexCounts = [4, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 2, 2, 3, 0]
+
+        def GeomSubset "Second" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding = </World/Looks/OpenPbr>
+        }
+
+        def GeomSubset "Other"
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "selection"
+            int[] indices = [0]
+        }
+    }
+
+    def Xform "Group"
+    {
+        def Mesh "Collected"
+        {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }
+
+        def Mesh "Excluded"
+        {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }
+    }
+
+    def Xform "Strong" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/OpenPbr> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+
+        def Mesh "Overruled" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            rel material:binding = </World/Looks/Preview>
+        }
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Preview"
+        {
+            float inputs:rough = 0.35
+            float inputs:rough.timeSamples = {
+                0: 0.35,
+                24: 0.85,
+            }
+            token inputs:stName = "st"
+            token outputs:surface.connect = </World/Looks/Preview/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Preview/Tex.outputs:rgb>
+                float inputs:roughness.connect = </World/Looks/Preview.inputs:rough>
+                float inputs:metallic = 1
+                normal3f inputs:normal = (0, 0, 1)
+                token outputs:surface
+            }
+
+            def Shader "Tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./assets/checker.png@
+                token inputs:sourceColorSpace = "sRGB"
+                token inputs:wrapS = "repeat"
+                float4 inputs:scale = (1, 0.5, 0.5, 1)
+                float2 inputs:st.connect = </World/Looks/Preview/Reader.outputs:result>
+                float3 outputs:rgb
+            }
+
+            def Shader "Reader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname.connect = </World/Looks/Preview.inputs:stName>
+                float2 outputs:result
+            }
+        }
+
+        def Material "OpenPbr"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/OpenPbr/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/OpenPbr/Graph.outputs:color>
+                float inputs:base_metalness = 0.25
+                float inputs:specular_ior = 1.45
+                float inputs:coat_weight = 0.5
+                int inputs:samples = 3
+                bool inputs:thin_walled = 1
+                token outputs:out
+            }
+
+            def NodeGraph "Graph"
+            {
+                color3f inputs:tint = (0.2, 0.4, 0.6)
+                color3f outputs:color.connect = </World/Looks/OpenPbr/Graph/Mul.outputs:out>
+
+                def Shader "Mul"
+                {
+                    uniform token info:id = "ND_multiply_color3"
+                    color3f inputs:in1.connect = </World/Looks/OpenPbr/Graph.inputs:tint>
+                    color3f inputs:in2 = (0.5, 0.5, 0.5)
+                    color3f outputs:out
+                }
+            }
+        }
+    }
+}

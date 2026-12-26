@@ -1,0 +1,33 @@
+[package]
+name = "soma-render-usd"
+description = "Reads USD files into scenes of Soma Render."
+publish = false
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openusd.workspace = true
+openusd-schemas = { workspace = true, features = [
+    "geom",
+    "lux",
+    "media",
+    "physics",
+    "proc",
+    "render",
+    "shade",
+    "skel",
+    "ui",
+    "vol",
+] }
+soma-render.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

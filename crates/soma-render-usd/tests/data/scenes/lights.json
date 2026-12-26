@@ -1,0 +1,602 @@
+{
+ "12": {
+  "cameras": [
+   {
+    "aperture": [
+     3.6,
+     2.4000000000000004
+    ],
+    "aperture_offset": [
+     0.15000000000000002,
+     0.0
+    ],
+    "clipping_range": [
+     1.0,
+     10000.0
+    ],
+    "focal_length": 3.5,
+    "lens": [
+     2.799999952316284,
+     250.0
+    ],
+    "name": "/World/Main",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     120.0,
+     100.0,
+     500.0
+    ]
+   },
+   {
+    "aperture": [
+     2.0954999923706055,
+     1.5290800094604493
+    ],
+    "aperture_offset": [
+     0.0,
+     0.0
+    ],
+    "clipping_range": [
+     1.0,
+     1000000.0
+    ],
+    "focal_length": 5.0,
+    "lens": null,
+    "name": "/World/Defaults",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Emissive",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [
+   {
+    "color": [
+     1.0,
+     0.8999999761581421,
+     0.800000011920929
+    ],
+    "name": "/World/Bulb",
+    "normalize": false,
+    "scale": 2121.320343559643,
+    "shape": {
+     "sphere": 5.0
+    },
+    "temperature": 3200.0,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     200.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Panel",
+    "normalize": true,
+    "scale": 1.0,
+    "shape": {
+     "rect": [
+      40.0,
+      20.0
+     ]
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Sun",
+    "normalize": false,
+    "scale": 50000.0,
+    "shape": {
+     "distant": 0.6000000238418579
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Sky",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": {
+      "name": "checker.png",
+      "size": 75
+     }
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/SceneSky",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": null
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     -0.4999999999999998,
+     0.8660254037844388,
+     0.0,
+     -0.8660254037844388,
+     -0.4999999999999998,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/SkyY",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": null
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "metres_per_unit": 0.01,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Z"
+ },
+ "default": {
+  "cameras": [
+   {
+    "aperture": [
+     3.6,
+     2.4000000000000004
+    ],
+    "aperture_offset": [
+     0.15000000000000002,
+     0.0
+    ],
+    "clipping_range": [
+     1.0,
+     10000.0
+    ],
+    "focal_length": 3.5,
+    "lens": [
+     2.799999952316284,
+     250.0
+    ],
+    "name": "/World/Main",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "aperture": [
+     2.0954999923706055,
+     1.5290800094604493
+    ],
+    "aperture_offset": [
+     0.0,
+     0.0
+    ],
+    "clipping_range": [
+     1.0,
+     1000000.0
+    ],
+    "focal_length": 5.0,
+    "lens": null,
+    "name": "/World/Defaults",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "instances": [
+   {
+    "element": null,
+    "materials": [
+     null
+    ],
+    "mesh": {
+     "double_sided": false,
+     "normals": null,
+     "positions": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       1.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       1.0,
+       0.0
+      ]
+     ],
+     "slots": [
+      0
+     ],
+     "source_faces": [
+      0
+     ],
+     "uvs": null
+    },
+    "name": "/World/Emissive",
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "lights": [
+   {
+    "color": [
+     1.0,
+     0.8999999761581421,
+     0.800000011920929
+    ],
+    "name": "/World/Bulb",
+    "normalize": false,
+    "scale": 1414.213562373095,
+    "shape": {
+     "sphere": 5.0
+    },
+    "temperature": 3200.0,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     200.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Panel",
+    "normalize": true,
+    "scale": 1.0,
+    "shape": {
+     "rect": [
+      40.0,
+      20.0
+     ]
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Sun",
+    "normalize": false,
+    "scale": 50000.0,
+    "shape": {
+     "distant": 0.6000000238418579
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/Sky",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": {
+      "name": "checker.png",
+      "size": 75
+     }
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/SceneSky",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": null
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     -0.4999999999999998,
+     0.8660254037844388,
+     0.0,
+     -0.8660254037844388,
+     -0.4999999999999998,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "name": "/World/SkyY",
+    "normalize": false,
+    "scale": 1.0,
+    "shape": {
+     "dome": null
+    },
+    "temperature": null,
+    "transform": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "metres_per_unit": 0.01,
+  "time_codes_per_second": 24.0,
+  "time_range": null,
+  "up_axis": "Z"
+ }
+}

@@ -2,6 +2,10 @@
 retries = 0
 default-filter = "not test(/(^|::)gpu::gpu_/)"
 
+[[profile.default.overrides]]
+filter = 'package(soma-render-usd) and test(/^mutation::/)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.gpu]
 default-filter = "test(/(^|::)gpu::gpu_/)"
 
