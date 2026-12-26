@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | The milestones of Soma Render, what each needs from slang-rust, and the Octane parity track |
 
 ## 1. Scope
@@ -24,7 +24,7 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | --- | --- | --- |
 | `M0` | Repository and founding documents | None |
 | `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, a basic dome light (`DEC-24`), an HDR image, and one user Slang texture | `M0`, and slang-rust 1.0.0 (`DEC-20`, PRP-24) |
-| `M2` | MaterialX graphs to Slang, noise, and implicit geometry | `M1` |
+| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
 | `M4` | Gaussian volumes and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry |
 | `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, and denoising | `M1` |
@@ -74,6 +74,8 @@ Exit criteria:
 Deliverables:
 
 - The compiler from MaterialX graphs to Slang (PRP-18).
+- The crate with bindings to C++ OpenUSD (`DEC-25`).
+- A USD reader on these bindings, beside the one on `openusd`.
 - The first noise types, as Slang nodes.
 - Implicit geometry as an extension point, so that a user can add a shape written in Slang (`DEC-12`).
 
@@ -88,6 +90,7 @@ Implicit geometry starts from the AABB acceleration structures that exist.
 Exit criteria:
 
 - A stated set of MaterialX nodes compiles, and a graph with any other node gives an error that names the node.
+- The reader on the bindings and the reader on `openusd` give the same scene for every conformance scene of SCN-45 in `docs/design/scene-and-usd.md`, within the tolerance of its tests. The reader on the bindings also passes checks with another oracle, because the expected results of those scenes come from C++ OpenUSD itself. The owner can then decide whether the bindings replace `openusd`.
 - Images of test materials match reference images, whose source the design document of the compiler names.
 - A user adds an implicit shape and a noise type with no change to the source code of the renderer.
 - The compile time of scenes with many user nodes has been measured (`RSK-1`).

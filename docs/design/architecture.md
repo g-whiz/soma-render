@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | The goals, scope, component boundaries, decisions, and risks of Soma Render |
 
 ## 1. Scope
@@ -49,7 +49,7 @@ The owner set these goals:
 2. MaterialX is the first-class material format.
 3. Slang is at the core of every engine component.
 4. Users extend the engine with their own Slang nodes.
-5. The implementation is in Rust and Slang, on the crates of the sibling project slang-rust. `DEC-6` states when a C++ library is allowed.
+5. The implementation is in Rust and Slang, on the crates of the sibling project slang-rust. `DEC-6` states when a C++ library is allowed, and `DEC-25` when one is preferred.
 6. Soma Render eventually reaches parity with Octane, including noise types and implicit geometry, with Slang where Octane uses Open Shading Language (OSL). `DEC-15` gives the measure.
 7. Neural primitives are first-class, and the renderer is a place to bring graphics research into production rendering.
 8. Soma Render integrates with Blender.
@@ -84,7 +84,7 @@ render target: camera + kernel + film settings -> pass buffers
 
 PRP-4. Soma Render has its own scene model, which accepts incremental edits, such as moving one object. USD readers sit behind an interface, in a crate of their own (`DEC-19`), and the rest of the renderer uses no USD library or type. A reader can then be replaced, and Blender can later edit the scene without a USD file.
 
-PRP-5. The first reader uses the Rust crate `openusd` [OPENUSD-RS]. SCN-32 gives the reasons for choosing it over the crate `layerstack` [LAYERSTACK]. Tests use the C++ OpenUSD library as the reference for what a file means.
+PRP-5. The first reader uses the Rust crate `openusd` [OPENUSD-RS], and `DEC-25` covers its possible replacement. SCN-32 gives the reasons for choosing it over the crate `layerstack` [LAYERSTACK]. Tests use the C++ OpenUSD library as the reference for what a file means.
 
 PRP-6. The renderer reports an error for a scene that does not fit in GPU memory, because the first releases do not stream scene data (`DEC-14`).
 
@@ -225,7 +225,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24 and `DEC-17` to `DEC-24` on 2026-12-25.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, and `DEC-25` on 2026-12-26.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -251,6 +251,7 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-22`, GPU tests: the tests that need a GPU pass on the owner's machine before every merge, because the GitHub CI runners have no GPU.
 - `DEC-23`, bindings crates: bindings to an external library, such as USD or MaterialX, always go in their own crate when other projects could use them. Publishing each such crate on crates.io is considered. It may have a permissive licence, such as MIT or Apache-2.0, by Rust convention.
 - `DEC-24`, dome light: a basic dome light with an HDR image is part of `M1`.
+- `DEC-25`, format libraries: for a file format, bindings to a mature, official library are preferred over an immature, unofficial Rust crate. For USD, the first reader uses the crate `openusd`, and a separate crate (`DEC-23`) with bindings to the C++ OpenUSD library of Pixar follows when the MaterialX work of `M2` starts. If the bindings work well, they may replace `openusd` completely.
 
 ## 11. Risks
 
@@ -258,7 +259,7 @@ These decisions bind every design document until the owner changes them. The own
 | --- | --- | --- |
 | `RSK-1` | Slang compile time can grow with the number of user nodes and materials | Measure it from the first milestone with user nodes. No solution is chosen |
 | `RSK-2` | The API of slang-rust changes often | Keeping calls to `slango` in few places (COR-1). Under `DEC-20`, a change arrives only with a new release |
-| `RSK-3` | The crate `openusd` is unproven, and SCN-32 lists its limits | The interface of PRP-4, the reference tests of PRP-5, and the MaterialX loader that SCN-32 plans. `DEC-6` permits C++ OpenUSD as a reader |
+| `RSK-3` | The crate `openusd` is unproven, and SCN-32 lists its limits | The interface of PRP-4, the reference tests of PRP-5, the options for MaterialX files in SCN-32, and the bindings of `DEC-25` |
 | `RSK-4` | Some features exist only as NVIDIA extensions, and linear swept spheres need an RTX 50 card. The development GPU is an RTX 4070 Laptop with 8 GB of memory, so it cannot test them | No milestone depends on linear swept spheres. Plain Slang is the fallback for neural inference (PRP-20) |
 | `RSK-5` | Hosted CI cannot run hardware ray tracing, so it misses failures there | `DEC-22` |
 | `RSK-6` | The licences of NVIDIA SDKs do not suit a GPL core | The core uses no such SDK. `DEC-1` keeps dual licensing possible |

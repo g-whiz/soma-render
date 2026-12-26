@@ -508,7 +508,7 @@ SCN-32. The reader uses `openusd` with its companion crate `openusd-schemas`, bo
 
 These limits of `openusd` shape the design:
 
-- It has no reader for MaterialX files (`.mtlx`). The plan for `M2` is a loader in this project.
+- It has no reader for MaterialX files (`.mtlx`). For `M2`, the choice between a loader in this project and the OpenUSD plugin UsdMtlx, through the bindings of `DEC-25`, is open.
 - Its releases contain breaking changes, so an upgrade is a change of its own that passes the tests of Section 6.
 - The error for a damaged `.usdz` package does not name the file, so the reader adds the name.
 - For a malformed layer that another layer names, it gives the reason only as text. The structured line and column exist only for the root layer.
