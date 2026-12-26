@@ -12,6 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 defaults:
   run:
     shell: bash
@@ -21,6 +24,9 @@ jobs:
     name: Run every check on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      BUILD_DIRECTORY: target
+      CACHE_NAME: check
     steps:
       - &checkout
         name: Check out the repository
@@ -54,8 +60,47 @@ jobs:
           mkdir -p "${HOME}/.local/bin"
           install -m 0755 "${work}/actionlint" "${HOME}/.local/bin/actionlint"
           printf '%s\n' "${HOME}/.local/bin" >>"${GITHUB_PATH}"
+      - &install-slang-tools
+        name: Install the tools that build Slang from source
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake g++ libclang-dev ninja-build python3
+      - &read-tool-versions
+        name: Read the versions of the tools and the crates that the build of Slang depends on
+        id: tools
+        run: |
+          set -euo pipefail
+          tools="$(rustc --version --verbose && c++ --version && cmake --version && dpkg-query --show libclang-dev)"
+          crates="$(grep --after-context=1 '^name = "slang' Cargo.lock)"
+          versions="$(printf '%s\n' "${tools}" "${crates}")"
+          printf '%s\n' "${versions}"
+          printf 'hash=%s\n' "$(sha256sum <<<"${versions}" | cut --delimiter=' ' --fields=1)" >>"${GITHUB_OUTPUT}"
+      - &restore-slang
+        name: Restore the built Slang
+        id: slang
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.BUILD_DIRECTORY }}/CACHEDIR.TAG
+            ${{ env.BUILD_DIRECTORY }}/slang-src
+          key: slang-${{ env.CACHE_NAME }}-${{ steps.tools.outputs.hash }}
       - name: Run just check
         run: just check
+      - &save-slang
+        name: Save the built Slang, unless its build did not finish
+        if: >-
+          always()
+          && steps.slang.outputs.cache-primary-key != ''
+          && steps.slang.outputs.cache-hit != 'true'
+          && hashFiles(format('{0}/CACHEDIR.TAG', env.BUILD_DIRECTORY)) != ''
+          && hashFiles(format('{0}/slang-src/slang-rhi-sys/*/stamp', env.BUILD_DIRECTORY)) != ''
+          && hashFiles(format('{0}/slang-src/slang-glslang-sys/*/stamp', env.BUILD_DIRECTORY)) != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.BUILD_DIRECTORY }}/CACHEDIR.TAG
+            ${{ env.BUILD_DIRECTORY }}/slang-src
+          key: ${{ steps.slang.outputs.cache-primary-key }}
 
   ci-only:
     name: Run ${{ matrix.recipe }} on Linux
@@ -65,6 +110,9 @@ jobs:
       fail-fast: false
       matrix:
         recipe: [check-features, check-msrv]
+    env:
+      BUILD_DIRECTORY: target
+      CACHE_NAME: ${{ matrix.recipe }}
     steps:
       - *checkout
       - name: Install the stable Rust toolchain
@@ -74,15 +122,22 @@ jobs:
         with:
           tool: just,cargo-hack
           fallback: none
+      - *install-slang-tools
+      - *read-tool-versions
+      - *restore-slang
       - name: Run the recipe
         env:
           RECIPE: ${{ matrix.recipe }}
         run: just "${RECIPE}"
+      - *save-slang
 
   coverage:
     name: Measure test coverage on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      BUILD_DIRECTORY: target/llvm-cov-target
+      CACHE_NAME: coverage
     steps:
       - *checkout
       - name: Install the stable Rust toolchain
@@ -92,8 +147,12 @@ jobs:
         with:
           tool: just,cargo-nextest,cargo-llvm-cov
           fallback: none
+      - *install-slang-tools
+      - *read-tool-versions
+      - *restore-slang
       - name: Write the coverage report
         run: just coverage
+      - *save-slang
       - name: Keep the coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

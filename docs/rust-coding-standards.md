@@ -18,7 +18,7 @@ This document does not define `just` recipes or continuous integration (CI) work
 
 Every lint name, lint group, and default level in this document was verified against the Rust 1.99.1 stable toolchain, including Cargo and Clippy, for crates on edition 2024 with Cargo resolver 3. This holds unless Section 4.7 says otherwise or the text says that a statement is not yet verified. The whole configuration of Sections 4.2 and 4.3 was run on a scratch workspace with that toolchain, cargo-nextest 0.9.151, and cargo-deny 0.20.2, and it produced no diagnostic for an unknown, renamed, or removed lint.
 
-The commands of Section 4.8 for the other tools were run on a scratch workspace with cargo-semver-checks 0.51.0, cargo-hack 0.6.46, cargo-machete 0.9.2, cargo-llvm-cov 0.9.1, typos 1.52.1, taplo 0.10.0, and actionlint 1.7.12. Statements in this document that describe what a lint or a tool reported come from those runs. CI installs the latest version of each tool when it runs, so its versions can differ from these.
+The commands of Section 4.8 for the other tools were run on a scratch workspace with cargo-semver-checks 0.51.0, cargo-hack 0.6.46, cargo-machete 0.9.2, cargo-llvm-cov 0.9.1, typos 1.52.1, taplo 0.10.0, and actionlint 1.7.12. Statements in this document that describe what a lint or a tool reported come from those runs. CI can use other versions, as the Technology Decisions section of `AGENTS.md` states.
 
 ### 1.2. How to Use This Document
 
@@ -26,7 +26,7 @@ An agent that writes code reads the judgement rules in Appendix A, and then the 
 
 A reviewer also starts from Appendix A, and reads the full rule in Sections 4.4 to 13 when a finding needs it. Section 16 says what to do when a design question falls outside every rule.
 
-Code contains only the comments that Section 7.2 of the writing guide lists, which `scripts/check-rust-comments` enforces, and API documentation follows Section 7 of the writing guide. This document does not repeat those rules.
+Code contains only the comments that Section 7.2 of the writing guide lists, which `scripts/check-rust-comments` enforces in part, and API documentation follows Section 7 of the writing guide. This document does not repeat those rules.
 
 ### 1.3. Sources and Precedence
 
@@ -461,7 +461,7 @@ The configuration of the tools that need one exists in the repository: `deny.tom
 | `cargo test --doc` | Doctests (Section 7.5 of the writing guide) | Run by the check |
 | `cargo doc` | The rustdoc lints (Section 7 of the writing guide) | Run by the check |
 | `cargo deny` | Licences that the project accepts, security advisories, banned and duplicate crates, and the allowed sources of crates, configured in `deny.toml` as this section requires | Run by the check |
-| `cargo insta` | Reviewing changes to snapshot tests (TEST-2) | Run by hand, once a crate has snapshot tests |
+| `cargo insta` | Reviewing changes to snapshot tests (TEST-2) | Run by hand |
 | `cargo semver-checks` | Breaking changes to the public API against the last release | Not run until the first release |
 | `cargo hack` | That every combination of Cargo features compiles (DEP-1), with `--feature-powerset`, and that the workspace builds with the toolchain of `rust-version` (DEP-4) | Run outside the check, by CI in every run of the workflow |
 | `cargo machete` | Unused dependencies | Run by the check |
@@ -470,7 +470,7 @@ The configuration of the tools that need one exists in the repository: `deny.tom
 | `taplo` | Formatting and validity of Tom's Obvious Minimal Language (TOML) files | Run by the check |
 | `actionlint` | GitHub Actions workflow files | Run by the check |
 | `shellcheck` | Shell scripts, and the shell inside every recipe | Run by the check |
-| `scripts/check-rust-comments` | That Rust source holds no comment other than API documentation and safety comments (Section 7.2 of the writing guide) | Run by the check |
+| `scripts/check-rust-comments` | That Rust source holds no comment other than documentation and safety comments, and no `///` comment on the non-public items that Section 7.2 of the writing guide lists | Run by the check |
 | `scripts/check-doc-headings` | The names, levels, order, and uniqueness of the headings in item documentation (Section 7.3 of the writing guide) | Run by the check |
 | `scripts/check-doctest-attributes` | That no documentation code block is marked `ignore` (Section 7.5 of the writing guide) | Run by the check |
 | `scripts/check-feature-docs` | That the crate-level documentation of each library names every Cargo feature in its `# Features` section (Section 7.8 of the writing guide) | Run by the check |
@@ -508,7 +508,9 @@ These command lines are those of the recipes. The arguments `--lcov --output-pat
 
 The command for `cargo semver-checks` is chosen with the first release, because the tool fails on a crate that has no published version.
 
-The CI job `coverage` runs the `coverage` recipe on Linux and uploads the report as an artifact, which is the only result of the job. Every command that runs nextest passes `--no-tests=warn`, because nextest otherwise fails a run that selects no test, and only a command-line option or an environment variable changes that.
+The CI job `coverage` runs the `coverage` recipe on Linux and uploads the report as an artifact, which is the only result of the job. Every command of the check and of CI that runs nextest passes `--no-tests=warn`, because nextest otherwise fails a run that selects no test, and only a command-line option or an environment variable changes that.
+
+The recipe `test-gpu` runs outside the check and CI. It passes `--no-tests=fail`, so that a filter that selects no test does not look like success. Section 14 of `docs/design/rendering-core.md` says when it accepts a software renderer.
 
 `cargo fmt --all` alone formats only the files that the module tree of each crate reaches, so it skips a file that a crate includes with `include!`. The file list after `--` makes rustfmt read every Rust file of the repository, including those. The recipes `fmt` and `check-fmt` compute the list, and each fails with its own message when `git ls-files` fails or lists no Rust file.
 

@@ -1,0 +1,18 @@
+---
+source: crates/soma-render-cli/tests/cli/usage.rs
+expression: "transcript(&soma(&[]).output().unwrap())"
+---
+status: 2
+--- stdout
+--- stderr
+Render scenes with the path tracer Soma Render
+
+Usage: soma <COMMAND>
+
+Commands:
+  devices  Print the name of each GPU on a line of its own
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+--- end

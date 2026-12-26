@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/usage.rs
+expression: transcript(&output)
+---
+status: 4
+--- stdout
+--- stderr
+error: cannot write to standard output
+caused by: No space left on device (os error 28)
+--- end
