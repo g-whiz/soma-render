@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: "transcript(&render(directory.path(), &scene, &[]))"
+---
+status: 1
+--- stdout
+--- stderr
+error: cannot read scene scene.usda: the scene has an error: </Triangle>: cannot build mesh: face vertex 2 names point 9 of 3
+error: </Triangle>: cannot build mesh: face vertex 2 names point 9 of 3
+--- end

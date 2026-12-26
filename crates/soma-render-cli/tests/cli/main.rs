@@ -5,4 +5,6 @@ mod common;
 #[cfg(test)]
 mod devices;
 #[cfg(test)]
+mod render;
+#[cfg(test)]
 mod usage;

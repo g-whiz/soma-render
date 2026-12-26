@@ -16,6 +16,7 @@ repository = "https://github.com/g-whiz/soma-render"
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+exr = { version = "1.74.3", default-features = false }
 insta = "1.49.0"
 openusd = "0.9.0"
 openusd-schemas = "0.9.0"
@@ -25,6 +26,7 @@ slang-compiler = { version = "1.0.0", features = ["vendored"] }
 slang-rhi = "1.0.0"
 slango = { version = "1.0.0", default-features = false, features = ["rhi"] }
 soma-render = { version = "0.1.0", path = "crates/soma-render" }
+soma-render-usd = { version = "0.1.0", path = "crates/soma-render-usd" }
 tempfile = "3.27.0"
 
 [workspace.lints.rust]

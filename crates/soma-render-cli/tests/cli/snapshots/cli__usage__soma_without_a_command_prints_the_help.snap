@@ -10,7 +10,8 @@ Render scenes with the path tracer Soma Render
 Usage: soma <COMMAND>
 
 Commands:
-  devices  Print the name of each GPU on a line of its own
+  devices  Print the name of each GPU on a line of its own, and mark software renderers
+  render   Render a USD scene to an EXR file
   help     Print this message or the help of the given subcommand(s)
 
 Options:

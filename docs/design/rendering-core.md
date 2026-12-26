@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | The GPU context, kernels, colour, user nodes, image output, and command-line tool, for `M1` |
 
 ## 1. Scope
@@ -15,6 +15,8 @@ This document specifies how `soma-render` turns a scene into an image on the GPU
 A paragraph labelled `COR-n` is a proposal that the owner has not decided. The unlabelled text, code blocks, and tables of Sections 3 to 14 are part of these proposals. Only what a cited `DEC` label states is decided. Section 15 lists the open questions, labelled `COQ-n`.
 
 The Rust and Slang blocks illustrate the API, and no compiler has checked them. Where the code exists, it is authoritative. The blocks omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
+
+This document describes the finished design, including parts that do not exist yet. The section Project Status of `AGENTS.md` says what exists, and COR-72 gives the order of implementation.
 
 ## 2. Terminology
 
@@ -41,19 +43,21 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 
 | Module | Visibility | Contents |
 | --- | --- | --- |
-| `gpu` | public | `GpuContext`, `GpuOptions`, `adapter_names` |
-| `render` | public | `RenderTarget`, `Render`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
+| `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Render`, `PassStatus`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
-| `output` | public | `RenderedImage`, `write_exr`, `write_png` |
+| `output` | public | `RenderedImage`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
-| `render::upload` | private | Scene data on the GPU |
+| `render::target` | private | `RenderTarget`, `FilmSettings`, and `Channel`, which `render` exports, and their checks |
+| `render::camera` | private | The film of the camera in the space of COR-15 |
+| `render::upload` | private | Scene data on the GPU, and the allocation errors of COR-11 |
 | `render::material` | private | Translating a `MaterialGraph` |
 | `render::light` | private | Light records, size factors, and the dome image |
 | `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, and the constants of the film |
 | `render::albedo` | private | The tables of COR-74 |
-| `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo` |
+| `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
 
-Every call to `slango` is in `gpu` or `render`, which limits the effect of `RSK-2`. No public signature names a type of `slango`.
+Every call to `slango` or `slang-rhi` is in `gpu` or `render`, which limits the effect of `RSK-2`. No public signature names a type of either crate.
 
 COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for each concept:
 
@@ -67,14 +71,14 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `channel.slang` | The one definition of each debug channel |
 | `debug.slang`, `path_tracing.slang` | The two kernels |
 
-COR-3. These dependencies are new. Their versions go into the workspace manifest, and their licences into `deny.toml`:
+COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
 
 | Crate | Use | Licence |
 | --- | --- | --- |
-| `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for telling a software renderer from a hardware GPU in a test and, in the library, for recognizing an out-of-memory error (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
-| `exr` | EXR files, for output and dome images | BSD-3-Clause |
+| `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for the kind of each adapter (COR-4) and for recognizing a failed allocation (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
+| `exr`, without its default features | EXR files, for output and dome images | BSD-3-Clause |
 | `image`, with the features `hdr` and `png` only | Radiance HDR files for input, and PNG files for output | MIT OR Apache-2.0 |
-| `tempfile` | The directory of the Slang files | MIT OR Apache-2.0 |
+| `tempfile` | The directory of the Slang files, and the temporary files of COR-64 | MIT OR Apache-2.0 |
 | `clap`, `ctrlc` | The command-line tool only | MIT OR Apache-2.0 |
 
 `slango` is used with `default-features = false` and the feature `rhi`. Its default feature is `wgpu`, and the two exclude each other.
@@ -92,12 +96,21 @@ pub struct GpuOptions { pub adapter: Option<String> }
 impl GpuContext {
     pub fn new(options: &GpuOptions) -> Result<Self>;
     pub fn adapter_name(&self) -> &str;
+    pub fn adapter_kind(&self) -> AdapterKind;
 }
 
-pub fn adapter_names() -> Result<Vec<String>>;
+#[non_exhaustive]
+pub struct Adapter { pub name: String, pub kind: AdapterKind }
+pub enum AdapterKind { Hardware, Software }
+
+pub fn adapters() -> Result<Vec<Adapter>>;
 ```
 
 COR-4. `GpuContext` owns the one `slango::Device` of the process, because creating a device can take seconds. `adapter` maps to `AdapterSelection::Name`, which matches part of a name, and `None` maps to `AdapterSelection::Default`. `new` returns `GpuUnsupported` when `ray_tracing_support` reports no acceleration structures or no ray queries.
+
+When the driver of the hardware GPU does not load, Vulkan can offer only a software renderer. The library accepts one, and a caller learns of it from `adapter_kind`.
+
+`adapters` returns `Software` for an adapter that `slang-rhi` lists as `AdapterType::Software`, and `Hardware` for every other type, including an unknown one. A context is `Hardware` only when that list has a hardware adapter with its name, so an adapter that the list lacks does not pass for a GPU.
 
 COR-5. `GpuContext` and `Render` are neither `Send` nor `Sync`, because the objects of `slango` are neither. A caller that needs a responsive thread creates both on a worker thread. A `Scene`, a `CancelToken`, and a `RenderedImage` can cross threads.
 
@@ -132,7 +145,7 @@ void intersect(uint3 thread : SV_DispatchThreadID, uniform uint width, uniform u
 
 The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
-A `ParameterBlock` of the wrapper can have a type that an imported module declares.
+A `ParameterBlock` of the wrapper can have a type that an imported module declares. That type can hold an acceleration structure, as `SceneData` does.
 
 These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
@@ -167,11 +180,17 @@ COR-9. Kernels read and write storage buffers of the element types `f32`, `u32`,
 
 ### 4.4. Submission and Waiting
 
-COR-10. Each `Call::dispatch` of `slango` is one submission and returns before the GPU finishes. A pass ends with a `Buffer::read` of a small buffer of counters, which waits for the GPU. The queued work is then at most one pass, and the renderer can report errors and cancel at that point.
+COR-10. Each `Call::dispatch` of `slango` is one submission and returns before the GPU finishes. A pass ends with a `Buffer::read` of a small buffer, such as the counters of the path tracer, which waits for the GPU. The queued work is then at most one pass, and the renderer can report errors and cancel at that point.
 
 ### 4.5. Failures
 
-COR-11. The renderer allocates every buffer of a render before the first pass. `slango` reports a failed allocation as `ErrorKind::Backend`, with a `slang_rhi::Error` of the kind `OutOfMemory` as its source. The renderer turns that case into `OutOfGpuMemory`, whose text gives the bytes needed for geometry, for the dome image, and for the film, so that a user knows what to reduce (PRP-6).
+COR-11. The renderer allocates every buffer of a render before the first pass. A failed allocation gives an error of `slango` with a `slang_rhi::Error` as its source. `slang-rhi` 1.0.0 returns the kind `Failed` for every Vulkan error, and never `OutOfMemory`.
+
+The renderer therefore returns `OutOfGpuMemory` for `Failed` when the operation was creating a buffer or an acceleration structure, and for `OutOfMemory` after any operation.
+
+The text of the error gives the bytes of the geometry buffers, of the film, and of the dome image, so that a user knows what to reduce (PRP-6). It names the acceleration structures without a size, because their sizes are not available.
+
+A buffer above the largest size that `slango` accepts for the device gives `SceneTooLarge` for the geometry and `InvalidRenderTarget` for the film. The renderer creates these buffers before it builds the acceleration structures, because a scene with a buffer above that size could otherwise use up the memory first and give `OutOfGpuMemory`.
 
 `slango` has no query for free memory, so the renderer cannot predict the failure. The driver can also place buffers in system memory, in which case the render is slow and gives no error.
 
@@ -181,9 +200,9 @@ COR-12. `slango` 1.0.0 does not identify a lost device. Any `Backend` error duri
 
 ### 5.1. Upload
 
-COR-13. `Render::new` uploads the whole scene. A `Render` does not follow later edits, and `M1` does not read `Changes`, so a caller that edited the scene creates a new `Render` on the same context.
+COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` does not follow later edits, and `M1` does not read `Changes`, so a caller that edited the scene creates a new `Render` on the same context.
 
-`SceneData` holds the acceleration structure and these buffers:
+`SceneData` holds the acceleration structure `surfaces` and the buffers of this table:
 
 | Buffer | Element | Contents |
 | --- | --- | --- |
@@ -191,26 +210,34 @@ COR-13. `Render::new` uploads the whole scene. A `Render` does not follow later 
 | `uvs` | `f32` | Two values for each UV |
 | `triangles` | `[u32; 4]` | Three point indices, and the source face |
 | `triangleSlots` | `u32` | The material slot of each triangle |
-| `objects` | `[u32; 4]` | Offsets into the buffers, `ObjectId`, and flags for the presence and layout of normals and UVs, and for sidedness |
-| `instances` | `[u32; 4]` | Object index, `InstanceId`, and the offset into `instanceMaterials` |
-| `instanceTransforms` | `[f32; 4]` | Three rows of object to world, then three rows of world to object |
+| `instances` | `[u32; 4]` | The offsets in `points`, `triangles`, `normals`, `uvs`, and `instanceMaterials`, then `ObjectId`, `InstanceId`, and flags for the presence and layout of normals and UVs, and for sidedness |
+| `normalTransforms` | `[f32; 4]` | Three rows of the inverse transpose of object to world, divided by its largest component |
+| `instanceTransforms` | `[f32; 4]` | Three rows of object to world, for the channels `position` and `tangent` |
 | `instanceMaterials` | `u32` | Material index for each slot |
 | `materials` | `[f32; 4]` | The parameters of Section 9.4, and `MaterialId` |
 | `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
 | `lights` | `[f32; 4]` | Shape, frame, density constants, and emission |
 | `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
 
-An empty table is uploaded with one zeroed element and a count of zero. Meshes that share their arrays are uploaded once.
+An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element, and a table that a shader loops over, such as `lights`, also has a count. Meshes that share their arrays are uploaded once.
 
-COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is its index in `instances`. A hidden instance is left out. The renderer returns `SceneTooLarge` for $2^{24}$ or more visible instances, which is the limit of an instance ID, and for a buffer whose element count does not fit in a `u32`.
+COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is its index in `instances`. A hidden instance and an instance of a mesh without triangles are left out. `slango` rejects a `Tlas` without an instance, so a scene with nothing to show gets one placeholder triangle whose instance mask is 0, which no ray meets.
+
+The number of distinct meshes has a limit that depends on the driver. `slango` 1.0.0 builds each `Blas` on its own, so each distinct mesh needs a submission and several memory allocations during the setup, and keeps at least one allocation for the whole render. A driver that allows only 4,096 allocations fails near that number of distinct meshes. Removing the limit needs a batch constructor in `slango`, and acceleration structures that share a buffer in `slang-rhi`.
+
+The renderer returns `SceneTooLarge` for $2^{24}$ or more visible instances, which is the limit of an instance ID, and for a buffer of more than `u32::MAX` bytes. A device can have a lower limit for a storage buffer. Neither `slango` nor `slang-rhi` 1.0.0 reports that limit, so the renderer cannot detect a buffer that exceeds it.
 
 ### 5.2. Precision and Orientation
 
-COR-15. The GPU works in a space with the axes of the world and its origin at the camera. The upload subtracts the camera position from each `f64` translation before it rounds to `f32` (SCN-7). `RenderedImage` adds it back to the `position` channel, which therefore shows world coordinates.
+COR-15. The GPU works in a space with the axes of the world and its origin at the camera. The upload subtracts the camera position from each `f64` translation before it rounds to `f32` (SCN-7). `RenderedImage` adds the camera position back to the `position` channel, which therefore shows world coordinates.
+
+An instance transform that overflows after the subtraction, or that has no inverse after rounding, is an `InvalidValue` error.
 
 COR-16. The geometric normal is computed in object space from the edges of the triangle, and then transformed with the inverse transpose of the instance transform. It stays on the front side under a mirrored transform (SCN-49), because for a front-side vector $v$ the product $(M^{-T} n) \cdot (M v)$ equals $n \cdot v$. A normal computed from world-space points would flip, so no code computes one that way.
 
 A ray hits the front when its direction and this normal have a negative dot product.
+
+The normal is zero for a triangle so narrow that the direction of its normal cannot be computed in `f32`. The depth of such a hit is still finite, which distinguishes it from a ray without a hit.
 
 COR-17. The shading normal is the interpolated normal, transformed in the same way, normalized, and flipped to the side of the geometric normal that the ray came from. A mesh without normals, or a normal of length zero, uses the geometric normal, flipped to that same side.
 
@@ -218,9 +245,15 @@ The flipped interpolated normal can still face away from the origin of the ray, 
 
 ### 5.3. Camera
 
-COR-18. The camera is a pinhole camera. The film width is the horizontal aperture. The film height is that width times the ratio of image height to image width, so pixels are square, and the vertical aperture is not used.
+COR-18. The renderer ignores the `lens` of a camera (SCN-51). The film width is the horizontal aperture. The film height is that width times the ratio of image height to image width, so pixels are square, and the vertical aperture is not used.
 
 Both aperture offsets shift the film. The clipping range limits the camera ray along the viewing axis.
+
+The renderer measures the film with a focal length of 1. A camera is an `InvalidRenderTarget` error when a component of the corner, the width, or the height of the film exceeds $2^{18}$ in this measure. The limit leaves 6 of the 24 bits of an `f32` for the focal axis, so rounding cannot make the direction of a ray zero.
+
+The limits of a ray are the clipping distances times the length of the direction before it is normalized, and they can become infinite. Vulkan permits this in a ray query. It requires a finite origin and direction, and limits that are not negative, not NaN, and in order (the rules 06348 to 06351 for `OpRayQueryInitializeKHR` in [VULKAN-SPIRV]).
+
+`closestHit` therefore does not trace a ray whose direction is not finite. It does not trace a ray whose direction is zero either, and it reports no hit for both.
 
 ## 6. Render Target and Passes
 
@@ -237,10 +270,14 @@ pub struct RenderTarget {
     pub aovs: Vec<Channel>,
     pub material_override: MaterialOverride,
 }
+impl RenderTarget {
+    pub fn new(camera: CameraId) -> Self;
+}
 
 #[non_exhaustive]
 pub enum Kernel { Debug(DebugSettings), PathTracing(PathTracingSettings) }
 
+#[non_exhaustive]
 pub struct FilmSettings { pub resolution: [NonZeroU32; 2], pub region: Option<Region> }
 pub struct Region { pub offset: [u32; 2], pub size: [NonZeroU32; 2] }
 pub struct SamplingSettings { pub samples: NonZeroU32, pub seed: u32 }
@@ -264,11 +301,15 @@ pub struct PathTracingSettings { pub color: ColorMode, pub max_depth: u32 }
 pub enum ColorMode { Rgb, Spectral { wavelengths: WavelengthCount } }
 ```
 
+`RenderTarget::new` sets the default of every field but the camera.
+
 COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each with one name and one default (PRP-2). The defaults are 1280 by 720 pixels, the whole image, 64 samples, seed 0, exposure 0, and no override.
 
 `samples` is at most $2^{24}$, the largest count up to which an `f32` holds every integer. The accumulation uses compensated summation, which keeps the rounding error of each addition and corrects the next one with it. The error of a sum is then about $2^{-23}$ of the sum of the absolute values, whatever the count. The shader marks these operations as `precise`, or else the compiler could remove the correction.
 
-A region outside the image is an `InvalidRenderTarget` error.
+A region outside the image is an `InvalidRenderTarget` error. So is an image with a buffer of more than `u32::MAX` bytes, or with a side of more than 65,535 thread groups of 8 pixels.
+
+`aovs` is empty by default, and a channel that it names twice is rendered once.
 
 ### 6.2. Rendering
 
@@ -279,7 +320,7 @@ impl<'gpu> Render<'gpu> {
     pub fn new(
         context: &'gpu GpuContext,
         scene: &Scene,
-        target: RenderTarget,
+        target: &RenderTarget,
         nodes: &NodeLibrary,
     ) -> Result<Self>;
     pub fn render_pass(&mut self, cancel: &CancelToken) -> Result<PassStatus>;
@@ -288,6 +329,7 @@ impl<'gpu> Render<'gpu> {
     pub fn warnings(&self) -> &[Warning];
 }
 
+#[non_exhaustive]
 pub enum PassStatus { Added { samples: u32 }, Finished, Cancelled }
 
 #[derive(Clone, Default)]
@@ -312,7 +354,9 @@ COR-20. A render has two pass buffers, one for the pass in progress and one for 
 
 `read_pass` returns the last complete pass, and `read_image` returns the mean of all complete passes. Before the first complete pass, both return an error of the kind `NoCompletePass`.
 
-COR-21. The debug kernel needs one pass for a channel. A view averages `samples` passes, with the ray at a random position in the pixel. `Finished` means that the requested samples exist and that the call did no work.
+COR-21. The debug kernel needs one pass for all channels. Each channel has one dispatch, which writes the buffer that `read_image` reads, without accumulation. A view averages `samples` passes, with the ray at a random position in the pixel.
+
+`Finished` means that the requested samples exist and that the call did no work.
 
 ## 7. Debug Kernel
 
@@ -357,9 +401,9 @@ COR-24. `View` selects what the debug kernel shows, and each variant holds its o
 
 Of the studio lights and the MatCap of PRP-9, `M1` has only the lights, because a MatCap needs an image texture.
 
-### 7.3. Order
+### 7.3. Translating Materials on Demand
 
-COR-25. The first image shows `depth` and `normal-geometric`, which need only points, indices, transforms, and the camera. The channels that need normals and UVs follow, then the identifiers, the material channels, and the views. The renderer translates materials only for a channel, view, or kernel that reads them. A scene with a material that `M1` cannot render therefore still shows its geometry.
+COR-25. The renderer translates materials only for a channel, view, or kernel that reads them. A scene with a material that `M1` cannot render therefore still shows its geometry.
 
 ## 8. Colour
 
@@ -534,6 +578,8 @@ public interface ILightSampler<C : IColor>
     float pdf(uint light, float3 position, float3 direction);
 }
 ```
+
+The debug kernel calls the functions `cameraRay` of `camera.slang` and `closestHit` of `tracer.slang`.
 
 `IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
 
@@ -868,11 +914,17 @@ The kinds are `InvalidNode` for these steps and `Shader` for a failure without a
 
 COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers.
 
-One part was chosen over one part for each layer, because all layers have the same size. The file has attributes for the version of the renderer, the samples, the seed, the colour build, and the number of wavelengths.
+One part was chosen over one part for each layer, because all layers have the same size. The attribute `software` holds the name and the version of the renderer. The file also has attributes for the samples, the seed, the colour build, and the number of wavelengths.
 
 COR-63. `write_png` writes an 8-bit preview. It multiplies the image by $2^e$ for the exposure $e$, clamps it, and applies the sRGB transfer function. A data channel is mapped for the preview: normals from -1 to 1 onto 0 to 1, identifiers to a random colour each, and other values from their smallest to their largest finite value. The EXR file never contains mapped values.
 
-COR-64. Both functions write to a temporary file in the target directory and rename it, so a failed write leaves an existing file as it was.
+COR-64. Both functions write to a temporary file in the directory of the target and rename it, so a failed call leaves an existing file as it was. When the path is a symbolic link, the target is the file that it names, and the link stays. A link to a file that does not exist is an error.
+
+`check_output_path` finds a path that cannot be written before a render starts, and `soma render` calls it before it reads the scene. It removes its temporary file at once, because a process that is killed during the render would otherwise leave the file behind. A later write can still fail, for example on a full disk.
+
+On Unix, the new file has the read, write, and execute permissions of the regular file that it replaces, but no setuid, setgid, or sticky bit. When its group differs from that of the old file, it gets no group permissions, because they would apply to other users. The call fails when it cannot set these permissions.
+
+Until these permissions are set, only the user can read the temporary file. Access control lists are not copied, so a restriction that only such a list sets is lost.
 
 ## 12. Command-Line Tool
 
@@ -887,7 +939,7 @@ soma render /tmp/scenes/room.usda --output /tmp/room.exr --samples 256 --aov dep
 soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view instance --preview /tmp/ids.png
 ```
 
-- `devices` prints one adapter name on each line of standard output.
+- `devices` prints one adapter name on each line of standard output, followed by ` (software renderer)` for an adapter of the kind `Software`. This mark is not part of the name, so `--adapter` does not accept it.
 - `check` reads the scene, translates its materials and lights, decodes a dome image, and compiles the kernels with the node files (COR-61). It needs no GPU and writes no image.
 - `render` renders one image.
 
@@ -924,6 +976,10 @@ These options apply to `render` only:
 | `--max-depth N` | 8 | Surface interactions of a path |
 | `--adapter TEXT` | The default adapter | Part of an adapter name |
 
+`render` uses a software renderer only when `--adapter` is given. Without the option, it stops with an error when the default adapter is a software renderer, because a slow render would otherwise be the only sign that the driver of the GPU did not load.
+
+When the scene has no camera with the name that `--camera` gives, or has several cameras and the option is absent, the error lists every camera of the scene.
+
 An option of another kernel or view, `--samples` with a debug channel, or `--wavelengths` with `--color rgb`, is a usage error, so the tool ignores no option silently.
 
 ### 12.2. Output and Exit Status
@@ -938,8 +994,8 @@ The first interrupt from the keyboard cancels the pass, writes the image of the 
 | --- | --- |
 | 0 | Success, including a run with warnings |
 | 1 | The scene, a material, a light, or a node file has an error, or the scene is too large (`SceneTooLarge`) |
-| 2 | The command line is wrong, or its values give an `InvalidRenderTarget` error |
-| 3 | No suitable GPU, not enough GPU memory, or a failure of the GPU |
+| 2 | The command line is wrong, its values give an `InvalidRenderTarget` error or an `InvalidOptions` error of the reader, or it does not determine a camera of the scene |
+| 3 | No suitable GPU, a software renderer without `--adapter`, not enough GPU memory, or a failure of the GPU |
 | 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written |
 | 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
 | 130 | Interrupted. The image exists if at least one pass was complete |
@@ -955,8 +1011,8 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `OutOfGpuMemory` | An allocation failed (COR-11) |
 | `GpuFailure` | Any other failure of the GPU layer, such as a failed listing of the adapters, a listed adapter that does not open, a pipeline that the driver refuses, or a failed pass (COR-12) |
 | `TemporaryFiles` | The files of COR-6 cannot be written, or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
-| `SceneTooLarge` | A limit of COR-14 or COR-45 |
-| `InvalidRenderTarget` | An unknown camera, a setting outside its range, or a diagnostic with the debug kernel |
+| `SceneTooLarge` | A limit of COR-11, COR-14, or COR-45 |
+| `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image that is too large (COR-11 and COR-19), another setting outside its range, or a diagnostic with the debug kernel |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
 | `UnsupportedMaterial` | COR-43 |
 | `UnsupportedLight` | COR-45 and COR-48 |
@@ -1021,14 +1077,12 @@ COR-71. The dome light has these tests:
 
 | Label | Question | Needed by |
 | --- | --- | --- |
-| `COQ-2` | Does Adobe's `openpbr-bsdf` compile to SPIR-V through `slango`, so that it can check the lobes in the RGB build? | Step 8 of Section 16 |
-| `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | Step 6 of Section 16 |
+| `COQ-2` | Does Adobe's `openpbr-bsdf` compile to SPIR-V through `slango`, so that it can check the lobes in the RGB build? | The specular and metal lobes |
+| `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | The option `--color` |
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
-| `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | Step 6 of Section 16 |
-| `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date, and gives no message. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists. | Step 5 of Section 16, before a user can pass a node file |
+| `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
+| `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date, and gives no message. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists. | The option `--node`, with which a user passes a node file |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
-| `COQ-9` | How does the renderer keep a software renderer from passing for a GPU? When the driver of the hardware GPU does not load, Vulkan can offer only a software renderer. `soma devices` then lists it like a GPU, and `GpuContext::new` uses it without saying so. The proposal is to read the type of the adapter from `slang-rhi`, whose `adapter_type()` returns `AdapterType::Software` for a software renderer, to label such an adapter in `soma devices`, and to refuse it by default unless the user names it | Step 2 of Section 16, before `soma render` exists |
-| `COQ-10` | Which test covers a `ParameterBlock` whose type holds an acceleration structure, as `SceneData` does (Section 5.1)? | Step 2 of Section 16 |
 
 ## 16. Order of Implementation
 
@@ -1037,7 +1091,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 1. Add the dependencies, `GpuContext`, the wrapper, and `soma devices`. A test runs a compute shader whose types come from a node file.
 2. Upload points, triangles, and instances. `soma render` writes `depth` and `normal-geometric` of a USD scene to an EXR file.
 3. Add the other geometry channels, the identifiers, the regions, and the PNG preview.
-4. Add the translation of materials, `Checker`, the material channels, and the views.
+4. Add the translation of materials with the override, `Checker`, the material channels, and the views with their samples.
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
 7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, and the diagnostics, tested by the furnace.
@@ -1074,6 +1128,7 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 - [RGB2SPEC] The reference code of [JAKOB2019], <https://github.com/mitsuba-renderer/rgb2spec>.
 - [USDLUX] OpenUSD, the schema UsdLux, attribute `inputs:normalize` of `LightAPI`, <https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/release/pxr/usd/usdLux/schema.usda>.
 - [VEACH1997] Veach, "Robust Monte Carlo Methods for Light Transport Simulation", Ph.D. dissertation, 1997, <https://graphics.stanford.edu/papers/veach_thesis/>.
+- [VULKAN-SPIRV] Khronos Group, Vulkan Specification, appendix "Vulkan Environment for SPIR-V", <https://docs.vulkan.org/spec/latest/appendices/spirvenv.html>.
 - [WAECHTER2019] Waechter and Binder, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing Gems, 2019, <https://research.nvidia.com/publication/2019-03_fast-and-robust-method-avoiding-self-intersection>.
 - [WILKIE2014] Wilkie et al., "Hero Wavelength Spectral Sampling", Computer Graphics Forum, 2014, <https://cgg.mff.cuni.cz/publications/hero-wavelength-spectral-sampling/>.
 - [WYMAN2013] Wyman, Sloan, and Shirley, `Simple Analytic Approximations to the CIE XYZ Color Matching Functions`, Journal of Computer Graphics Techniques 2(2), 2013, <https://jcgt.org/published/0002/02/01/>.

@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: the scene has several cameras, so name one with --camera
+  "/Camera"
+  "/Other"
+--- end

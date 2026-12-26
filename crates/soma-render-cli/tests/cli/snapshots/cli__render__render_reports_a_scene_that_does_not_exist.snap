@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 1
+--- stdout
+--- stderr
+error: cannot read scene scene.usda: the file cannot be read
+caused by: No such file or directory (os error 2)
+--- end

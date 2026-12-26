@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 4
+--- stdout
+--- stderr
+error: cannot write the image: the file "missing/image.exr" cannot be written
+caused by: the directory "missing" does not exist
+--- end

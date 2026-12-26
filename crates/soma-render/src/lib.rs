@@ -1,10 +1,14 @@
 //! An extensible path tracer in Rust and Slang.
 //!
-//! Use this crate to describe a scene, to edit it, and to connect to a
+//! Use this crate to describe a scene, to edit it, and to render it on a
 //! graphics processing unit (GPU). The module [`scene`] holds the scene model,
 //! which is the set of types that say what is rendered, and it needs no GPU.
-//! The module [`gpu`] holds the connection to a GPU. The crate
-//! `soma-render-cli` has the command-line tool, which is built on this one.
+//! The module [`gpu`] holds the connection to a GPU, [`render`] renders the
+//! image, and [`output`] writes it to a file. The image shows the shape of the
+//! scene, such as its depth, and neither materials nor lights.
+//!
+//! The crate `soma-render-usd` reads a scene from a file, and `soma-render-cli`
+//! has the command-line tool, which is built on both.
 //!
 //! This example builds a scene with one triangle and places it in the world:
 //!
@@ -76,7 +80,8 @@ mod error;
 pub mod gpu;
 pub mod math;
 mod node;
-mod render;
+pub mod output;
+pub mod render;
 pub mod scene;
 
 pub use error::{Error, ErrorKind, Result};

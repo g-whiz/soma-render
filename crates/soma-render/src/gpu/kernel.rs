@@ -13,12 +13,25 @@ const LOAD: &str = "load a shader";
 
 const PACKAGE: &str = "soma";
 
-const SOURCES: [(&str, &str); 3] = [
+const SOURCES: [(&str, &str); 7] = [
+    (
+        "camera.slang",
+        include_str!("../../slang/soma/camera.slang"),
+    ),
+    (
+        "channel.slang",
+        include_str!("../../slang/soma/channel.slang"),
+    ),
     ("color.slang", include_str!("../../slang/soma/color.slang")),
+    ("debug.slang", include_str!("../../slang/soma/debug.slang")),
     ("scene.slang", include_str!("../../slang/soma/scene.slang")),
     (
         "texture.slang",
         include_str!("../../slang/soma/texture.slang"),
+    ),
+    (
+        "tracer.slang",
+        include_str!("../../slang/soma/tracer.slang"),
     ),
 ];
 
@@ -82,10 +95,6 @@ pub(super) struct Loaded {
 }
 
 impl GpuContext {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only tests have a kernel to load")
-    )]
     pub(crate) fn load_kernel(
         &self,
         kernel: &KernelSource,
@@ -206,6 +215,7 @@ mod tests {
     };
     use crate::ErrorKind;
     use crate::node::NodeFile;
+    use crate::render::DEBUG;
 
     const PROBE: KernelSource = KernelSource {
         file: "probe.slang",
@@ -221,6 +231,8 @@ void probe(uint3 thread : SV_DispatchThreadID)
 }
 "#,
     };
+
+    const PROBE_IMPORTS: [&str; 3] = ["color.slang", "scene.slang", "texture.slang"];
 
     const STRIPES: &str = include_str!("testdata/stripes.slang");
 
@@ -240,6 +252,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         global: &GlobalSession,
         files: &ShaderFiles,
         source: &str,
+        entry_point: &str,
     ) -> slang_compiler::Result<usize> {
         let session = Session::builder(global)
             .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
@@ -248,7 +261,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let module = session
             .load_module_from_source("soma_wrapper", "soma_wrapper.slang", source)?
             .into_value();
-        let entry_point = module.entry_point("probe")?;
+        let entry_point = module.entry_point(entry_point)?;
         let program = session
             .compose(&[
                 Component::Module(&module),
@@ -307,7 +320,17 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
         let source = wrapper(files.directory(), &PROBE, None);
-        assert!(compile(&global, &files, &source).unwrap() > 0);
+        assert!(compile(&global, &files, &source, "probe").unwrap() > 0);
+    }
+
+    #[test]
+    fn wrapper_compiles_with_every_kernel_of_the_renderer() {
+        let global = GlobalSession::new().unwrap();
+        let files = ShaderFiles::new().unwrap();
+        let source = wrapper(files.directory(), &DEBUG, None);
+        if let Err(error) = compile(&global, &files, &source, "showChannel") {
+            panic!("{error}");
+        }
     }
 
     #[test]
@@ -327,7 +350,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
             let (_directory, path) = write_node(name, STRIPES);
             let node = NodeFile::new(&path, "Stripes").unwrap();
             let source = wrapper(files.directory(), &PROBE, Some(&node));
-            if let Err(error) = compile(&global, &files, &source) {
+            if let Err(error) = compile(&global, &files, &source, "probe") {
                 panic!("{name:?}: {error}");
             }
         }
@@ -342,7 +365,10 @@ void probe(uint3 thread : SV_DispatchThreadID)
         for name in ["Missing", "struct", "float", "This", "_", "IColor", "Rgb"] {
             let node = NodeFile::new(&path, name).unwrap();
             let source = wrapper(files.directory(), &PROBE, Some(&node));
-            assert!(compile(&global, &files, &source).is_err(), "{name}");
+            assert!(
+                compile(&global, &files, &source, "probe").is_err(),
+                "{name}"
+            );
         }
     }
 
@@ -376,15 +402,19 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let global = GlobalSession::new().unwrap();
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
+        let source = wrapper(files.directory(), &DEBUG, None);
+        if let Err(error) = compile(&global, &files, &source, "showChannel") {
+            panic!("{error}");
+        }
         let elsewhere = tempfile::tempdir().unwrap();
         for parent in [Path::new(&directory), elsewhere.path()] {
-            for (name, _) in SOURCES {
+            for name in PROBE_IMPORTS {
                 let import = format!("import {PACKAGE}.{};", name.trim_end_matches(".slang"));
                 let path = parent.join("stripes.slang");
                 std::fs::write(&path, format!("{import}\n{STRIPES}")).unwrap();
                 let node = NodeFile::new(&path, "Stripes").unwrap();
                 let source = wrapper(files.directory(), &PROBE, Some(&node));
-                if let Err(error) = compile(&global, &files, &source) {
+                if let Err(error) = compile(&global, &files, &source, "probe") {
                     panic!("{name} in {}: {error}", parent.display());
                 }
             }
@@ -408,7 +438,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
             std::fs::write(directory.path().join(name), neighbour).unwrap();
             let node = NodeFile::new(&path, "Stripes").unwrap();
             let source = wrapper(files.directory(), &PROBE, Some(&node));
-            if let Err(error) = compile(&global, &files, &source) {
+            if let Err(error) = compile(&global, &files, &source, "probe") {
                 panic!("{name}: {error}");
             }
         }

@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 4
+--- stdout
+--- stderr
+error: cannot write the image: the file "image.exr" cannot be written
+caused by: the path is a symbolic link to a file that does not exist
+--- end
