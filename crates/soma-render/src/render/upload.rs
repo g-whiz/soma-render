@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::error::Error as StdError;
 
 use slango::{Blas, BlasGeometry, BlasOptions, Buffer, Call, Device, Element, Tlas, TlasOptions};
@@ -8,13 +8,18 @@ use super::grid::round;
 use super::target::FilmSettings;
 use crate::math::Affine3;
 use crate::scene::check::to_index;
-use crate::scene::{Instance, Mesh, Scene, Visibility};
+use crate::scene::{
+    Instance, InstanceId, MaterialId, MaterialSlots, Mesh, Object, ObjectId, Scene, VertexData,
+    Visibility,
+};
 use crate::{Error, ErrorKind, Result};
 
 const UPLOAD: &str = "upload the scene to the GPU";
 const ALLOCATE: &str = "allocate GPU memory";
 
 const INSTANCE_LIMIT: usize = 1 << 24;
+
+const UV_LAYOUT_SHIFT: u32 = 2;
 
 const PLACEHOLDER: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 
@@ -109,20 +114,90 @@ fn is_lack_of_memory(kind: slang_rhi::ErrorKind, operation: slang_rhi::Operation
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Geometry<'scene> {
     meshes: Vec<&'scene Mesh>,
     points: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
     triangles: Vec<[u32; 4]>,
-    placements: Vec<Placement>,
-    instances: Vec<[u32; 4]>,
-    normal_transforms: Vec<[f32; 4]>,
+    triangle_slots: Vec<u32>,
+    mesh_of_instance: Vec<usize>,
+    instances: Vec<[[u32; 4]; 2]>,
+    instance_transforms: Vec<[[f32; 4]; 3]>,
+    normal_transforms: Vec<[[f32; 4]; 3]>,
+    instance_materials: Vec<u32>,
 }
 
-#[derive(Debug)]
-struct Placement {
-    mesh: usize,
-    transform: [[f32; 4]; 3],
+#[derive(Clone, Copy, Debug)]
+enum VertexLayout {
+    Absent,
+    PerPoint,
+    PerCorner,
+}
+
+impl VertexLayout {
+    fn shader_value(self) -> u32 {
+        match self {
+            Self::Absent => 0,
+            Self::PerPoint => 1,
+            Self::PerCorner => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MeshRecord {
+    first_point: u32,
+    first_triangle: u32,
+    first_normal: u32,
+    first_uv: u32,
+    normal_layout: VertexLayout,
+    uv_layout: VertexLayout,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct InstanceRecord {
+    mesh: MeshRecord,
+    first_material: u32,
+    object: ObjectId,
+    instance: InstanceId,
+}
+
+impl InstanceRecord {
+    fn to_words(self) -> [[u32; 4]; 2] {
+        let Self {
+            mesh:
+                MeshRecord {
+                    first_point,
+                    first_triangle,
+                    first_normal,
+                    first_uv,
+                    normal_layout,
+                    uv_layout,
+                },
+            first_material,
+            object,
+            instance,
+        } = self;
+        let layouts = normal_layout.shader_value() | (uv_layout.shader_value() << UV_LAYOUT_SHIFT);
+        [
+            [first_point, first_triangle, first_normal, first_uv],
+            [
+                first_material,
+                object.get().get(),
+                instance.get().get(),
+                layouts,
+            ],
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VisibleInstance<'scene> {
+    id: InstanceId,
+    instance: &'scene Instance,
+    object: &'scene Object,
 }
 
 impl<'scene> Geometry<'scene> {
@@ -130,54 +205,120 @@ impl<'scene> Geometry<'scene> {
         let visible = visible_instances(scene);
         check_instance_count(visible.len())?;
         let (meshes, mesh_of_instance) = distinct_meshes(&visible);
-        let point_count = meshes.iter().map(|mesh| mesh.points().len()).sum();
-        let triangle_count = meshes.iter().map(|mesh| mesh.triangles().len()).sum();
+        let objects = distinct_objects(&visible);
+        let mut geometry = Self::with_capacity(&meshes, &objects, visible.len())?;
+
+        let records: Vec<MeshRecord> = meshes.iter().map(|mesh| geometry.add_mesh(mesh)).collect();
+        let first_materials: HashMap<ObjectId, u32> = objects
+            .into_iter()
+            .map(|(id, object)| (id, geometry.add_materials(object)))
+            .collect();
+        for (visible, &mesh) in visible.iter().zip(&mesh_of_instance) {
+            let object = visible.instance.object;
+            let record = InstanceRecord {
+                mesh: records[mesh],
+                first_material: first_materials[&object],
+                object,
+                instance: visible.id,
+            };
+            geometry.add_instance(visible.instance, record, origin)?;
+        }
+        geometry.meshes = meshes;
+        geometry.mesh_of_instance = mesh_of_instance;
+        Ok(geometry)
+    }
+
+    fn with_capacity(
+        meshes: &[&Mesh],
+        objects: &[(ObjectId, &Object)],
+        instance_count: usize,
+    ) -> Result<Self> {
+        let sum = |count: fn(&Mesh) -> usize| meshes.iter().map(|mesh| count(mesh)).sum();
+        let point_count = sum(|mesh| mesh.points().len());
+        let normal_count = sum(|mesh| mesh.normals().map_or(0, |data| values_of(data).len()));
+        let uv_count = sum(|mesh| mesh.uvs().map_or(0, |data| values_of(data).len()));
+        let triangle_count = sum(|mesh| mesh.triangles().len());
+        let material_count = objects.iter().map(|(_, it)| it.materials.len()).sum();
         check_size("points", point_count, size_of::<[f32; 3]>())?;
+        check_size("normals", normal_count, size_of::<[f32; 3]>())?;
+        check_size("UV coordinates", uv_count, size_of::<[f32; 2]>())?;
         check_size("triangles", triangle_count, size_of::<[u32; 4]>())?;
-
-        let mut points = Vec::with_capacity(point_count);
-        let mut triangles = Vec::with_capacity(triangle_count);
-        let mut starts = Vec::with_capacity(meshes.len());
-        for mesh in &meshes {
-            starts.push([checked_u32(points.len()), checked_u32(triangles.len())]);
-            points.extend(
-                mesh.points()
-                    .iter()
-                    .map(|point| [point.x, point.y, point.z]),
-            );
-            let faces = mesh.triangles().iter().zip(mesh.source_faces().iter());
-            triangles.extend(faces.map(|(&[a, b, c], &face)| [a, b, c, face]));
-        }
-
-        let mut placements = Vec::with_capacity(visible.len());
-        let mut instances = Vec::with_capacity(visible.len());
-        let mut normal_transforms = Vec::with_capacity(3 * visible.len());
-        for ((instance, _), mesh) in visible.into_iter().zip(mesh_of_instance) {
-            let matrix = relative_transform(instance, origin)?;
-            placements.push(Placement {
-                mesh,
-                transform: rows(&matrix),
-            });
-            let [first_point, first_triangle] = starts[mesh];
-            instances.push([first_point, first_triangle, 0, 0]);
-            normal_transforms.extend(normal_transform(&matrix));
-        }
+        check_size("materials of objects", material_count, size_of::<u32>())?;
         Ok(Self {
-            meshes,
-            points,
-            triangles,
-            placements,
-            instances,
-            normal_transforms,
+            points: Vec::with_capacity(point_count),
+            normals: Vec::with_capacity(normal_count),
+            uvs: Vec::with_capacity(uv_count),
+            triangles: Vec::with_capacity(triangle_count),
+            triangle_slots: Vec::with_capacity(triangle_count),
+            instances: Vec::with_capacity(instance_count),
+            instance_transforms: Vec::with_capacity(instance_count),
+            normal_transforms: Vec::with_capacity(instance_count),
+            instance_materials: Vec::with_capacity(material_count),
+            ..Self::default()
         })
+    }
+
+    fn add_mesh(&mut self, mesh: &Mesh) -> MeshRecord {
+        let first_point = checked_u32(self.points.len());
+        let first_triangle = checked_u32(self.triangles.len());
+        let first_normal = checked_u32(self.normals.len());
+        let first_uv = checked_u32(self.uvs.len());
+
+        let points = mesh.points().iter();
+        self.points
+            .extend(points.map(|point| [point.x, point.y, point.z]));
+        let faces = mesh.triangles().iter().zip(mesh.source_faces().iter());
+        self.triangles
+            .extend(faces.map(|(&[a, b, c], &face)| [a, b, c, face]));
+        match mesh.material_slots() {
+            MaterialSlots::Single => self.triangle_slots.resize(self.triangles.len(), 0),
+            MaterialSlots::PerTriangle { count: _, slots } => {
+                self.triangle_slots.extend_from_slice(slots);
+            }
+        }
+
+        MeshRecord {
+            first_point,
+            first_triangle,
+            first_normal,
+            first_uv,
+            normal_layout: append(&mut self.normals, mesh.normals(), |it| [it.x, it.y, it.z]),
+            uv_layout: append(&mut self.uvs, mesh.uvs(), |it| [it.x, it.y]),
+        }
+    }
+
+    fn add_materials(&mut self, object: &Object) -> u32 {
+        let first = checked_u32(self.instance_materials.len());
+        let identifier = |id: &Option<MaterialId>| id.map_or(0, |id| id.get().get());
+        self.instance_materials
+            .extend(object.materials.iter().map(identifier));
+        first
+    }
+
+    fn add_instance(
+        &mut self,
+        instance: &Instance,
+        record: InstanceRecord,
+        origin: [f64; 3],
+    ) -> Result<()> {
+        let matrix = relative_transform(instance, origin)?;
+        self.instance_transforms.push(rows(&matrix));
+        self.normal_transforms.push(normal_transform(&matrix));
+        self.instances.push(record.to_words());
+        Ok(())
     }
 
     pub(super) fn byte_count(&self) -> u64 {
         [
             size_of_val(self.points.as_slice()),
+            size_of_val(self.normals.as_slice()),
+            size_of_val(self.uvs.as_slice()),
             size_of_val(self.triangles.as_slice()),
+            size_of_val(self.triangle_slots.as_slice()),
             size_of_val(self.instances.as_slice()),
+            size_of_val(self.instance_transforms.as_slice()),
             size_of_val(self.normal_transforms.as_slice()),
+            size_of_val(self.instance_materials.as_slice()),
         ]
         .into_iter()
         .map(|bytes| u64::from(checked_u32(bytes)))
@@ -185,16 +326,17 @@ impl<'scene> Geometry<'scene> {
     }
 
     pub(super) fn upload(&self, memory: &Memory<'_>) -> Result<SceneBuffers> {
-        let triangles = memory.geometry(&self.triangles)?;
-        let points = memory.geometry(self.points.as_flattened())?;
-        let instances = memory.geometry(&self.instances)?;
-        let normal_transforms = memory.geometry(&self.normal_transforms)?;
         Ok(SceneBuffers {
+            points: memory.geometry(self.points.as_flattened())?,
+            normals: memory.geometry(self.normals.as_flattened())?,
+            uvs: memory.geometry(self.uvs.as_flattened())?,
+            triangles: memory.geometry(&self.triangles)?,
+            triangle_slots: memory.geometry(&self.triangle_slots)?,
+            instances: memory.geometry(self.instances.as_flattened())?,
+            instance_transforms: memory.geometry(self.instance_transforms.as_flattened())?,
+            normal_transforms: memory.geometry(self.normal_transforms.as_flattened())?,
+            instance_materials: memory.geometry(&self.instance_materials)?,
             surfaces: self.build_surfaces(memory)?,
-            points,
-            triangles,
-            instances,
-            normal_transforms,
         })
     }
 
@@ -213,14 +355,16 @@ impl<'scene> Geometry<'scene> {
         }
 
         let placeholder;
-        let instances: Vec<slango::Instance<'_>> = if self.placements.is_empty() {
+        let instances: Vec<slango::Instance<'_>> = if self.mesh_of_instance.is_empty() {
             placeholder = build(&PLACEHOLDER, &[0, 1, 2])?;
             vec![slango::Instance::new(&placeholder).with_mask(0)]
         } else {
-            let placed = |it: &Placement| {
-                slango::Instance::new(&meshes[it.mesh]).with_transform(it.transform)
+            let placed = |(&mesh, &transform): (&usize, &[[f32; 4]; 3])| {
+                slango::Instance::new(&meshes[mesh]).with_transform(transform)
             };
-            self.placements.iter().map(placed).collect()
+            let transforms = self.instance_transforms.iter();
+            let placements = self.mesh_of_instance.iter().zip(transforms);
+            placements.map(placed).collect()
         };
         Tlas::new(memory.device, &instances, &TlasOptions::default())
             .map_err(|error| memory.geometry_failure(&error))
@@ -230,27 +374,62 @@ impl<'scene> Geometry<'scene> {
 pub(super) struct SceneBuffers {
     surfaces: Tlas,
     points: Buffer<f32>,
+    normals: Buffer<f32>,
+    uvs: Buffer<f32>,
     triangles: Buffer<[u32; 4]>,
+    triangle_slots: Buffer<u32>,
     instances: Buffer<[u32; 4]>,
+    instance_transforms: Buffer<[f32; 4]>,
     normal_transforms: Buffer<[f32; 4]>,
+    instance_materials: Buffer<u32>,
 }
 
 impl SceneBuffers {
     pub(super) fn bind<'a>(&'a self, call: &mut Call<'a>) {
         call.tlas("scene.surfaces", &self.surfaces)
             .bind("scene.points", &self.points)
+            .bind("scene.normals", &self.normals)
+            .bind("scene.uvs", &self.uvs)
             .bind("scene.triangles", &self.triangles)
+            .bind("scene.triangleSlots", &self.triangle_slots)
             .bind("scene.instances", &self.instances)
-            .bind("scene.normalTransforms", &self.normal_transforms);
+            .bind("scene.instanceTransforms", &self.instance_transforms)
+            .bind("scene.normalTransforms", &self.normal_transforms)
+            .bind("scene.instanceMaterials", &self.instance_materials);
     }
 }
 
-fn visible_instances(scene: &Scene) -> Vec<(&Instance, &Mesh)> {
+fn append<T, const N: usize>(
+    target: &mut Vec<[f32; N]>,
+    data: Option<&VertexData<T>>,
+    components: impl Fn(&T) -> [f32; N],
+) -> VertexLayout {
+    let Some(data) = data else {
+        return VertexLayout::Absent;
+    };
+    target.extend(values_of(data).iter().map(components));
+    match data {
+        VertexData::PerPoint(_) => VertexLayout::PerPoint,
+        VertexData::PerCorner(_) => VertexLayout::PerCorner,
+    }
+}
+
+fn values_of<T>(data: &VertexData<T>) -> &[T] {
+    match data {
+        VertexData::PerPoint(values) | VertexData::PerCorner(values) => values,
+    }
+}
+
+fn visible_instances(scene: &Scene) -> Vec<VisibleInstance<'_>> {
     scene
         .instances()
         .filter(|(_, instance)| instance.visibility == Visibility::Visible)
-        .map(|(_, instance)| (instance, mesh_of(scene, instance)))
-        .filter(|(_, mesh)| !mesh.triangles().is_empty())
+        .map(|(id, instance)| VisibleInstance {
+            id,
+            instance,
+            object: object_of(scene, instance),
+        })
+        .filter(|visible| !visible.object.mesh.triangles().is_empty())
         .collect()
 }
 
@@ -258,21 +437,19 @@ fn visible_instances(scene: &Scene) -> Vec<(&Instance, &Mesh)> {
     clippy::expect_used,
     reason = "a scene never holds an instance whose object it does not hold"
 )]
-fn mesh_of<'scene>(scene: &'scene Scene, instance: &Instance) -> &'scene Mesh {
-    let object = scene.object(instance.object);
-    &object
+fn object_of<'scene>(scene: &'scene Scene, instance: &Instance) -> &'scene Object {
+    scene
+        .object(instance.object)
         .expect("internal error: every instance names an object of its scene")
-        .mesh
 }
 
-fn distinct_meshes<'scene>(
-    visible: &[(&'scene Instance, &'scene Mesh)],
-) -> (Vec<&'scene Mesh>, Vec<usize>) {
+fn distinct_meshes<'scene>(visible: &[VisibleInstance<'scene>]) -> (Vec<&'scene Mesh>, Vec<usize>) {
     let mut meshes = Vec::new();
     let mut known = HashMap::new();
     let indices = visible
         .iter()
-        .map(|&(_, mesh)| {
+        .map(|visible| {
+            let mesh = &visible.object.mesh;
             let arrays = (mesh.points().as_ptr(), mesh.triangles().as_ptr());
             match known.entry(arrays) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -284,6 +461,14 @@ fn distinct_meshes<'scene>(
         })
         .collect();
     (meshes, indices)
+}
+
+fn distinct_objects<'scene>(
+    visible: &[VisibleInstance<'scene>],
+) -> Vec<(ObjectId, &'scene Object)> {
+    let mut known = HashSet::new();
+    let objects = visible.iter().map(|it| (it.instance.object, it.object));
+    objects.filter(|&(id, _)| known.insert(id)).collect()
 }
 
 fn relative_transform(instance: &Instance, origin: [f64; 3]) -> Result<Affine3> {
@@ -377,9 +562,9 @@ mod tests {
         is_lack_of_memory,
     };
     use crate::ErrorKind;
-    use crate::math::Affine3;
+    use crate::math::{Affine3, Vec2, Vec3};
     use crate::render::testing::{at, camera, mesh, scene, triangle};
-    use crate::scene::{Mesh, Visibility};
+    use crate::scene::{Instance, Interpolation, Mesh, Object, Transform, Visibility};
 
     const ORIGIN: [f64; 3] = [0.0; 3];
 
@@ -418,15 +603,82 @@ mod tests {
         );
         assert_eq!(
             geometry.instances,
-            [[0, 0, 0, 0], [3, 1, 0, 0], [0, 0, 0, 0]]
+            [
+                [[0, 0, 0, 0], [0, 1, 1, 0]],
+                [[3, 1, 0, 0], [1, 3, 3, 0]],
+                [[0, 0, 0, 0], [2, 5, 5, 0]]
+            ]
         );
-        let offsets: Vec<f32> = geometry
-            .placements
-            .iter()
-            .map(|placement| placement.transform[0][3])
-            .collect();
+        let transforms = geometry.instance_transforms.iter();
+        let offsets: Vec<f32> = transforms.map(|rows| rows[0][3]).collect();
         assert_eq!(offsets, [0.0, 1.0, 2.0]);
-        assert_eq!(geometry.byte_count(), 7 * 12 + 3 * 16 + 3 * 16 + 9 * 16);
+        assert_eq!(
+            geometry.byte_count(),
+            7 * 12 + 3 * (16 + 4) + 3 * (32 + 48 + 48 + 4)
+        );
+    }
+
+    #[test]
+    fn new_records_where_the_vertex_data_and_the_materials_of_each_mesh_start() {
+        let points = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+            .map(|[x, y, z]| Vec3 { x, y, z });
+        let square = || Mesh::builder(points.to_vec(), vec![3, 3], vec![0, 1, 2, 0, 2, 3]);
+        let normals = |values: &[f32]| values.iter().map(|&x| Vec3 { x, y: 0.0, z: 1.0 }).collect();
+        let uvs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|x| Vec2 { x, y: -x });
+        let smooth = square()
+            .normals(Interpolation::PerPoint, normals(&[1.0, 2.0, 3.0, 4.0]))
+            .uvs(Interpolation::PerCorner, uvs.to_vec())
+            .build()
+            .unwrap();
+        let creased = square()
+            .normals(Interpolation::PerFace, normals(&[5.0, 6.0]))
+            .uvs(Interpolation::PerPoint, uvs[..4].to_vec())
+            .face_materials(2, vec![1, 0])
+            .build()
+            .unwrap();
+        let (mut scene, _) = scene(&[(smooth, at(ORIGIN))], camera());
+        let mut edit = scene.edit();
+        let object = edit
+            .add_object(Object {
+                name: "creased".into(),
+                mesh: creased,
+                materials: vec![None, None],
+            })
+            .unwrap();
+        for _ in 0..2 {
+            edit.add_instance(Instance {
+                name: "creased".into(),
+                element: None,
+                object,
+                transform: Transform::new(Affine3::IDENTITY).unwrap(),
+                visibility: Visibility::Visible,
+            })
+            .unwrap();
+        }
+        edit.commit().unwrap();
+
+        let geometry = Geometry::new(&scene, ORIGIN).unwrap();
+
+        let first = geometry.normals.iter().map(|normal| normal[0]);
+        assert_eq!(
+            first.collect::<Vec<_>>(),
+            [1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 6.0, 6.0, 6.0]
+        );
+        let expected = uvs.iter().chain(&uvs[..4]).map(|uv| [uv.x, uv.y]);
+        assert_eq!(geometry.uvs, expected.collect::<Vec<_>>());
+        assert_eq!(geometry.triangle_slots, [0, 0, 1, 0]);
+        assert_eq!(geometry.instance_materials, [0; 3]);
+        assert_eq!(
+            geometry.instances,
+            [
+                [[0, 0, 0, 0], [0, 1, 1, 0b10_01]],
+                [[4, 2, 4, 6], [1, 2, 2, 0b01_10]],
+                [[4, 2, 4, 6], [1, 2, 3, 0b01_10]]
+            ]
+        );
+        let meshes = 8 * 12 + 10 * 12 + 10 * 8 + 4 * (16 + 4);
+        let instances = 3 * (32 + 48 + 48) + 3 * 4;
+        assert_eq!(geometry.byte_count(), meshes + instances);
     }
 
     #[test]
@@ -434,7 +686,7 @@ mod tests {
         let far = 1.0e9;
         let (scene, _) = scene(&[(triangle(), at([far + 0.25, -far, 0.0]))], camera());
         let geometry = Geometry::new(&scene, [far, -far - 0.5, 1.0]).unwrap();
-        let translation = geometry.placements[0].transform.map(|row| row[3]);
+        let translation = geometry.instance_transforms[0].map(|row| row[3]);
         assert_eq!(translation, [0.25, 0.5, -1.0]);
     }
 
@@ -448,7 +700,7 @@ mod tests {
         let (scene, _) = scene(&[(triangle(), mirror)], camera());
         let geometry = Geometry::new(&scene, ORIGIN).unwrap();
         assert_eq!(
-            geometry.normal_transforms,
+            geometry.normal_transforms[0],
             [
                 [-0.5, 0.0, 0.0, 0.0],
                 [0.0, 0.25, 0.0, 0.0],

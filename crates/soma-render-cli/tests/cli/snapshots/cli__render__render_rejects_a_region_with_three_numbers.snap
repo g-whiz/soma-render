@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value '1,2,3' for '--region <X,Y,W,H>': it is not four whole numbers, such as 0,0,640,360, with a width and a height above zero
+
+For more information, try '--help'.
+--- end

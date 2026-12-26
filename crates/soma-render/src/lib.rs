@@ -5,7 +5,8 @@
 //! which is the set of types that say what is rendered, and it needs no GPU.
 //! The module [`gpu`] holds the connection to a GPU, [`render`] renders the
 //! image, and [`output`] writes it to a file. The image shows the shape of the
-//! scene, such as its depth, and neither materials nor lights.
+//! scene, such as its depth, and which object each pixel belongs to. It shows
+//! neither the look of materials nor lights.
 //!
 //! The crate `soma-render-usd` reads a scene from a file, and `soma-render-cli`
 //! has the command-line tool, which is built on both.

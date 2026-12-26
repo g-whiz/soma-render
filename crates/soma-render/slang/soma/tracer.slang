@@ -35,6 +35,7 @@ public Hit closestHit(SceneData scene, Ray ray)
     {
         hit.isFound = true;
         hit.distance = query.CommittedRayT();
+        hit.barycentrics = query.CommittedTriangleBarycentrics();
         hit.instance = query.CommittedInstanceID();
         hit.triangle = query.CommittedPrimitiveIndex();
     }

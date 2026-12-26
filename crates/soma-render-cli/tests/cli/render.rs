@@ -53,6 +53,38 @@ fn render_rejects_a_resolution_of_zero() {
 }
 
 #[test]
+fn render_rejects_a_region_outside_the_image_before_it_reads_the_scene() {
+    let more = ["--resolution", "40x30", "--region", "30,5,11,2"];
+    let output = soma(&RENDER).args(more).output().unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_rejects_a_region_with_three_numbers() {
+    let output = soma(&RENDER).args(["--region", "1,2,3"]).output().unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_rejects_a_preview_that_replaces_the_image() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = render(directory.path(), SCENE, &["--preview", "./image.exr"]);
+    insta::assert_snapshot!(transcript(&output));
+    assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn render_reports_a_missing_directory_of_the_preview_before_it_reads_the_scene() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = soma(&RENDER)
+        .args(["--preview", "missing/image.png"])
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
 fn render_reports_a_scene_that_does_not_exist() {
     let directory = tempfile::tempdir().unwrap();
     let output = soma(&RENDER)
@@ -94,10 +126,8 @@ fn render_continues_after_a_problem_when_it_is_lenient() {
     insta::assert_snapshot!(transcript(&output));
 }
 
-#[test]
-fn render_counts_the_problems_that_it_does_not_show() {
-    let directory = tempfile::tempdir().unwrap();
-    let meshes = (0..1003).map(|index| {
+fn broken_meshes(count: usize) -> String {
+    let meshes = (0..count).map(|index| {
         format!(
             r#"def Mesh "Mesh{index}"
 {{
@@ -109,7 +139,13 @@ fn render_counts_the_problems_that_it_does_not_show() {
 "#
         )
     });
-    let scene = format!("#usda 1.0\n{}", meshes.collect::<Vec<_>>().concat());
+    meshes.collect::<Vec<_>>().concat()
+}
+
+#[test]
+fn render_counts_the_problems_that_it_does_not_show() {
+    let directory = tempfile::tempdir().unwrap();
+    let scene = format!("#usda 1.0\n{}", broken_meshes(1003));
     let output = render(directory.path(), &scene, &[]);
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -160,10 +196,15 @@ fn render_keeps_the_old_image_when_it_fails() {
 }
 
 mod gpu {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
     use exr::prelude::{FlatSamples, read_first_flat_layer_from_file};
     use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
 
-    use super::{SCENE, render};
+    use super::{RENDER, SCENE, broken_meshes, render, soma};
+
+    const PIPE_CAPACITY: usize = 65_536;
 
     #[test]
     fn gpu_render_writes_an_image_on_the_adapter_that_the_user_names() {
@@ -199,6 +240,77 @@ mod gpu {
         assert!((5.0..5.01).contains(&centre), "{centre}");
         assert_eq!([1, 2, 3].map(|axis| value(axis, 16, 8)), [0.0, 0.0, 1.0]);
         assert_eq!(value(0, 0, 0).to_bits(), f32::INFINITY.to_bits());
+    }
+
+    #[test]
+    fn gpu_render_writes_a_region_and_a_preview_of_the_first_channel() {
+        let context = GpuContext::new(&GpuOptions::default()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("scene.usda"), SCENE).unwrap();
+        let output = soma(&["render", "scene.usda", "--output", "ids.exr"])
+            .args(["--aov", "object,depth", "--preview", "ids.png"])
+            .args(["--resolution", "32x16", "--region", "2,1,20,12"])
+            .args(["--adapter", context.adapter_name()])
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.stderr, b"");
+        assert_eq!(output.status.code(), Some(0));
+
+        let image = read_first_flat_layer_from_file(directory.path().join("ids.exr")).unwrap();
+        let display = image.attributes.display_window;
+        assert_eq!((display.size.0, display.size.1), (32, 16));
+        let layer = image.layer_data;
+        assert_eq!((layer.size.0, layer.size.1), (20, 12));
+        let position = layer.attributes.layer_position;
+        assert_eq!((position.0, position.1), (2, 1));
+        let FlatSamples::U32(ids) = &layer.channel_data.list[1].sample_data else {
+            panic!("the identifiers are not whole numbers");
+        };
+        assert!(ids.contains(&0) && ids.contains(&1));
+
+        let preview = image::open(directory.path().join("ids.png")).unwrap();
+        let image::DynamicImage::ImageRgb8(preview) = preview else {
+            panic!("the preview does not have 8 bits for each colour");
+        };
+        assert_eq!(preview.dimensions(), (20, 12));
+        for (pixel, &id) in preview.pixels().zip(ids) {
+            assert_eq!(pixel.0 == [0; 3], id == 0);
+        }
+    }
+
+    #[test]
+    fn gpu_render_reports_that_only_the_preview_was_not_written() {
+        let context = GpuContext::new(&GpuOptions::default()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        std::fs::create_dir(path("previews")).unwrap();
+        let scene = format!("{SCENE}{}", broken_meshes(1000));
+        std::fs::write(path("scene.usda"), scene).unwrap();
+        let mut child = soma(&RENDER)
+            .args(["--preview", "previews/image.png", "--lenient"])
+            .args(["--resolution", "8x8", "--adapter", context.adapter_name()])
+            .current_dir(directory.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let mut errors = child.stderr.take().unwrap();
+        errors.read_exact(&mut [0]).unwrap();
+        std::fs::remove_dir(path("previews")).unwrap();
+        let mut text = String::new();
+        errors.read_to_string(&mut text).unwrap();
+
+        assert!(text.len() > PIPE_CAPACITY, "{}", text.len());
+        assert_eq!(child.wait().unwrap().code(), Some(4));
+        let end = text.find("error: the image").unwrap();
+        assert_eq!(
+            &text[end..],
+            "error: the image was written to \"image.exr\", but the preview was not\n\
+             caused by: cannot write the image: the file \"previews/image.png\" cannot be written\n\
+             caused by: the directory \"previews\" does not exist\n"
+        );
+        assert!(path("image.exr").exists());
     }
 
     #[test]

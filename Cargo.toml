@@ -17,6 +17,7 @@ repository = "https://github.com/g-whiz/soma-render"
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 exr = { version = "1.74.3", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 insta = "1.49.0"
 openusd = "0.9.0"
 openusd-schemas = "0.9.0"

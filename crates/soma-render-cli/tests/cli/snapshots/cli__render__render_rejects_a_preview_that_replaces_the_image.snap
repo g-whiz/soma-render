@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: --output and --preview name the same file
+--- end

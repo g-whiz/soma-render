@@ -1,12 +1,12 @@
 use std::io::{self, Write};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
-use soma_render::output::{check_output_path, write_exr};
-use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
+use soma_render::output::{check_output_path, write_exr, write_png};
+use soma_render::render::{Channel, FilmSettings, PassStatus, Region, Render, RenderTarget};
 use soma_render::scene::{CameraId, Scene, SceneTime, TimeCode};
 use soma_render_usd::{Diagnostic, DroppedDiagnostics, ReadOptions, Strictness, read_scene};
 
@@ -19,6 +19,9 @@ pub(crate) struct RenderArguments {
     /// The EXR file to write, which replaces an existing file
     #[arg(long, value_name = "FILE")]
     output: PathBuf,
+    /// An additional PNG file, which shows the first channel of `--aov` as a picture
+    #[arg(long, value_name = "FILE")]
+    preview: Option<PathBuf>,
     /// The channels to write, separated by commas
     #[arg(
         long,
@@ -34,6 +37,9 @@ pub(crate) struct RenderArguments {
     /// The width and the height of the image in pixels
     #[arg(long, value_name = "WxH", default_value = "1280x720", value_parser = parse_resolution)]
     resolution: [NonZeroU32; 2],
+    /// The part of the image to render, as the pixels to its left and above it, its width, and its height [default: the whole image]
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
+    region: Option<Region>,
     /// The time code at which animated values are read [default: the values without animation]
     #[arg(long, value_name = "CODE", allow_negative_numbers = true, value_parser = parse_time)]
     time: Option<TimeCode>,
@@ -65,6 +71,22 @@ fn parse_resolution(text: &str) -> Result<[NonZeroU32; 2], &'static str> {
         .ok_or("it is not two whole numbers above zero, such as 1280x720")
 }
 
+fn parse_region(text: &str) -> Result<Region, &'static str> {
+    let offset = |part: &str| part.parse::<u32>().ok();
+    let side = |part: &str| part.parse::<NonZeroU32>().ok();
+    let region = |parts: &[&str]| match *parts {
+        [left, top, width, height] => Some(Region {
+            offset: [offset(left)?, offset(top)?],
+            size: [side(width)?, side(height)?],
+        }),
+        _ => None,
+    };
+    let parts: Vec<&str> = text.split(',').collect();
+    region(&parts).ok_or(
+        "it is not four whole numbers, such as 0,0,640,360, with a width and a height above zero",
+    )
+}
+
 fn parse_time(text: &str) -> Result<TimeCode, String> {
     let value = text
         .parse()
@@ -73,7 +95,9 @@ fn parse_time(text: &str) -> Result<TimeCode, String> {
 }
 
 pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
-    check_output_path(&arguments.output).map_err(Failure::Renderer)?;
+    let film = film_settings(&arguments);
+    film.check().map_err(Failure::Renderer)?;
+    check_outputs(&arguments.output, arguments.preview.as_deref())?;
     let outcome =
         read_scene(&arguments.scene, &read_options(&arguments)).map_err(Failure::Scene)?;
     #[expect(
@@ -88,14 +112,55 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     );
 
     let mut target = RenderTarget::new(find_camera(&outcome.scene, arguments.camera.as_deref())?);
-    target.film.resolution = arguments.resolution;
+    target.film = film;
     target.aovs = arguments.aov;
+    let preview = arguments.preview.zip(target.aovs.first().copied());
 
     let context = open_gpu(arguments.adapter)?;
     let mut render = Render::new(&context, &outcome.scene, &target).map_err(Failure::Renderer)?;
     while render.render_pass().map_err(Failure::Renderer)? != PassStatus::Finished {}
     let image = render.read_image().map_err(Failure::Renderer)?;
-    write_exr(&arguments.output, &image).map_err(Failure::Renderer)
+    write_exr(&arguments.output, &image).map_err(Failure::Renderer)?;
+    if let Some((path, channel)) = preview {
+        write_png(path, &image, channel).map_err(|error| Failure::Preview {
+            output: arguments.output,
+            error,
+        })?;
+    }
+    Ok(())
+}
+
+fn film_settings(arguments: &RenderArguments) -> FilmSettings {
+    let mut film = FilmSettings::default();
+    film.resolution = arguments.resolution;
+    film.region = arguments.region;
+    film
+}
+
+fn check_outputs(output: &Path, preview: Option<&Path>) -> Result<(), Failure> {
+    check_output_path(output).map_err(Failure::Renderer)?;
+    let Some(preview) = preview else {
+        return Ok(());
+    };
+    check_output_path(preview).map_err(Failure::Renderer)?;
+    if real_path(output) == real_path(preview) {
+        return Err(Failure::Usage(
+            "--output and --preview name the same file".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    let existing = path.canonicalize().ok();
+    let new = || {
+        let directory = match path.parent()? {
+            parent if parent == Path::new("") => Path::new("."),
+            parent => parent,
+        };
+        Some(directory.canonicalize().ok()?.join(path.file_name()?))
+    };
+    existing.or_else(new).unwrap_or_else(|| path.to_owned())
 }
 
 fn read_options(arguments: &RenderArguments) -> ReadOptions {
@@ -180,7 +245,10 @@ mod tests {
     };
     use soma_render_usd::Strictness;
 
-    use super::{check_adapter, find_camera, parse_resolution, parse_time, read_options};
+    use super::{
+        check_adapter, check_outputs, find_camera, parse_region, parse_resolution, parse_time,
+        read_options,
+    };
     use crate::{Arguments, Command, Failure};
 
     fn scene(cameras: &[&str]) -> Scene {
@@ -294,6 +362,46 @@ mod tests {
             "4294967296x1",
         ] {
             assert!(parse_resolution(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_region_accepts_an_offset_and_a_positive_size_only() {
+        let region = parse_region("0,5,640,480").unwrap();
+        assert_eq!(region.offset, [0, 5]);
+        assert_eq!(region.size.map(NonZeroU32::get), [640, 480]);
+        for text in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "1,2,0,4",
+            "1,2,3,0",
+            "-1,2,3,4",
+            "1,2,3,",
+            "1,2,3,4294967296",
+        ] {
+            assert!(parse_region(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn check_outputs_rejects_two_names_of_one_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("image");
+        let again = directory.path().join(".").join("image");
+        let other = directory.path().join("other");
+        for _ in ["missing", "present"] {
+            assert!(check_outputs(&image, None).is_ok());
+            assert!(check_outputs(&image, Some(&other)).is_ok());
+            let failure = check_outputs(&image, Some(&again)).unwrap_err();
+            assert!(matches!(failure, Failure::Usage(_)), "{failure}");
+            std::fs::write(&image, "old").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("image", &other).unwrap();
+            let failure = check_outputs(&image, Some(&other)).unwrap_err();
+            assert!(matches!(failure, Failure::Usage(_)), "{failure}");
         }
     }
 

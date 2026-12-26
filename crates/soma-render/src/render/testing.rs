@@ -1,4 +1,7 @@
+use super::{Channel, PassStatus, Render, RenderTarget};
+use crate::gpu::{GpuContext, GpuOptions};
 use crate::math::{Affine3, Vec3};
+use crate::output::RenderedImage;
 use crate::scene::{
     Camera, CameraId, Instance, Mesh, Object, Scene, SceneMetadata, Transform, UpAxis, Visibility,
 };
@@ -66,4 +69,17 @@ pub(super) fn scene(placed: &[(Mesh, Affine3)], camera: Camera) -> (Scene, Camer
     let camera = edit.add_camera(camera).unwrap();
     edit.commit().unwrap();
     (scene, camera)
+}
+
+pub(super) fn render(scene: &Scene, target: &RenderTarget) -> RenderedImage {
+    let context = GpuContext::new(&GpuOptions::default()).unwrap();
+    let mut render = Render::new(&context, scene, target).unwrap();
+    while render.render_pass().unwrap() != PassStatus::Finished {}
+    render.read_image().unwrap()
+}
+
+pub(super) fn layer(image: &RenderedImage, channel: Channel) -> &[[u32; 4]] {
+    let mut layers = image.layers.iter();
+    let layer = layers.find(|layer| layer.channel == channel);
+    &layer.unwrap().pixels
 }

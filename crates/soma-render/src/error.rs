@@ -34,11 +34,11 @@ pub enum ErrorKind {
     OutOfGpuMemory,
     /// The GPU or its driver failed in a way that no other kind describes.
     GpuFailure,
-    /// The scene has more instances, points, or triangles than a GPU can
-    /// address.
+    /// The scene has more instances, points, triangles, or other data of one
+    /// kind than a GPU can address.
     SceneTooLarge,
-    /// The camera, the size, or the channels of the image to render are not
-    /// usable.
+    /// The camera, the size, the region, or the channels of the image to render
+    /// are not usable.
     InvalidRenderTarget,
     /// The image was read before the first pass was complete.
     NoCompletePass,

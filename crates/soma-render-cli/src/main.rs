@@ -3,6 +3,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -24,7 +25,7 @@ enum Command {
     /// Print the name of each GPU on a line of its own, and mark software renderers
     Devices,
     /// Render a USD scene to an EXR file
-    Render(render::RenderArguments),
+    Render(Box<render::RenderArguments>),
 }
 
 #[derive(Debug)]
@@ -34,12 +35,16 @@ enum Failure {
     SoftwareRenderer(String),
     Usage(String),
     Output(io::Error),
+    Preview {
+        output: PathBuf,
+        error: soma_render::Error,
+    },
 }
 
 impl Failure {
     fn exit_status(&self) -> u8 {
         match self {
-            Self::Renderer(error) => exit_status(error.kind()),
+            Self::Renderer(error) | Self::Preview { output: _, error } => exit_status(error.kind()),
             Self::Scene(error) if error.kind() == soma_render_usd::ErrorKind::InvalidOptions => 2,
             Self::Scene(_) => 1,
             Self::SoftwareRenderer(_) => 3,
@@ -73,6 +78,11 @@ impl fmt::Display for Failure {
             ),
             Self::Usage(problem) => f.write_str(problem),
             Self::Output(_) => f.write_str("cannot write to standard output"),
+            Self::Preview { output, error: _ } => write!(
+                f,
+                "the image was written to {:?}, but the preview was not",
+                output.to_string_lossy()
+            ),
         }
     }
 }
@@ -84,6 +94,7 @@ impl StdError for Failure {
             Self::Scene(error) => error.source(),
             Self::SoftwareRenderer(_) | Self::Usage(_) => None,
             Self::Output(error) => Some(error),
+            Self::Preview { output: _, error } => Some(error),
         }
     }
 }
@@ -110,7 +121,7 @@ fn run() -> Result<ExitCode, Failure> {
     };
     match arguments.command {
         Command::Devices => devices()?,
-        Command::Render(arguments) => render::render(arguments)?,
+        Command::Render(arguments) => render::render(*arguments)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -161,6 +172,7 @@ mod tests {
     use std::io;
 
     use soma_render::ErrorKind;
+    use soma_render::output::check_output_path;
 
     use super::{Failure, exit_status, report};
 
@@ -204,6 +216,23 @@ mod tests {
             String::from_utf8(output).unwrap(),
             "error: the default GPU `llvmpipe` is a software renderer, which is slow, so name it with --adapter to use it\n\
              hint: the driver of a hardware GPU may not have loaded\n"
+        );
+    }
+
+    #[test]
+    fn report_says_that_the_image_exists_when_only_the_preview_failed() {
+        let failure = Failure::Preview {
+            output: "/tmp/image.exr".into(),
+            error: check_output_path("").unwrap_err(),
+        };
+        let mut output = Vec::new();
+        report(&mut output, &failure).unwrap();
+        assert_eq!(failure.exit_status(), 4);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "error: the image was written to \"/tmp/image.exr\", but the preview was not\n\
+             caused by: cannot write the image: the file \"\" cannot be written\n\
+             caused by: the path does not end in a file name\n"
         );
     }
 

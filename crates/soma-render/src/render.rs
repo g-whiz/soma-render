@@ -19,16 +19,22 @@ use crate::{Error, ErrorKind, Result};
 
 mod albedo;
 mod camera;
+#[cfg(test)]
+mod channel_tests;
 mod grid;
+#[cfg(test)]
+mod ray_caster;
 mod spectrum;
 mod target;
 #[cfg(test)]
 mod testing;
 mod upload;
 
-pub use target::{Channel, FilmSettings, RenderTarget};
+pub(crate) use target::Values;
+pub use target::{Channel, FilmSettings, Region, RenderTarget};
 
 use camera::CameraFrame;
+use grid::round;
 use upload::{Demand, Geometry, Memory, SceneBuffers};
 
 const PASS: &str = "render a pass";
@@ -104,6 +110,7 @@ pub struct Render<'gpu> {
     context: &'gpu GpuContext,
     film: FilmSettings,
     camera: CameraFrame,
+    camera_position: [f64; 3],
     scene: SceneBuffers,
     layers: Vec<(Channel, Buffer<[u32; 4]>)>,
     fence: Buffer<u32>,
@@ -165,11 +172,11 @@ impl<'gpu> Render<'gpu> {
     /// Returns an [`Error`] of one of these kinds:
     ///
     /// - [`ErrorKind::InvalidRenderTarget`] when the scene does not have the
-    ///   camera, the target names no channel, the image is larger than a GPU
-    ///   can hold, or the field of view of the camera is too wide.
+    ///   camera, the target names no channel, [`FilmSettings::check`] rejects
+    ///   the film, or the field of view of the camera is too wide.
     /// - [`ErrorKind::SceneTooLarge`] when the scene has 2^24 or more visible
-    ///   instances, or more points or triangles than a buffer of the GPU can
-    ///   hold.
+    ///   instances, or more data of one kind, such as points, than a buffer of
+    ///   the GPU can hold.
     /// - [`ErrorKind::InvalidValue`] when the placement of an instance relative
     ///   to the camera overflows an [`f32`] or has no inverse in single
     ///   precision.
@@ -182,7 +189,8 @@ impl<'gpu> Render<'gpu> {
         let channels = target.channels()?;
         let pixel_count = target.film.pixel_count()?;
         let frame = CameraFrame::new(camera, target.film.resolution)?;
-        let geometry = Geometry::new(scene, camera.transform.matrix().translation)?;
+        let camera_position = camera.transform.matrix().translation;
+        let geometry = Geometry::new(scene, camera_position)?;
 
         let layer_bytes = u64::from(pixel_count) * target::PIXEL_BYTES;
         let memory = Memory {
@@ -201,6 +209,7 @@ impl<'gpu> Render<'gpu> {
             context,
             film: target.film,
             camera: frame,
+            camera_position,
             scene: geometry.upload(&memory)?,
             layers,
             fence: memory.film(1)?,
@@ -239,7 +248,8 @@ impl<'gpu> Render<'gpu> {
         let failed = |error: slango::Error| gpu_failure(PASS, &error);
         let module = self.context.load_kernel(&DEBUG, None)?;
         let kernel = module.kernel("showChannel").map_err(failed)?;
-        let resolution = self.film.resolution.map(NonZeroU32::get);
+        let region = self.film.rendered_region();
+        let [width, height] = region.size.map(NonZeroU32::get);
         for (channel, pixels) in &self.layers {
             let mut call = kernel.call();
             self.scene.bind(&mut call);
@@ -247,10 +257,11 @@ impl<'gpu> Render<'gpu> {
                 .set("debug.camera.right", self.camera.right)
                 .set("debug.camera.down", self.camera.down)
                 .set("debug.camera.clippingRange", self.camera.clipping_range)
-                .set("debug.resolution", resolution)
+                .set("debug.regionOffset", region.offset)
+                .set("debug.regionSize", [width, height])
                 .set("debug.channel", channel.shader_value())
                 .bind("debug.pixels", pixels)
-                .dispatch([resolution[0], resolution[1], 1])
+                .dispatch([width, height, 1])
                 .map_err(failed)?;
         }
         self.fence.read().map_err(failed)?;
@@ -284,15 +295,17 @@ impl<'gpu> Render<'gpu> {
         let layers = self
             .layers
             .iter()
-            .map(|(channel, pixels)| {
-                Ok(Layer {
-                    channel: *channel,
-                    pixels: pixels.read().map_err(|error| gpu_failure(READ, &error))?,
-                })
+            .map(|&(channel, ref pixels)| {
+                let mut pixels = pixels.read().map_err(|error| gpu_failure(READ, &error))?;
+                if channel == Channel::Position {
+                    move_to_world(&mut pixels, self.camera_position);
+                }
+                Ok(Layer { channel, pixels })
             })
             .collect::<Result<_>>()?;
         Ok(RenderedImage {
             resolution: self.film.resolution,
+            region: self.film.rendered_region(),
             layers,
         })
     }
@@ -304,6 +317,7 @@ impl fmt::Debug for Render<'_> {
             context,
             film,
             camera: _,
+            camera_position: _,
             scene: _,
             layers: _,
             fence: _,
@@ -315,6 +329,17 @@ impl fmt::Debug for Render<'_> {
             .field("film", film)
             .field("progress", progress)
             .finish_non_exhaustive()
+    }
+}
+
+fn move_to_world(pixels: &mut [[u32; 4]], camera_position: [f64; 3]) {
+    for [x, y, z, has_surface] in pixels {
+        if *has_surface == 0 {
+            continue;
+        }
+        for (bits, origin) in [x, y, z].into_iter().zip(camera_position) {
+            *bits = round(f64::from(f32::from_bits(*bits)) + origin).to_bits();
+        }
     }
 }
 
@@ -362,29 +387,17 @@ mod tests {
 
         use crate::ErrorKind;
         use crate::gpu::{GpuContext, GpuOptions};
-        use crate::math::{Affine3, cross, dot};
+        use crate::math::Affine3;
         use crate::output::RenderedImage;
-        use crate::render::testing::{at, camera, mesh, scene, triangle};
+        use crate::render::ray_caster::{
+            Expected, HEIGHT, Surface, WIDTH, cast, film_ray, length, minus,
+        };
+        use crate::render::testing::{at, camera, layer, mesh, render, scene, triangle};
         use crate::render::{Channel, PassStatus, Progress, Render, RenderTarget};
-        use crate::scene::{Camera, CameraId, Mesh, Scene, Transform};
-
-        const WIDTH: u32 = 96;
-        const HEIGHT: u32 = 64;
+        use crate::scene::{Camera, CameraId, Mesh, Transform};
 
         const DEPTH_TOLERANCE: f64 = 2.0e-5;
         const NORMAL_TOLERANCE: f64 = 2.0e-6;
-        const EDGE_MARGIN: f64 = 1.0e-3;
-
-        struct Surface {
-            depth: f64,
-            normal: [f64; 3],
-        }
-
-        enum Expected {
-            Surface(Surface),
-            Nothing,
-            Uncertain,
-        }
 
         fn target(camera: CameraId) -> RenderTarget {
             let mut target = RenderTarget::new(camera);
@@ -393,94 +406,11 @@ mod tests {
             target
         }
 
-        fn render(scene: &Scene, camera: CameraId) -> RenderedImage {
-            let context = GpuContext::new(&GpuOptions::default()).unwrap();
-            let mut render = Render::new(&context, scene, &target(camera)).unwrap();
-            while render.render_pass().unwrap() != PassStatus::Finished {}
-            render.read_image().unwrap()
-        }
-
         fn pixels(image: &RenderedImage, channel: Channel) -> Vec<[f32; 3]> {
-            let layer = image
-                .layers
-                .iter()
-                .find(|layer| layer.channel == channel)
-                .unwrap();
-            assert_eq!(layer.pixels.len(), usize::try_from(WIDTH * HEIGHT).unwrap());
+            let pixels = layer(image, channel);
+            assert_eq!(pixels.len(), usize::try_from(WIDTH * HEIGHT).unwrap());
             let vector = |&[x, y, z, _]: &[u32; 4]| [x, y, z].map(f32::from_bits);
-            layer.pixels.iter().map(vector).collect()
-        }
-
-        fn length(vector: [f64; 3]) -> f64 {
-            dot(vector, vector).sqrt()
-        }
-
-        fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-            [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-        }
-
-        fn film_ray(camera: &Camera, column: u32, row: u32) -> [f64; 3] {
-            let [width, height] = [WIDTH, HEIGHT].map(f64::from);
-            let film_width = f64::from(camera.aperture[0]);
-            let film_height = film_width * height / width;
-            let [shift_x, shift_y] = camera.aperture_offset.map(f64::from);
-            [
-                film_width * ((f64::from(column) + 0.5) / width - 0.5) + shift_x,
-                film_height * (0.5 - (f64::from(row) + 0.5) / height) + shift_y,
-                -f64::from(camera.focal_length),
-            ]
-        }
-
-        fn cast(placed: &[(Mesh, Affine3)], camera: &Camera, column: u32, row: u32) -> Expected {
-            let view = camera.transform.matrix();
-            let local = film_ray(camera, column, row);
-            let direction = view.apply_linear(local);
-            let axis_length = length(view.z_axis);
-            let [near, far] = camera.clipping_range.map(f64::from);
-
-            let mut nearest: Option<Surface> = None;
-            for (mesh, matrix) in placed {
-                let facing = dot(matrix.x_axis, cross(matrix.y_axis, matrix.z_axis)).signum();
-                let to_camera = minus(matrix.translation, view.translation);
-                for corners in mesh.triangles().iter() {
-                    let [a, b, c] = corners.map(|index| {
-                        let point = mesh.points()[usize::try_from(index).unwrap()];
-                        let turned =
-                            matrix.apply_linear([point.x, point.y, point.z].map(f64::from));
-                        [0, 1, 2].map(|axis| turned[axis] + to_camera[axis])
-                    });
-                    let normal = cross(minus(b, a), minus(c, a));
-                    let size = dot(normal, normal);
-                    let steepness = dot(normal, direction);
-                    if steepness == 0.0 {
-                        continue;
-                    }
-                    let distance = dot(normal, a) / steepness;
-                    let point = direction.map(|component| component * distance);
-                    let margin = [(a, b), (b, c), (c, a)]
-                        .map(|(from, to)| {
-                            dot(cross(minus(to, from), minus(point, from)), normal) / size
-                        })
-                        .into_iter()
-                        .fold(f64::INFINITY, f64::min);
-                    let along_axis = distance * -local[2] * axis_length;
-                    if margin < -EDGE_MARGIN || !(near..=far).contains(&along_axis) {
-                        continue;
-                    }
-                    if margin < EDGE_MARGIN {
-                        return Expected::Uncertain;
-                    }
-                    let depth = distance * length(direction);
-                    if nearest.as_ref().is_none_or(|found| depth < found.depth) {
-                        let scale = facing / size.sqrt();
-                        nearest = Some(Surface {
-                            depth,
-                            normal: normal.map(|component| component * scale),
-                        });
-                    }
-                }
-            }
-            nearest.map_or(Expected::Nothing, Expected::Surface)
+            pixels.iter().map(vector).collect()
         }
 
         fn compare(image: &RenderedImage, expected: impl Fn(u32, u32) -> Expected) -> [usize; 3] {
@@ -551,11 +481,12 @@ mod tests {
             };
             for (matrix, front) in [(at([0.0, 0.0, -DISTANCE]), 1.0), (turned, -1.0)] {
                 let (scene, id) = scene(&[(square(100.0), matrix)], camera.clone());
-                let counts = compare(&render(&scene, id), |column, row| {
+                let counts = compare(&render(&scene, &target(id)), |column, row| {
                     let [x, y, z] = film_ray(&camera, column, row);
                     Expected::Surface(Surface {
                         depth: DISTANCE * (x * x + y * y + z * z).sqrt() / -z,
                         normal: [0.0, 0.0, front],
+                        ..Surface::default()
                     })
                 });
                 assert_eq!(counts, [6144, 0, 0]);
@@ -566,7 +497,7 @@ mod tests {
         fn gpu_render_shows_a_triangle_and_nothing_around_it() {
             let placed = [(triangle(), at([-0.4, -0.3, -1.5]))];
             let (scene, id) = scene(&placed, camera());
-            let [hits, misses, skipped] = compare(&render(&scene, id), |column, row| {
+            let [hits, misses, skipped] = compare(&render(&scene, &target(id)), |column, row| {
                 cast(&placed, &camera(), column, row)
             });
             assert!(hits > 500 && misses > 500 && skipped < 100);
@@ -610,7 +541,7 @@ mod tests {
                 ..camera()
             };
             let (scene, id) = scene(&placed, camera.clone());
-            let [hits, misses, skipped] = compare(&render(&scene, id), |column, row| {
+            let [hits, misses, skipped] = compare(&render(&scene, &target(id)), |column, row| {
                 cast(&placed, &camera, column, row)
             });
             assert!(hits > 1000 && misses > 1000 && skipped < 300);
@@ -629,7 +560,7 @@ mod tests {
             };
             let placed = [(square(50.0), slope), (square(0.5), at([0.0, 0.0, -1.0]))];
             let (scene, id) = scene(&placed, camera.clone());
-            let [hits, misses, _] = compare(&render(&scene, id), |column, row| {
+            let [hits, misses, _] = compare(&render(&scene, &target(id)), |column, row| {
                 cast(&placed, &camera, column, row)
             });
             assert!(hits > 500 && misses > 500);
@@ -643,7 +574,7 @@ mod tests {
             };
             let placed = [(square(100.0), at([0.0, 0.0, -4.0]))];
             let (scene, id) = scene(&placed, camera.clone());
-            let [hits, ..] = compare(&render(&scene, id), |column, row| {
+            let [hits, ..] = compare(&render(&scene, &target(id)), |column, row| {
                 cast(&placed, &camera, column, row)
             });
             assert!(hits > 5000);
@@ -652,7 +583,7 @@ mod tests {
         #[test]
         fn gpu_render_of_an_empty_scene_has_no_surface() {
             let (scene, id) = scene(&[], camera());
-            let counts = compare(&render(&scene, id), |_, _| Expected::Nothing);
+            let counts = compare(&render(&scene, &target(id)), |_, _| Expected::Nothing);
             assert_eq!(counts, [0, 6144, 0]);
         }
 

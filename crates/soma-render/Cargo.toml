@@ -11,6 +11,7 @@ repository.workspace = true
 
 [dependencies]
 exr.workspace = true
+image.workspace = true
 slang-rhi.workspace = true
 slango.workspace = true
 tempfile.workspace = true

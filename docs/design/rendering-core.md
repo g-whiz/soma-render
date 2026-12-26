@@ -44,11 +44,12 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | Module | Visibility | Contents |
 | --- | --- | --- |
 | `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
-| `render` | public | `RenderTarget`, `FilmSettings`, `Render`, `PassStatus`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `Render`, `PassStatus`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
 | `output` | public | `RenderedImage`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
-| `render::target` | private | `RenderTarget`, `FilmSettings`, and `Channel`, which `render` exports, and their checks |
+| `output::preview` | private | Mapping the values of a channel to the colours of the preview (COR-63) |
+| `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, and `Channel`, which `render` exports, and their checks |
 | `render::camera` | private | The film of the camera in the space of COR-15 |
 | `render::upload` | private | Scene data on the GPU, and the allocation errors of COR-11 |
 | `render::material` | private | Translating a `MaterialGraph` |
@@ -77,11 +78,13 @@ COR-3. The renderer and the command-line tool have these dependencies. Their ver
 | --- | --- | --- |
 | `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for the kind of each adapter (COR-4) and for recognizing a failed allocation (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
 | `exr`, without its default features | EXR files, for output and dome images | BSD-3-Clause |
-| `image`, with the features `hdr` and `png` only | Radiance HDR files for input, and PNG files for output | MIT OR Apache-2.0 |
+| `image`, with the feature `png` only | PNG files, for output | MIT OR Apache-2.0 |
 | `tempfile` | The directory of the Slang files, and the temporary files of COR-64 | MIT OR Apache-2.0 |
 | `clap`, `ctrlc` | The command-line tool only | MIT OR Apache-2.0 |
 
 `slango` is used with `default-features = false` and the feature `rhi`. Its default feature is `wgpu`, and the two exclude each other.
+
+The feature `hdr` of `image`, which reads Radiance HDR files, is enabled only together with the code that reads the dome image (COR-49).
 
 ## 4. GPU Context
 
@@ -210,10 +213,10 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `uvs` | `f32` | Two values for each UV |
 | `triangles` | `[u32; 4]` | Three point indices, and the source face |
 | `triangleSlots` | `u32` | The material slot of each triangle |
-| `instances` | `[u32; 4]` | The offsets in `points`, `triangles`, `normals`, `uvs`, and `instanceMaterials`, then `ObjectId`, `InstanceId`, and flags for the presence and layout of normals and UVs, and for sidedness |
+| `instances` | `[u32; 4]` | Two elements for each instance. The first holds the offsets in `points`, `triangles`, `normals`, and `uvs`. The second holds the offset in `instanceMaterials`, the `ObjectId`, the `InstanceId`, and flags for the presence and layout of normals and UVs |
 | `normalTransforms` | `[f32; 4]` | Three rows of the inverse transpose of object to world, divided by its largest component |
 | `instanceTransforms` | `[f32; 4]` | Three rows of object to world, for the channels `position` and `tangent` |
-| `instanceMaterials` | `u32` | Material index for each slot |
+| `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
 | `materials` | `[f32; 4]` | The parameters of Section 9.4, and `MaterialId` |
 | `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
 | `lights` | `[f32; 4]` | Shape, frame, density constants, and emission |
@@ -221,7 +224,7 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 
 An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element, and a table that a shader loops over, such as `lights`, also has a count. Meshes that share their arrays are uploaded once.
 
-COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is its index in `instances`. A hidden instance and an instance of a mesh without triangles are left out. `slango` rejects a `Tlas` without an instance, so a scene with nothing to show gets one placeholder triangle whose instance mask is 0, which no ray meets.
+COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is the index of the instance. Its two elements in `instances` start at twice that index. A hidden instance and an instance of a mesh without triangles are left out. `slango` rejects a `Tlas` without an instance, so a scene with nothing to show gets one placeholder triangle whose instance mask is 0, which no ray meets.
 
 The number of distinct meshes has a limit that depends on the driver. `slango` 1.0.0 builds each `Blas` on its own, so each distinct mesh needs a submission and several memory allocations during the setup, and keeps at least one allocation for the whole render. A driver that allows only 4,096 allocations fails near that number of distinct meshes. Removing the limit needs a batch constructor in `slango`, and acceleration structures that share a buffer in `slang-rhi`.
 
@@ -229,7 +232,7 @@ The renderer returns `SceneTooLarge` for $2^{24}$ or more visible instances, whi
 
 ### 5.2. Precision and Orientation
 
-COR-15. The GPU works in a space with the axes of the world and its origin at the camera. The upload subtracts the camera position from each `f64` translation before it rounds to `f32` (SCN-7). `RenderedImage` adds the camera position back to the `position` channel, which therefore shows world coordinates.
+COR-15. The GPU works in a space with the axes of the world and its origin at the camera. The upload subtracts the camera position from each `f64` translation before it rounds to `f32` (SCN-7). `read_image` adds the camera position back to the `position` channel, which therefore shows world coordinates. The shader marks each pixel of that channel that shows a surface, so `read_image` leaves every other pixel at 0.
 
 An instance transform that overflows after the subtraction, or that has no inverse after rounding, is an `InvalidValue` error.
 
@@ -238,6 +241,8 @@ COR-16. The geometric normal is computed in object space from the edges of the t
 A ray hits the front when its direction and this normal have a negative dot product.
 
 The normal is zero for a triangle so narrow that the direction of its normal cannot be computed in `f32`. The depth of such a hit is still finite, which distinguishes it from a ray without a hit.
+
+The shader computes the cross product for this normal without contraction, which would merge a product and a sum into one operation with one rounding. For a triangle that narrow, a contracted cross product can give a rounding error instead of zero, and normalizing that error gives a wrong normal of length 1.
 
 COR-17. The shading normal is the interpolated normal, transformed in the same way, normalized, and flipped to the side of the geometric normal that the ray came from. A mesh without normals, or a normal of length zero, uses the geometric normal, flipped to that same side.
 
@@ -279,6 +284,9 @@ pub enum Kernel { Debug(DebugSettings), PathTracing(PathTracingSettings) }
 
 #[non_exhaustive]
 pub struct FilmSettings { pub resolution: [NonZeroU32; 2], pub region: Option<Region> }
+impl FilmSettings {
+    pub fn check(self) -> Result<()>;
+}
 pub struct Region { pub offset: [u32; 2], pub size: [NonZeroU32; 2] }
 pub struct SamplingSettings { pub samples: NonZeroU32, pub seed: u32 }
 pub struct Imager { pub exposure: f32 }
@@ -307,7 +315,9 @@ COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each w
 
 `samples` is at most $2^{24}$, the largest count up to which an `f32` holds every integer. The accumulation uses compensated summation, which keeps the rounding error of each addition and corrects the next one with it. The error of a sum is then about $2^{-23}$ of the sum of the absolute values, whatever the count. The shader marks these operations as `precise`, or else the compiler could remove the correction.
 
-A region outside the image is an `InvalidRenderTarget` error. So is an image with a buffer of more than `u32::MAX` bytes, or with a side of more than 65,535 thread groups of 8 pixels.
+A region that is not completely inside the image is an `InvalidRenderTarget` error. So is an image with a side of more than 65,535 thread groups of 8 pixels, whatever its region. The buffer of a channel holds only the region, or the whole image without one, and a buffer of more than `u32::MAX` bytes gives the same error.
+
+`FilmSettings::check` finds these errors without a GPU, and `soma render` calls it before it reads the scene.
 
 `aovs` is empty by default, and a channel that it names twice is rendered once.
 
@@ -381,7 +391,9 @@ For every other channel, `channel.slang` holds one function that returns the val
 | `samples` | `samples.count` | `u32` | The number of samples of the pixel, as with a hit |
 | `variance` | `variance.Y` | `f32` | The estimated variance of the mean luminance of the pixel, as with a hit |
 
-`depth` is the distance from the camera to the hit, in scene units. `normal-smooth` is the interpolated normal before COR-17 flips it, and `normal-shading` is the result of COR-17. `normal-tangent` is the shading normal in the frame of the surface, which differs from +Z only once normal maps exist. `tangent` is the direction of increasing U, and 0 on a mesh without UVs.
+`depth` is the distance from the camera to the hit, in scene units. `normal-smooth` is the interpolated normal before COR-17 flips it. It is the geometric normal where the mesh has no normals or the interpolated normal has length 0. `normal-shading` is the result of COR-17, and `normal-tangent` is that normal in the frame of the surface, where only a normal map makes it differ from +Z.
+
+`tangent` is the direction of increasing U, as a vector of length 1. It is 0 on a mesh without UVs and where the UVs of a triangle lie on a line. `barycentrics` holds the weights of the second and the third vertex of the triangle.
 
 An identifier is the number from the scene model, and 0 means none, such as a surface with the default material. The material channels are linear Rec. 709 values and use the colour type `Rgb`.
 
@@ -912,11 +924,19 @@ The kinds are `InvalidNode` for these steps and `Shader` for a failure without a
 
 ## 11. Image Output
 
-COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers.
+COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers. The data window is the rendered region, and the display window is the whole image.
 
 One part was chosen over one part for each layer, because all layers have the same size. The attribute `software` holds the name and the version of the renderer. The file also has attributes for the samples, the seed, the colour build, and the number of wavelengths.
 
-COR-63. `write_png` writes an 8-bit preview. It multiplies the image by $2^e$ for the exposure $e$, clamps it, and applies the sRGB transfer function. A data channel is mapped for the preview: normals from -1 to 1 onto 0 to 1, identifiers to a random colour each, and other values from their smallest to their largest finite value. The EXR file never contains mapped values.
+COR-63. `write_png` writes an 8-bit preview of the rendered region and takes the channel to show. For the image, it multiplies the values by $2^e$ for the exposure $e$, clamps them, and applies the sRGB transfer function.
+
+The values of a data channel are mapped as follows and written without the transfer function:
+
+- Normals and tangents map from -1 to 1 onto 0 to 1.
+- Each identifier gets a random colour, except 0, which is black.
+- Other values map from the smallest to the largest finite value onto 0 to 1, with one range for all components of a channel. Positive infinity is white.
+
+The EXR file never contains mapped values.
 
 COR-64. Both functions write to a temporary file in the directory of the target and rename it, so a failed call leaves an existing file as it was. When the path is a symbolic link, the target is the file that it names, and the link stays. A link to a file that does not exist is an error.
 
@@ -960,7 +980,7 @@ These options apply to `render` only:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--output FILE` | Required | The EXR file |
-| `--preview FILE` | None | An additional PNG file |
+| `--preview FILE` | None | An additional PNG file (COR-63). When the render produces no image, it shows the first channel of `--aov` |
 | `--exposure STOPS` | 0 | Exposure of the preview |
 | `--camera NAME` | The only camera | The prim path of a camera. It is required when the scene has several |
 | `--resolution WxH` | `1280x720` | The size of the image |
@@ -980,7 +1000,7 @@ These options apply to `render` only:
 
 When the scene has no camera with the name that `--camera` gives, or has several cameras and the option is absent, the error lists every camera of the scene.
 
-An option of another kernel or view, `--samples` with a debug channel, or `--wavelengths` with `--color rgb`, is a usage error, so the tool ignores no option silently.
+An option of another kernel or view, `--samples` with a debug channel, or `--wavelengths` with `--color rgb`, is a usage error, so the tool ignores no option silently. It is also a usage error when `--output` and `--preview` name the same file, directly or through a symbolic link, because the preview would replace the image.
 
 ### 12.2. Output and Exit Status
 
@@ -996,7 +1016,7 @@ The first interrupt from the keyboard cancels the pass, writes the image of the 
 | 1 | The scene, a material, a light, or a node file has an error, or the scene is too large (`SceneTooLarge`) |
 | 2 | The command line is wrong, its values give an `InvalidRenderTarget` error or an `InvalidOptions` error of the reader, or it does not determine a camera of the scene |
 | 3 | No suitable GPU, a software renderer without `--adapter`, not enough GPU memory, or a failure of the GPU |
-| 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written |
+| 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written. When only the preview cannot be written, the error says that the image was written |
 | 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
 | 130 | Interrupted. The image exists if at least one pass was complete |
 
@@ -1012,7 +1032,7 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `GpuFailure` | Any other failure of the GPU layer, such as a failed listing of the adapters, a listed adapter that does not open, a pipeline that the driver refuses, or a failed pass (COR-12) |
 | `TemporaryFiles` | The files of COR-6 cannot be written, or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
 | `SceneTooLarge` | A limit of COR-11, COR-14, or COR-45 |
-| `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image that is too large (COR-11 and COR-19), another setting outside its range, or a diagnostic with the debug kernel |
+| `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image or a region that COR-11 or COR-19 rejects, another setting outside its range, or a diagnostic with the debug kernel |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
 | `UnsupportedMaterial` | COR-43 |
 | `UnsupportedLight` | COR-45 and COR-48 |

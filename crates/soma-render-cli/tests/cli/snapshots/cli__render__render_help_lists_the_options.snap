@@ -13,9 +13,11 @@ Arguments:
 
 Options:
       --output <FILE>     The EXR file to write, which replaces an existing file
-      --aov <NAMES>       The channels to write, separated by commas [possible values: depth, normal-geometric]
+      --preview <FILE>    An additional PNG file, which shows the first channel of `--aov` as a picture
+      --aov <NAMES>       The channels to write, separated by commas [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive]
       --camera <NAME>     The prim path of the camera, which is needed when the scene has several
       --resolution <WxH>  The width and the height of the image in pixels [default: 1280x720]
+      --region <X,Y,W,H>  The part of the image to render, as the pixels to its left and above it, its width, and its height [default: the whole image]
       --time <CODE>       The time code at which animated values are read [default: the values without animation]
       --lenient           Leave out broken content of the scene instead of failing
       --asset-root <DIR>  Another directory from which the scene can open files, which can be repeated

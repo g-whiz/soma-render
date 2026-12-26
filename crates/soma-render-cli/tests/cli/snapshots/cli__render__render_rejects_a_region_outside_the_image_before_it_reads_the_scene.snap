@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: cannot accept the render target: the region of 11 by 2 pixels at 30,5 is not inside the image of 40 by 30 pixels
+--- end

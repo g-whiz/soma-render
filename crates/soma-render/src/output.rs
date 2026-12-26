@@ -1,9 +1,10 @@
 //! Writing a rendered image to a file.
 //!
 //! [`Render::read_image`](crate::render::Render::read_image) returns a
-//! [`RenderedImage`], and [`write_exr`] writes it to an EXR file, which
-//! holds floating-point numbers. [`check_output_path`] finds a path that cannot
-//! be written before the time for a render is spent.
+//! [`RenderedImage`], and [`write_exr`] writes it to an EXR file, which holds
+//! the values that the renderer computed. [`write_png`] writes a preview of one
+//! channel, which is a picture for a person to look at. [`check_output_path`]
+//! finds a path that cannot be written before the time for a render is spent.
 
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions, Permissions};
@@ -16,12 +17,19 @@ use exr::image::write::samples::{SamplesWriter, WritableSamples};
 use exr::math::RoundingMode;
 use exr::meta::attribute::{LevelMode, SampleType};
 use exr::meta::header::Header;
-use exr::prelude::{AnyChannel, AnyChannels, Encoding, Image, LayerAttributes, WritableImage as _};
+use exr::prelude::{
+    AnyChannel, AnyChannels, Encoding, Image, ImageAttributes, IntegerBounds, LayerAttributes,
+    WritableImage as _,
+};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder as _, ImageResult};
 use tempfile::NamedTempFile;
 
-use crate::render::Channel;
+use crate::render::{Channel, Region, Values};
 use crate::scene::check::to_index;
 use crate::{Error, ErrorKind, Result, VERSION};
+
+mod preview;
 
 const WRITE: &str = "write the image";
 
@@ -32,6 +40,7 @@ const WRITE: &str = "write the image";
 #[derive(Clone, PartialEq, Eq)]
 pub struct RenderedImage {
     pub(crate) resolution: [NonZeroU32; 2],
+    pub(crate) region: Region,
     pub(crate) layers: Vec<Layer>,
 }
 
@@ -42,7 +51,8 @@ pub(crate) struct Layer {
 }
 
 impl RenderedImage {
-    /// Returns the width and the height in pixels.
+    /// Returns the width and the height of the whole image in pixels, also when
+    /// only a [`Region`] of it was rendered.
     #[must_use]
     pub fn resolution(&self) -> [NonZeroU32; 2] {
         self.resolution
@@ -51,10 +61,15 @@ impl RenderedImage {
 
 impl fmt::Debug for RenderedImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { resolution, layers } = self;
+        let Self {
+            resolution,
+            region,
+            layers,
+        } = self;
         let channels: Vec<Channel> = layers.iter().map(|layer| layer.channel).collect();
         f.debug_struct("RenderedImage")
             .field("resolution", resolution)
+            .field("region", region)
             .field("channels", &channels)
             .finish_non_exhaustive()
     }
@@ -62,11 +77,14 @@ impl fmt::Debug for RenderedImage {
 
 /// Writes an image to an EXR file without a loss of precision.
 ///
-/// EXR is the format of `OpenEXR`, which holds floating-point numbers, and most
-/// programs for visual effects read it.
+/// EXR is the format of `OpenEXR`, and most programs for visual effects read it.
 ///
-/// The file has one part, in which each component of a [`Channel`] is a channel
-/// of 32-bit floating-point numbers, such as `depth.Z` or `normal-geometric.X`.
+/// The file has one part, in which each component of a [`Channel`] is a channel,
+/// such as `depth.Z` or `normal-geometric.X`. An identifier, such as
+/// `object.id`, is a 32-bit unsigned integer, and every other value is a 32-bit
+/// floating-point number. When only a [`Region`] was rendered, the data window
+/// of the file is that region, and the display window is the whole image.
+///
 /// An existing file is replaced only after everything was written, so it stays
 /// as it was when the call fails. When the path is a symbolic link, the file
 /// that it names is replaced, and the link stays.
@@ -92,11 +110,78 @@ pub fn write_exr(path: impl AsRef<Path>, image: &RenderedImage) -> Result<()> {
     write_whole(path.as_ref(), |file| write_layers(file, image))
 }
 
-/// Checks that [`write_exr`] can create a file at a path.
+/// Writes a preview of one channel to a PNG file with 8 bits for each colour.
+///
+/// The picture shows only the [`Region`] that was rendered. Its colours are for
+/// a person to look at, so read values from the file of [`write_exr`] instead.
+/// The kind of the channel decides how a value becomes a colour:
+///
+/// - The three components of a normal or a tangent become red, green, and blue,
+///   from dark for -1 to bright for 1.
+/// - Each identifier gets a random colour, which is the same in every picture.
+///   The identifier 0, which means none, is black. Two identifiers can get the
+///   same colour, but that is rare.
+/// - Every other value goes from dark for the smallest finite value of the
+///   channel to bright for the largest. Positive infinity is as bright as the
+///   largest value. A channel with one component is grey, and a channel with
+///   two has no blue.
+///
+/// An existing file is replaced in the same way as by [`write_exr`].
+///
+/// # Examples
+///
+/// This example needs a GPU driver, so it is compiled but not run:
+///
+/// ```no_run
+/// use soma_render::output::write_png;
+/// use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
+/// # fn example(
+/// #     context: &soma_render::gpu::GpuContext,
+/// #     scene: &soma_render::scene::Scene,
+/// #     camera: soma_render::scene::CameraId,
+/// # ) -> soma_render::Result<()> {
+///
+/// let mut target = RenderTarget::new(camera);
+/// target.aovs = vec![Channel::Instance];
+/// let mut render = Render::new(context, scene, &target)?;
+/// while render.render_pass()? != PassStatus::Finished {}
+/// write_png("/tmp/instances.png", &render.read_image()?, Channel::Instance)?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`ErrorKind::Output`] when the image does not hold the channel, and
+/// in every case in which [`write_exr`] returns it.
+///
+/// # Platform support
+///
+/// The access permissions of the file are those that [`write_exr`] gives.
+pub fn write_png(path: impl AsRef<Path>, image: &RenderedImage, channel: Channel) -> Result<()> {
+    let path = path.as_ref();
+    let layer = image.layers.iter().find(|layer| layer.channel == channel);
+    let Some(layer) = layer else {
+        let problem = format!("the image does not hold the channel `{channel}`");
+        return Err(Error::new(ErrorKind::Output, WRITE, problem));
+    };
+    write_whole(path, |file| write_preview(file, image.region, layer))
+}
+
+fn write_preview(file: &File, region: Region, layer: &Layer) -> ImageResult<()> {
+    let [width, height] = region.size.map(NonZeroU32::get);
+    let bytes = preview::rgb_bytes(layer.channel, &layer.pixels);
+    let mut writer = BufWriter::new(file);
+    PngEncoder::new(&mut writer).write_image(&bytes, width, height, ExtendedColorType::Rgb8)?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Checks that [`write_exr`] or [`write_png`] can create a file at a path.
 ///
 /// Call this before a long render. It creates a temporary file in the directory
 /// of the path and removes it again, and it leaves an existing file as it is.
-/// [`write_exr`] can still fail later, for example when the disk is full or
+/// The write can still fail later, for example when the disk is full or
 /// when the system does not let the user replace the existing file.
 ///
 /// # Examples
@@ -126,7 +211,12 @@ pub fn check_output_path(path: impl AsRef<Path>) -> Result<()> {
 }
 
 fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
-    let [width, height] = image.resolution.map(|side| to_index(side.get()));
+    let lengths = |size: [NonZeroU32; 2]| {
+        let [width, height] = size.map(|side| to_index(side.get()));
+        (width, height)
+    };
+    let (width, height) = lengths(image.region.size);
+    let [left, top] = image.region.offset.map(checked_i32);
     let channels = image
         .layers
         .iter()
@@ -137,6 +227,7 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
                     pixels: &layer.pixels,
                     width,
                     index,
+                    values: layer.channel.values(),
                 };
                 let name = format!("{}.{component}", layer.channel);
                 AnyChannel::new(name.as_str(), samples)
@@ -145,8 +236,10 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
         .collect();
     let attributes = LayerAttributes {
         software_name: Some(format!("Soma Render {VERSION}").as_str().into()),
+        layer_position: (left, top).into(),
         ..LayerAttributes::default()
     };
+    let display = IntegerBounds::from_dimensions(lengths(image.resolution));
     let layer = exr::image::Layer::new(
         (width, height),
         attributes,
@@ -154,9 +247,19 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
         AnyChannels::sort(channels),
     );
     let mut writer = BufWriter::new(file);
-    Image::from_layer(layer).write().to_buffered(&mut writer)?;
+    Image::new(ImageAttributes::new(display), layer)
+        .write()
+        .to_buffered(&mut writer)?;
     writer.flush()?;
     Ok(())
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a region lies inside an image whose sides are far below the largest i32"
+)]
+fn checked_i32(offset: u32) -> i32 {
+    i32::try_from(offset).expect("internal error: the region was checked before the render")
 }
 
 #[derive(Clone, Copy)]
@@ -164,13 +267,17 @@ struct Component<'image> {
     pixels: &'image [[u32; 4]],
     width: usize,
     index: usize,
+    values: Values,
 }
 
 impl<'image> WritableSamples<'_> for Component<'image> {
     type Writer = Component<'image>;
 
     fn sample_type(&self) -> SampleType {
-        SampleType::F32
+        match self.values {
+            Values::Identifier => SampleType::U32,
+            Values::Direction | Values::Measurement => SampleType::F32,
+        }
     }
 
     fn infer_level_modes(&self) -> (LevelMode, RoundingMode) {
@@ -186,12 +293,18 @@ impl SamplesWriter for Component<'_> {
     fn extract_line(&self, line: LineRefMut<'_>) {
         let start = line.location.position.y() * self.width + line.location.position.x();
         let pixels = &self.pixels[start..start + line.location.sample_count];
+        let bits = |column: usize| pixels[column][self.index];
+        let written = match self.values {
+            Values::Identifier => line.write_samples(bits),
+            Values::Direction | Values::Measurement => {
+                line.write_samples(|column| f32::from_bits(bits(column)))
+            }
+        };
         #[expect(
             clippy::expect_used,
             reason = "the encoder sizes the line for its samples, and the trait returns no error"
         )]
-        line.write_samples(|column| f32::from_bits(pixels[column][self.index]))
-            .expect("internal error: a line has room for its samples");
+        written.expect("internal error: a line has room for its samples");
     }
 }
 
@@ -362,16 +475,24 @@ mod tests {
 
     use exr::prelude::{FlatSamples, read_first_flat_layer_from_file};
 
-    use super::{Layer, RenderedImage, check_output_path, write_exr, write_whole};
+    use super::{Layer, RenderedImage, check_output_path, write_exr, write_png, write_whole};
     #[cfg(unix)]
     use super::{change_permissions, kept_mode};
     use crate::ErrorKind;
-    use crate::render::Channel;
+    use crate::render::{Channel, Region};
+
+    fn sides(width: u32, height: u32) -> [NonZeroU32; 2] {
+        [width, height].map(|side| NonZeroU32::new(side).unwrap())
+    }
 
     fn image() -> RenderedImage {
         let vector = |x: f32, y: f32, z: f32| [x.to_bits(), y.to_bits(), z.to_bits(), 7];
         RenderedImage {
-            resolution: [2, 1].map(|side| NonZeroU32::new(side).unwrap()),
+            resolution: sides(2, 1),
+            region: Region {
+                offset: [0, 0],
+                size: sides(2, 1),
+            },
             layers: vec![
                 Layer {
                     channel: Channel::NormalGeometric,
@@ -420,6 +541,141 @@ mod tests {
         assert_eq!(channels, expected);
     }
 
+    fn region_of_identifiers() -> RenderedImage {
+        let identifiers = [[0, 9, 9, 9], [1, 9, 9, 9], [u32::MAX, 9, 9, 9]];
+        RenderedImage {
+            resolution: sides(40, 30),
+            region: Region {
+                offset: [37, 29],
+                size: sides(3, 1),
+            },
+            layers: vec![Layer {
+                channel: Channel::Object,
+                pixels: identifiers.to_vec(),
+            }],
+        }
+    }
+
+    #[test]
+    fn write_exr_names_and_types_the_components_of_every_channel() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        let [number, whole] = ["F32", "U32"];
+        let mut expected = vec![
+            ("barycentrics.U", number),
+            ("barycentrics.V", number),
+            ("depth.Z", number),
+            ("facing.id", whole),
+            ("instance.id", whole),
+            ("material.id", whole),
+            ("object.id", whole),
+            ("primitive.id", whole),
+            ("uv.U", number),
+            ("uv.V", number),
+        ];
+        let vectors = [
+            [
+                "normal-geometric.X",
+                "normal-geometric.Y",
+                "normal-geometric.Z",
+            ],
+            ["normal-shading.X", "normal-shading.Y", "normal-shading.Z"],
+            ["normal-smooth.X", "normal-smooth.Y", "normal-smooth.Z"],
+            ["normal-tangent.X", "normal-tangent.Y", "normal-tangent.Z"],
+            ["position.X", "position.Y", "position.Z"],
+            ["tangent.X", "tangent.Y", "tangent.Z"],
+        ];
+        expected.extend(vectors.as_flattened().iter().map(|&name| (name, number)));
+        expected.sort_unstable();
+
+        let layers = Channel::ALL.iter().map(|&channel| Layer {
+            channel,
+            pixels: vec![[0, 1, 2, 9]],
+        });
+        let image = RenderedImage {
+            resolution: sides(1, 1),
+            region: Region {
+                offset: [0, 0],
+                size: sides(1, 1),
+            },
+            layers: layers.collect(),
+        };
+        write_exr(&path, &image).unwrap();
+
+        let read = read_first_flat_layer_from_file(&path).unwrap();
+        for (channel, (name, kind)) in read.layer_data.channel_data.list.iter().zip(&expected) {
+            let (found, bits) = match &channel.sample_data {
+                FlatSamples::F32(values) => (number, values[0].to_bits()),
+                FlatSamples::U32(values) => (whole, values[0]),
+                FlatSamples::F16(_) => panic!("{name} holds 16-bit numbers"),
+            };
+            assert_eq!((channel.name.to_string().as_str(), found), (*name, *kind));
+            let component = match name.rsplit_once('.').unwrap().1 {
+                "Y" | "V" => 1,
+                "Z" if *name != "depth.Z" => 2,
+                _ => 0,
+            };
+            assert_eq!(bits, component, "{name}");
+        }
+        assert_eq!(read.layer_data.channel_data.list.len(), expected.len());
+    }
+
+    #[test]
+    fn write_exr_places_a_region_of_whole_numbers_in_the_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        write_exr(&path, &region_of_identifiers()).unwrap();
+
+        let read = read_first_flat_layer_from_file(&path).unwrap();
+        let display = read.attributes.display_window;
+        assert_eq!((display.position.0, display.position.1), (0, 0));
+        assert_eq!((display.size.0, display.size.1), (40, 30));
+        let layer = read.layer_data;
+        let position = layer.attributes.layer_position;
+        assert_eq!((position.0, position.1), (37, 29));
+        assert_eq!((layer.size.0, layer.size.1), (3, 1));
+        let [channel] = layer.channel_data.list.as_slice() else {
+            panic!("the file does not have one channel");
+        };
+        assert_eq!(channel.name.to_string(), "object.id");
+        let FlatSamples::U32(values) = &channel.sample_data else {
+            panic!("the identifiers are not 32-bit whole numbers");
+        };
+        assert_eq!(values, &[0, 1, u32::MAX]);
+    }
+
+    #[test]
+    fn write_png_writes_eight_bits_for_each_color_of_the_region() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.png");
+        std::fs::write(&path, "old").unwrap();
+        write_png(&path, &region_of_identifiers(), Channel::Object).unwrap();
+        let image::DynamicImage::ImageRgb8(picture) = image::open(&path).unwrap() else {
+            panic!("the picture does not have 8 bits for each colour");
+        };
+        assert_eq!(picture.dimensions(), (3, 1));
+        assert_eq!(picture.get_pixel(0, 0).0, [0; 3]);
+        assert_ne!(picture.get_pixel(1, 0), picture.get_pixel(2, 0));
+
+        write_png(&path, &image(), Channel::NormalGeometric).unwrap();
+        let picture = image::open(&path).unwrap().into_rgb8();
+        assert_eq!(picture.get_pixel(0, 0).0, [128, 0, 159]);
+        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn write_png_rejects_a_channel_that_the_image_does_not_hold() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.png");
+        let error = write_png(&path, &image(), Channel::Uv).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Output);
+        assert_eq!(
+            error.to_string(),
+            "cannot write the image: the image does not hold the channel `uv`"
+        );
+        assert!(!path.exists());
+    }
+
     #[test]
     fn write_exr_replaces_a_file_and_leaves_nothing_else() {
         let directory = tempfile::tempdir().unwrap();
@@ -442,7 +698,11 @@ mod tests {
     }
 
     fn assert_rejects(path: &Path, cause: &str) {
-        for result in [check_output_path(path), write_exr(path, &image())] {
+        for result in [
+            check_output_path(path),
+            write_exr(path, &image()),
+            write_png(path, &image(), Channel::Depth),
+        ] {
             let error = result.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Output, "{}", path.display());
             assert_eq!(error.source().unwrap().to_string(), cause);
