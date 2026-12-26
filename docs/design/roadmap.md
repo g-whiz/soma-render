@@ -141,7 +141,7 @@ Deliverables:
 - Sampling of many lights.
 - Path guiding, which learns where light comes from and sends more paths there.
 - Shader execution reordering and opacity micromaps.
-- Denoising. Which denoiser comes first is undecided, and `DEC-21` and `RSK-6` limit the choice.
+- The denoiser interface and a first denoiser behind it (`DEC-26`, PRP-31).
 
 | Feature of slang-rust | Use |
 | --- | --- |
@@ -155,7 +155,8 @@ Exit criteria:
 
 - Each technique can be switched off, and its effect on time and noise is measured on a stated set of scenes.
 - With denoising off, many-light sampling and guiding converge to the image of the basic path tracer, or the documentation states their bias.
-- Data channels stay free of denoising (PRP-10).
+- Data channels stay free of denoising (`DEC-26`).
+- A second denoiser can replace the first with no change to the source code of the renderer.
 
 ### 4.7. M6: Python Bindings and Viewer
 
@@ -188,6 +189,7 @@ Exit criteria:
 
 These items have a decision or a proposal but no milestone yet:
 
+- Sample sequences with less noise, in place of the independent random numbers of COR-42. `DEC-26` says when they come. Unlike a denoiser, they add no blur. Their design states whether they add bias (`DEC-2`) and whether the variance estimate of COR-56 still holds, because that estimate assumes independent samples.
 - Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust.
 - Materials and whole kernels as extension points (`DEC-12`).
 - The later debug views of PRP-12.
@@ -205,7 +207,7 @@ These items have a decision or a proposal but no milestone yet:
 | Lights | The lights of the test scene in `M1`, many lights in `M5` | Further light types |
 | Environments | The dome light in `M1` | Sky models and further environment types |
 | AOVs | The debug channels in `M1` | Light and material passes |
-| Denoising | `M5` | Further denoisers |
+| Denoising | `M5` | Further denoisers (PRP-32) |
 | Material types | OpenPBR in `M1`, MaterialX graphs in `M2` | Material types that OpenPBR does not cover |
 | Textures | One user texture in `M1`, image textures in `M2` | Further procedural textures |
 | Noise | `M2` | The remaining noise types |

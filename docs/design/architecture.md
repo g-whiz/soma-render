@@ -30,6 +30,7 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - debug channel: One quantity that the debug kernel can show, such as the shading normal.
 - film settings: The resolution and the region of the image.
 - imager: The step that turns the accumulated result into a displayable image, such as exposure and tone mapping.
+- guide image: An image that a denoiser reads beside the rendered image, such as the normals.
 - render target: The object that combines a camera, a kernel, film settings, an imager, and AOVs.
 - Slang node: A function in Slang with declared inputs and outputs that a node graph can use.
 - node library: A set of Slang nodes that scenes refer to by name.
@@ -95,6 +96,18 @@ PRP-7. A render proceeds in passes, can be cancelled between passes, and writes 
 ### 4.4. Image Output
 
 PRP-8. The renderer accumulates into a storage buffer and writes the high dynamic range (HDR) image from it. The missing HDR textures of slang-rust (Section 8.2) therefore do not delay the first image.
+
+### 4.5. Denoising
+
+`DEC-26` calls for exchangeable denoisers. The place of the denoising step and the details of its inputs are a proposal.
+
+PRP-31. Denoising is a step between the accumulated HDR image and the imager. The guide images are channels of COR-22, with `variance` as the noise level. The denoised image is also an HDR image, and the renderer writes it beside the original one.
+
+The design of the interface has to settle how to treat edges, where guide images taken at the pixel centre (COR-22) can disagree with an image averaged over the pixel.
+
+The interface has optional inputs for the images and guide images of neighbouring frames. A denoiser that handles only single images does not read them.
+
+PRP-32. These candidates follow the first denoiser: the OptiX denoiser of NVIDIA, a neural network of the project's own in Slang, and denoisers that researchers write. The licence of OptiX has to be checked against `DEC-21` and `RSK-6`. A neural denoiser in Slang reuses the shared Slang layer of PRP-20 and the ONNX import of PRP-21.
 
 ## 5. Kernels
 
@@ -225,7 +238,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, and `DEC-25` on 2026-12-26.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, and `DEC-25` and `DEC-26` on 2026-12-26.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -252,6 +265,7 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-23`, bindings crates: bindings to an external library, such as USD or MaterialX, always go in their own crate when other projects could use them. Publishing each such crate on crates.io is considered. It may have a permissive licence, such as MIT or Apache-2.0, by Rust convention.
 - `DEC-24`, dome light: a basic dome light with an HDR image is part of `M1`.
 - `DEC-25`, format libraries: for a file format, bindings to a mature, official library are preferred over an immature, unofficial Rust crate. For USD, the first reader uses the crate `openusd`, and a separate crate (`DEC-23`) with bindings to the C++ OpenUSD library of Pixar follows when the MaterialX work of `M2` starts. If the bindings work well, they may replace `openusd` completely.
+- `DEC-26`, denoising: denoisers, including neural ones, are exchangeable behind one interface. A denoiser takes the finished image and guide images of the base colour, the normals, the depth, and the noise level, and returns a denoised image. The interface leaves room for neighbouring frames from the start, because denoising each frame alone can make an animation flicker (`DEC-18`). Denoising is off by default, the original image always stays in the EXR file, and data channels are never denoised (PRP-10). Open Image Denoise of Intel is the likely first denoiser, once its licence is checked against `DEC-21`. Sample sequences with less noise come before any denoiser, soon after the first path-traced image.
 
 ## 11. Risks
 
