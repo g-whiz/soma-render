@@ -30,6 +30,12 @@ Options:
       --asset-root <DIR>
           Another directory from which the scene can open files, which can be repeated
 
+      --color <TYPE>
+          The type that carries light in the shaders to compile, which is `rgb` or `spectral`. With `rgb`, the check covers only what the views of `soma render` use [default: spectral]
+
+      --wavelengths <N>
+          The number of wavelengths that a sample carries together, from 1 to 8 [default: 4]
+
   -h, --help
           Print help (see a summary with '-h')
 --- stderr

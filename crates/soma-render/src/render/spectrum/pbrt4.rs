@@ -1,4 +1,4 @@
-pub(super) const CIE_ILLUM_D6500: [f64; 95] = [
+pub(in crate::render) const CIE_ILLUM_D6500: [f64; 95] = [
     46.638_302,
     49.363_701,
     52.089_1,

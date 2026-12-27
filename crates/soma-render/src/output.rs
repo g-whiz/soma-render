@@ -27,7 +27,7 @@ use image::{ExtendedColorType, ImageEncoder as _, ImageResult};
 use tempfile::NamedTempFile;
 
 use crate::error::require;
-use crate::render::{Channel, Region, Values};
+use crate::render::{Channel, ColorMode, Region, Values};
 use crate::scene::check::to_index;
 use crate::{Error, ErrorKind, Result, VERSION};
 
@@ -36,6 +36,8 @@ mod preview;
 const WRITE: &str = "write the image";
 const SAMPLES_ATTRIBUTE: &str = "soma.samples";
 const SEED_ATTRIBUTE: &str = "soma.seed";
+const COLOR_ATTRIBUTE: &str = "soma.color";
+const WAVELENGTHS_ATTRIBUTE: &str = "soma.wavelengths";
 
 /// An image in the memory of the computer, with the colours of the
 /// [`View`](crate::render::View) and the channels that the
@@ -55,6 +57,7 @@ pub(crate) struct Colors {
     pub(crate) pixels: Vec<[u32; 4]>,
     pub(crate) samples: u32,
     pub(crate) seed: u32,
+    pub(crate) mode: ColorMode,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -105,13 +108,18 @@ impl fmt::Debug for RenderedImage {
 /// rendered, the data window of the file is that region, and the display window
 /// is the whole image.
 ///
-/// A file with the colours of a view also has two attributes, from which another
-/// render can repeat the image:
+/// A file with the colours of a view also has these attributes, from which
+/// another render can repeat the image:
 ///
 /// - `soma.samples` is the number of samples of each pixel as a whole number.
 ///   When the render was stopped early, only the complete passes count.
 /// - `soma.seed` is the seed as text, because the whole numbers of the format
 ///   cannot hold every seed.
+/// - `soma.color` is the type that carried light in the shaders, which is `rgb`
+///   or `spectral`. The colours of every [`View`](crate::render::View) are
+///   `rgb`.
+/// - `soma.wavelengths` is the number of wavelengths that a sample carried
+///   together. Only a `spectral` file has it.
 ///
 /// An existing file is replaced only after everything was written, so it stays
 /// as it was when the call fails. When the path is a symbolic link, the file
@@ -359,20 +367,25 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
     Ok(())
 }
 
-fn sampling_attributes(colors: &Colors) -> [(Text, AttributeValue); 2] {
-    let seed = Text::from(colors.seed.to_string().as_str());
-    [
-        (
-            SAMPLES_ATTRIBUTE.into(),
-            AttributeValue::I32(checked_i32(colors.samples)),
-        ),
-        (SEED_ATTRIBUTE.into(), AttributeValue::Text(seed)),
-    ]
+fn sampling_attributes(colors: &Colors) -> Vec<(Text, AttributeValue)> {
+    let text = |value: &str| AttributeValue::Text(value.into());
+    let number = |value| AttributeValue::I32(checked_i32(value));
+    let wavelengths = match colors.mode {
+        ColorMode::Rgb => None,
+        ColorMode::Spectral { wavelengths } => Some(wavelengths.get()),
+    };
+    let mut attributes = vec![
+        (SAMPLES_ATTRIBUTE.into(), number(colors.samples)),
+        (SEED_ATTRIBUTE.into(), text(&colors.seed.to_string())),
+        (COLOR_ATTRIBUTE.into(), text(colors.mode.name())),
+    ];
+    attributes.extend(wavelengths.map(|count| (WAVELENGTHS_ATTRIBUTE.into(), number(count))));
+    attributes
 }
 
 #[expect(
     clippy::expect_used,
-    reason = "the limits of the film and of the samples are far below the largest i32"
+    reason = "the limits of the film, the samples, and the wavelengths are far below the largest i32"
 )]
 fn checked_i32(value: u32) -> i32 {
     i32::try_from(value).expect("internal error: the target was checked before the render")
@@ -599,7 +612,7 @@ mod tests {
     #[cfg(unix)]
     use super::{change_permissions, kept_mode};
     use crate::ErrorKind;
-    use crate::render::{Channel, Region};
+    use crate::render::{Channel, ColorMode, Region, WavelengthCount};
 
     fn sides(width: u32, height: u32) -> [NonZeroU32; 2] {
         [width, height].map(|side| NonZeroU32::new(side).unwrap())
@@ -816,6 +829,7 @@ mod tests {
                 pixels: vec![color(0.5, 0.25, 2.0), color(-1.0, 0.002, 1.0e-40)],
                 samples: 1 << 24,
                 seed: u32::MAX,
+                mode: ColorMode::Rgb,
             }),
             ..image()
         }
@@ -829,7 +843,11 @@ mod tests {
 
         let read = read_first_flat_layer_from_file(&path).unwrap();
         let attributes = &read.layer_data.attributes.other;
-        assert_eq!(attributes.len(), 2);
+        assert_eq!(attributes.len(), 3);
+        assert_eq!(
+            attributes[&Text::from("soma.color")],
+            AttributeValue::Text("rgb".into())
+        );
         assert_eq!(
             attributes[&Text::from("soma.samples")],
             AttributeValue::I32(16_777_216)
@@ -853,6 +871,26 @@ mod tests {
         assert_eq!(values("G"), [0.25, 0.002].map(f32::to_bits));
         assert_eq!(values("B"), [2.0, 1.0e-40].map(f32::to_bits));
         assert_eq!(values("depth.Z"), [1.5, f32::INFINITY].map(f32::to_bits));
+    }
+
+    #[test]
+    fn write_exr_records_the_number_of_wavelengths() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        let mut image = image_of_colors();
+        let wavelengths = WavelengthCount::new(7).unwrap();
+        image.colors.as_mut().unwrap().mode = ColorMode::Spectral { wavelengths };
+        write_exr(&path, &image).unwrap();
+
+        let read = read_first_flat_layer_from_file(&path).unwrap();
+        let attributes = &read.layer_data.attributes.other;
+        assert_eq!(attributes.len(), 4);
+        for (name, value) in [
+            ("soma.color", AttributeValue::Text("spectral".into())),
+            ("soma.wavelengths", AttributeValue::I32(7)),
+        ] {
+            assert_eq!(attributes[&Text::from(name)], value);
+        }
     }
 
     #[test]

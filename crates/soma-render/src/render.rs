@@ -23,6 +23,9 @@ mod albedo;
 mod camera;
 #[cfg(test)]
 mod channel_tests;
+mod color;
+#[cfg(test)]
+mod color_tests;
 mod grid;
 mod identifier;
 mod material;
@@ -41,8 +44,10 @@ mod view;
 #[cfg(test)]
 mod view_tests;
 
+pub use color::{ColorMode, WavelengthCount};
 pub(crate) use identifier::IDENTIFIER_COLORS;
 pub use material::check_materials;
+pub(crate) use spectrum::shader_constants;
 pub(crate) use target::Values;
 pub use target::{Channel, FilmSettings, MaterialOverride, Region, RenderTarget, SamplingSettings};
 pub use view::{DebugSettings, Kernel, SolidColoring, View, WireframeBackground};
@@ -58,8 +63,6 @@ const READ: &str = "read the image";
 
 const ACCUMULATION_BUFFERS: u64 = 2;
 const DEFAULT_OCCLUSION_FRACTION: f64 = 0.1;
-
-pub(crate) const KERNELS: [&KernelSource; 1] = [&DEBUG];
 
 pub(crate) const DEBUG: KernelSource = KernelSource {
     file: "debug.slang",
@@ -84,7 +87,26 @@ void showView(uint3 thread : SV_DispatchThreadID)
     viewStage(scene, frame, view, film, thread.xy);
 }
 "#,
+    color: None,
 };
+
+pub(crate) const fn texture_check(color: ColorMode) -> KernelSource {
+    KernelSource {
+        file: "texture_check.slang",
+        body: r#"
+ParameterBlock<TextureCheckInputs> inputs;
+ParameterBlock<TextureCheckOutputs> outputs;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void checkTexture(uint3 thread : SV_DispatchThreadID)
+{
+    textureCheckStage(inputs, outputs, thread.x);
+}
+"#,
+        color: Some(color),
+    }
+}
 
 /// One image that a GPU renders, from a copy of the scene in its memory.
 ///
@@ -215,8 +237,9 @@ impl<'gpu> Render<'gpu> {
     ///
     /// The call also compiles the shaders, which can take seconds the first
     /// time on a context. When `nodes` replaces a node, it checks the file first,
-    /// as [`NodeLibrary::check`] does. A later change of the file has no effect
-    /// on this render.
+    /// as [`NodeLibrary::check`] does. The views use [`ColorMode::Rgb`], so the
+    /// call does not find a mistake that only another type of colours shows. A
+    /// later change of the file has no effect on this render.
     ///
     /// # Examples
     ///
@@ -466,6 +489,7 @@ impl Accumulation {
             pixels: pixels.map(mean).collect(),
             samples,
             seed: self.sampling.seed,
+            mode: ColorMode::Rgb,
         })
     }
 }

@@ -12,6 +12,7 @@ use super::{
 };
 use crate::gpu::REQUIRED;
 use crate::node::{LINK_TIME_TYPE, NodeFile, invalid};
+use crate::render::ColorMode;
 use crate::{Error, ErrorKind, Result};
 
 const START: &str = "start the shader compiler";
@@ -21,7 +22,7 @@ const ALIAS: &str = "soma_node_alias";
 
 pub(crate) fn check(
     files: &ShaderFiles,
-    kernels: &[&KernelSource],
+    kernels: &[KernelSource],
     texture: Option<&NodeFile>,
 ) -> Result<()> {
     let global = global_session()?;
@@ -31,7 +32,7 @@ pub(crate) fn check(
     for kernel in kernels {
         compile(&session(&global, files)?, files, kernel, texture).map_err(|error| {
             let log = error.diagnostics().as_str();
-            shader_failure(files, kernel.file, texture, log, &error)
+            shader_failure(files, kernel, texture, log, &error)
         })?;
     }
     Ok(())
@@ -90,7 +91,7 @@ fn defect(operation: &'static str, error: &slang_compiler::Error) -> Error {
 pub(super) fn check_node(
     session: &Session,
     files: &ShaderFiles,
-    kernels: &[&KernelSource],
+    kernels: &[KernelSource],
     node: &NodeFile,
 ) -> Result<()> {
     let text = node.read_text()?;
@@ -98,7 +99,7 @@ pub(super) fn check_node(
     for kernel in kernels {
         let is_used = belongs_to_kernel(session, files, kernel, type_name).map_err(|error| {
             let log = error.diagnostics().as_str();
-            shader_failure(files, kernel.file, None, log, &error)
+            shader_failure(files, kernel, None, log, &error)
         })?;
         if is_used {
             return Err(invalid(format!(
@@ -155,7 +156,11 @@ fn belongs_to_kernel(
 ) -> slang_compiler::Result<bool> {
     let directory = files.directory();
     let source = wrapper(directory, kernel, None) + &texture_import(directory);
-    let module_name = format!("soma_names_of_{}", kernel.file.replace('.', "_"));
+    let color = kernel
+        .color
+        .map_or_else(String::new, ColorMode::shader_type);
+    let module_name = format!("soma_names_of_{}{color}", kernel.file)
+        .replace(|it: char| !it.is_ascii_alphanumeric(), "_");
     let module = session
         .load_module_from_source(&module_name, format!("{module_name}.slang"), &source)?
         .into_value();
@@ -308,13 +313,19 @@ mod tests {
     use slang_compiler::{GlobalSession, MatrixLayoutMode, ParameterCategory};
     use tempfile::TempDir;
 
-    use super::super::SOURCES;
-    use super::{ShaderFiles, Sources, check, layout, link, list_sources, load_wrapper, session};
+    use super::super::{CONSTANTS, SOURCES};
+    use super::{
+        KernelSource, ShaderFiles, Sources, check, layout, link, list_sources, load_wrapper,
+        session,
+    };
     use crate::node::NodeFile;
-    use crate::render::KERNELS;
+    use crate::render::{ColorMode, DEBUG, shader_constants, texture_check};
     use crate::{Error, ErrorKind, Result};
 
     const STRIPES: &str = include_str!("../testdata/stripes.slang");
+
+    const BLEND: &str = include_str!("../testdata/blend.slang");
+    const FILTER: &str = include_str!("../testdata/filter.slang");
 
     const PASS_ON: &str = r"
 public struct PassOn<T : ITexture> : ITexture
@@ -325,6 +336,14 @@ public struct PassOn<T : ITexture> : ITexture
     }
 }
 ";
+
+    fn kernels() -> [KernelSource; 3] {
+        [
+            DEBUG,
+            texture_check(ColorMode::Rgb),
+            texture_check(ColorMode::default()),
+        ]
+    }
 
     struct Nodes {
         directory: TempDir,
@@ -347,7 +366,7 @@ public struct PassOn<T : ITexture> : ITexture
             self.write("node.slang", text);
             let path = self.directory.path().join("node.slang");
             let node = NodeFile::new(path, type_name)?;
-            check(&self.files, &KERNELS, Some(&node))
+            check(&self.files, &kernels(), Some(&node))
         }
 
         fn check(&self, text: impl AsRef<[u8]>) -> Result<()> {
@@ -367,7 +386,7 @@ public struct PassOn<T : ITexture> : ITexture
 
     #[test]
     fn check_accepts_the_kernels_without_a_node_file() {
-        check(&ShaderFiles::new().unwrap(), &KERNELS, None).unwrap();
+        check(&ShaderFiles::new().unwrap(), &kernels(), None).unwrap();
     }
 
     #[test]
@@ -492,6 +511,9 @@ public struct PassOn<T : ITexture> : ITexture
             ("Ray", STRIPES.replace("Stripes", "Ray")),
             ("ViewSettings", STRIPES.replace("Stripes", "ViewSettings")),
             ("scene", STRIPES.replace("Stripes", "scene")),
+            ("SpectrumRecord", STRIPES.to_owned()),
+            ("Spectral", STRIPES.replace("Stripes", "Spectral")),
+            ("Lobe", STRIPES.replace("Stripes", "Lobe")),
         ] {
             let message = nodes.message(&nodes.check_type(text, name).unwrap_err());
             assert!(
@@ -545,7 +567,8 @@ public struct PassOn<T : ITexture> : ITexture
         let Some(directory) = std::env::var_os(BESIDE) else {
             let nodes = Nodes::new();
             std::fs::create_dir(nodes.directory.path().join("soma")).unwrap();
-            for (name, text) in SOURCES {
+            let constants = shader_constants();
+            for (name, text) in SOURCES.into_iter().chain([(CONSTANTS, &*constants)]) {
                 let compiled = compiled(&nodes.files, text);
                 nodes.write(&format!("soma/{name}"), "#error decoy");
                 nodes.write(&format!("soma/{name}-module"), compiled);
@@ -566,15 +589,13 @@ public struct PassOn<T : ITexture> : ITexture
         };
 
         let files = ShaderFiles::new().unwrap();
-        for (name, _) in SOURCES
-            .iter()
-            .filter(|(name, _)| KERNELS.iter().all(|kernel| kernel.file != *name))
-        {
+        let names = SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]);
+        for name in names.filter(|name| kernels().iter().all(|it| it.file != *name)) {
             let path = Path::new(&directory).join("node.slang");
             let import = format!("import soma.{};\n", name.trim_end_matches(".slang"));
             std::fs::write(&path, import + STRIPES).unwrap();
             let node = NodeFile::new(path, "Stripes").unwrap();
-            check(&files, &KERNELS, Some(&node)).unwrap();
+            check(&files, &kernels(), Some(&node)).unwrap();
         }
     }
 
@@ -729,35 +750,44 @@ StructuredBuffer<Mixed> values;
         nodes.check(only("#ifndef __VULKAN__", "nothing;")).unwrap();
     }
 
-    fn sources(files: &ShaderFiles, node: &NodeFile) -> Result<Option<Sources>> {
-        list_sources(&GlobalSession::new().unwrap(), files, KERNELS[0], node)
+    fn sources(
+        files: &ShaderFiles,
+        kernel: &KernelSource,
+        node: &NodeFile,
+    ) -> Result<Option<Sources>> {
+        list_sources(&GlobalSession::new().unwrap(), files, kernel, node)
     }
 
     #[test]
     fn list_sources_notices_a_change_in_every_file_that_slang_reads() {
-        let nodes = Nodes::new();
-        let text = format!("#include \"included.h\"\nimport imported;\n{STRIPES}");
-        nodes.write("included.h", "static const float INCLUDED = 1.0;\n");
-        nodes.write("imported.slang", "import nested;\n");
-        nodes.write("nested.slang", "public static const float NESTED = 1.0;\n");
-        nodes.write("node.slang", &text);
-        let node = NodeFile::new(nodes.directory.path().join("node.slang"), "Stripes").unwrap();
-        let first = sources(&nodes.files, &node).unwrap().unwrap();
-        assert_eq!(sources(&nodes.files, &node).unwrap(), Some(first));
-        for (index, name) in ["node.slang", "included.h", "imported.slang", "nested.slang"]
-            .into_iter()
-            .enumerate()
-        {
-            let before = sources(&nodes.files, &node).unwrap();
-            let path = nodes.directory.path().join(name);
-            let text = std::fs::read_to_string(&path).unwrap();
-            let more = format!("{text}static const float MORE{index} = 1.0;\n");
-            std::fs::write(&path, more).unwrap();
-            let after = sources(&nodes.files, &node).unwrap();
-            assert!(after.is_some() && after != before, "{name}");
-            std::fs::rename(&path, nodes.directory.path().join("away")).unwrap();
-            assert!(sources(&nodes.files, &node).unwrap().is_none(), "{name}");
-            std::fs::rename(nodes.directory.path().join("away"), &path).unwrap();
+        for kernel in [DEBUG, texture_check(ColorMode::default())] {
+            let nodes = Nodes::new();
+            let text = format!("#include \"included.h\"\nimport imported;\n{STRIPES}");
+            nodes.write("included.h", "static const float INCLUDED = 1.0;\n");
+            nodes.write("imported.slang", "import nested;\n");
+            nodes.write("nested.slang", "public static const float NESTED = 1.0;\n");
+            nodes.write("node.slang", &text);
+            let node = NodeFile::new(nodes.directory.path().join("node.slang"), "Stripes").unwrap();
+            let list = || sources(&nodes.files, &kernel, &node).unwrap();
+            let mut before = list();
+            assert!(before.is_some());
+            assert_eq!(list(), before);
+            for (index, name) in ["node.slang", "included.h", "imported.slang", "nested.slang"]
+                .into_iter()
+                .enumerate()
+            {
+                let path = nodes.directory.path().join(name);
+                let text = std::fs::read_to_string(&path).unwrap();
+                let more = format!("{text}static const float MORE{index} = 1.0;\n");
+                std::fs::write(&path, more).unwrap();
+                let after = list();
+                let shown = format!("{name} with {}", kernel.file);
+                assert!(after.is_some() && after != before, "{shown}");
+                std::fs::rename(&path, nodes.directory.path().join("away")).unwrap();
+                assert!(list().is_none(), "{shown}");
+                std::fs::rename(nodes.directory.path().join("away"), &path).unwrap();
+                before = after;
+            }
         }
     }
 
@@ -781,10 +811,10 @@ StructuredBuffer<Mixed> values;
         };
         link("v1", "current");
         let node = NodeFile::new(directory.join("current/node.slang"), "Stripes").unwrap();
-        let mut before = sources(&nodes.files, &node).unwrap();
+        let mut before = sources(&nodes.files, &DEBUG, &node).unwrap();
         assert!(before.is_some());
         let mut expect_change = |what: &str| {
-            let after = sources(&nodes.files, &node).unwrap();
+            let after = sources(&nodes.files, &DEBUG, &node).unwrap();
             assert!(after.is_some() && after != before, "{what}");
             before = after;
         };
@@ -797,9 +827,9 @@ StructuredBuffer<Mixed> values;
         expect_change("a name that Slang prefers");
 
         link("../v1/node.slang", "v2/node.slang");
-        assert!(sources(&nodes.files, &node).unwrap().is_some());
+        assert!(sources(&nodes.files, &DEBUG, &node).unwrap().is_some());
         nodes.write("v2/node.slang-module", compiled(&nodes.files, STRIPES));
-        let error = sources(&nodes.files, &node).unwrap_err();
+        let error = sources(&nodes.files, &DEBUG, &node).unwrap_err();
         let message = nodes.message(&error);
         assert!(
             message.contains("node.slang-module` is a compiled module"),
@@ -817,9 +847,16 @@ StructuredBuffer<Mixed> values;
             )
         };
         let failure = "static_assert(false, \"wrong branch\");";
-        nodes.check(limit("", failure)).unwrap();
-        let message = nodes.problem(limit(failure, ""));
-        assert!(message.contains("wrong branch"), "{message}");
+        let path = nodes.directory.path().join("node.slang");
+        let node = NodeFile::new(path, "Stripes").unwrap();
+        for kernel in kernels() {
+            nodes.write("node.slang", limit("", failure));
+            let kernel = std::slice::from_ref(&kernel);
+            check(&nodes.files, kernel, Some(&node)).unwrap();
+            nodes.write("node.slang", limit(failure, ""));
+            let error = check(&nodes.files, kernel, Some(&node)).unwrap_err();
+            assert!(error.to_string().contains("wrong branch"), "{error}");
+        }
     }
 
     #[test]
@@ -861,9 +898,9 @@ StructuredBuffer<Mixed> values;
     fn kernels_take_only_parameter_blocks_and_system_values() {
         let files = ShaderFiles::new().unwrap();
         let global = GlobalSession::new().unwrap();
-        for kernel in KERNELS {
+        for kernel in kernels() {
             let session = session(&global, &files).unwrap();
-            let module = load_wrapper(&session, &files, kernel, None).unwrap();
+            let module = load_wrapper(&session, &files, &kernel, None).unwrap();
             let program = link(&module).unwrap();
             for parameter in layout(&session, &program).unwrap().parameter_layouts() {
                 let kind = parameter.type_layout().unwrap().kind().unwrap();
@@ -904,6 +941,76 @@ StructuredBuffer<Mixed> values;
     }
 
     #[test]
+    fn check_names_the_colours_for_which_a_node_file_does_not_compile() {
+        let nodes = Nodes::new();
+        for (condition, color) in [
+            ("C is Rgb", "spectral colours with 4 wavelengths"),
+            ("!(C is Rgb)", "RGB colours"),
+        ] {
+            let assertion = format!("static_assert({condition}, \"wrong colours\");\n        bool");
+            nodes.write("node.slang", STRIPES.replace("bool", &assertion));
+            let path = nodes.directory.path().join("node.slang");
+            let node = NodeFile::new(path, "Stripes").unwrap();
+            let errors: Vec<Error> = [ColorMode::Rgb, ColorMode::default()]
+                .map(|color| check(&nodes.files, &[texture_check(color)], Some(&node)))
+                .into_iter()
+                .filter_map(Result::err)
+                .collect();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let message = nodes.message(&errors[0]);
+            let start = format!(
+                "cannot load a shader: `texture_check.slang` does not compile for {color} with the type `Stripes` of `/nodes/node.slang`:\nerror"
+            );
+            assert!(message.starts_with(&start), "{message}");
+            assert!(message.contains("wrong colours"), "{message}");
+        }
+    }
+
+    #[test]
+    fn check_accepts_a_node_file_that_mixes_colours() {
+        Nodes::new().check_type(BLEND, "Blend").unwrap();
+    }
+
+    #[test]
+    fn check_accepts_a_node_file_with_a_spectrum_of_its_own() {
+        Nodes::new().check_type(FILTER, "Filter").unwrap();
+    }
+
+    #[test]
+    fn check_rejects_a_table_with_fewer_than_two_samples() {
+        let nodes = Nodes::new();
+        let table = |samples: &str, count: usize| {
+            let table = format!("TabulatedSpectrum<{count}> edge = {{500.0, 100.0, {samples}}};");
+            FILTER.replace("Edge edge = {500.0};", &table)
+        };
+        nodes.check_type(table("{0.5, 1.0}", 2), "Filter").unwrap();
+        let error = nodes.check_type(table("{0.5}", 1), "Filter").unwrap_err();
+        let message = nodes.message(&error);
+        assert_eq!(error.kind(), ErrorKind::InvalidNode);
+        assert!(message.contains("needs at least two samples"), "{message}");
+    }
+
+    #[test]
+    fn check_accepts_public_names_that_only_the_colours_of_the_renderer_use() {
+        let nodes = Nodes::new();
+        let names = ["SceneColor", "Spectral", "SigmoidSpectrum", "Lobe"];
+        let helpers = names.map(|name| format!("public struct {name} {{ float x; }}\n"));
+        nodes
+            .check(format!("{STRIPES}{}", helpers.concat()))
+            .unwrap();
+    }
+
+    #[test]
+    fn check_rejects_a_type_that_stands_for_the_colours_of_the_scene() {
+        let alias = "import soma.texture;\nimport soma.texture_check;\npublic typealias Stripes = SceneColor;";
+        let message = Nodes::new().problem(alias);
+        assert!(
+            message.contains("no public type `Stripes` that implements `ITexture`"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn check_explains_a_public_name_that_the_renderer_uses_too() {
         let nodes = Nodes::new();
         let text = format!("{STRIPES}public struct SceneData {{ float x; }}\n");
@@ -925,11 +1032,25 @@ StructuredBuffer<Mixed> values;
     }
 
     #[test]
+    fn check_explains_a_public_function_that_the_renderer_has_too() {
+        let nodes = Nodes::new();
+        let text = format!(
+            "import soma.texture_check;\n{STRIPES}public void textureCheckStage(TextureCheckInputs inputs, TextureCheckOutputs outputs, uint index) {{}}\n"
+        );
+        let message = nodes.problem(&text);
+        assert!(message.contains("so rename it"), "{message}");
+        assert!(message.contains("'textureCheckStage'"), "{message}");
+        nodes
+            .check(text.replace("void textureCheckStage", "void stage"))
+            .unwrap();
+    }
+
+    #[test]
     fn check_blames_the_renderer_for_a_kernel_that_does_not_compile() {
         let nodes = Nodes::new();
         let view = nodes.files.directory().join("soma/view.slang");
         std::fs::write(view, "nothing;").unwrap();
-        for result in [nodes.check(STRIPES), check(&nodes.files, &KERNELS, None)] {
+        for result in [nodes.check(STRIPES), check(&nodes.files, &kernels(), None)] {
             let error = result.unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Shader);
             assert_eq!(
@@ -956,7 +1077,7 @@ StructuredBuffer<Mixed> values;
 
         let node =
             NodeFile::new(Path::new("/tmp/no-such-directory/stripes.slang"), "Stripes").unwrap();
-        let error = check(&nodes.files, &KERNELS, Some(&node)).unwrap_err();
+        let error = check(&nodes.files, &kernels(), Some(&node)).unwrap_err();
         assert!(nodes.message(&error).contains("cannot be read"), "{error}");
     }
 }

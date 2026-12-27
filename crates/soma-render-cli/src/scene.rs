@@ -138,7 +138,8 @@ mod tests {
 
     fn arguments(more: &[&str]) -> SceneArguments {
         let given = [&["soma", "check", "a.usda"], more].concat();
-        let Command::Check(CheckArguments { scene }) = Arguments::parse_from(given).command else {
+        let Command::Check(CheckArguments { scene, .. }) = Arguments::parse_from(given).command
+        else {
             panic!("the command is not `check`");
         };
         scene

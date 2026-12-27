@@ -37,8 +37,8 @@ pub enum ErrorKind {
     /// The scene has more instances, points, triangles, or other data of one
     /// kind than a GPU can address.
     SceneTooLarge,
-    /// The camera, the size, the region, the number of samples, or the view of
-    /// the image to render is not usable.
+    /// The camera, the size, the region, the number of samples, the number of
+    /// wavelengths, or the view of the image to render is not usable.
     InvalidRenderTarget,
     /// The image was read before the first pass was complete.
     NoCompletePass,

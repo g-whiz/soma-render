@@ -90,6 +90,7 @@ void leave(uint3 thread : SV_DispatchThreadID)
     probe.counts[index] = counts;
 }
 "#,
+        color: None,
     };
 
     struct Probe {

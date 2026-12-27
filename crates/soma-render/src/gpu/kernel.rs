@@ -6,7 +6,10 @@ use slango::Module;
 use tempfile::TempDir;
 
 use super::GpuContext;
-use crate::node::{LINK_TIME_TYPE, NodeFile, UNIMPORTABLE, importable_path, invalid};
+use crate::node::{
+    LINK_TIME_COLOR, LINK_TIME_TYPE, NodeFile, UNIMPORTABLE, importable_path, invalid,
+};
+use crate::render::{ColorMode, shader_constants};
 use crate::{Error, ErrorKind, Result};
 
 mod check;
@@ -26,7 +29,9 @@ const MAX_LINE_BYTES: usize = 1024;
 const PLACE: &str = "--> ";
 const STARTS: [&str; 3] = ["error", "fatal error", "warning"];
 
-const SOURCES: [(&str, &str); 12] = [
+const CONSTANTS: &str = "constants.slang";
+
+const SOURCES: [(&str, &str); 15] = [
     (
         "camera.slang",
         include_str!("../../slang/soma/camera.slang"),
@@ -36,6 +41,10 @@ const SOURCES: [(&str, &str); 12] = [
         include_str!("../../slang/soma/channel.slang"),
     ),
     ("color.slang", include_str!("../../slang/soma/color.slang")),
+    (
+        "color_matching.slang",
+        include_str!("../../slang/soma/color_matching.slang"),
+    ),
     ("debug.slang", include_str!("../../slang/soma/debug.slang")),
     ("film.slang", include_str!("../../slang/soma/film.slang")),
     (
@@ -52,8 +61,16 @@ const SOURCES: [(&str, &str); 12] = [
     ),
     ("scene.slang", include_str!("../../slang/soma/scene.slang")),
     (
+        "spectrum.slang",
+        include_str!("../../slang/soma/spectrum.slang"),
+    ),
+    (
         "texture.slang",
         include_str!("../../slang/soma/texture.slang"),
+    ),
+    (
+        "texture_check.slang",
+        include_str!("../../slang/soma/texture_check.slang"),
     ),
     (
         "tracer.slang",
@@ -92,6 +109,7 @@ impl ShaderFiles {
         for (name, text) in SOURCES {
             std::fs::write(package.join(name), text).map_err(failed)?;
         }
+        std::fs::write(package.join(CONSTANTS), shader_constants()).map_err(failed)?;
         Ok(Self { directory })
     }
 
@@ -114,6 +132,7 @@ fn private_directory(parent: &Path) -> std::io::Result<TempDir> {
 pub(crate) struct KernelSource {
     pub(crate) file: &'static str,
     pub(crate) body: &'static str,
+    pub(crate) color: Option<ColorMode>,
 }
 
 pub(super) struct Loaded {
@@ -145,7 +164,7 @@ impl GpuContext {
             return Ok(module);
         }
         let session = check::session(&global, &self.files)?;
-        check::check_node(&session, &self.files, &[kernel], node)?;
+        check::check_node(&session, &self.files, std::slice::from_ref(kernel), node)?;
         self.load_checked(&global, kernel, node, sources)
     }
 
@@ -196,11 +215,23 @@ impl GpuContext {
 
 fn wrapper(directory: &Path, kernel: &KernelSource, texture: Option<&NodeFile>) -> String {
     let kernel_file = directory.join(PACKAGE).join(kernel.file);
-    let choice = texture.map_or_else(String::new, |node| texture_choice(directory, node));
+    let color = kernel
+        .color
+        .map_or_else(String::new, |color| color_choice(directory, color));
+    let texture = texture.map_or_else(String::new, |node| texture_choice(directory, node));
     format!(
-        "import \"{}\";\n{choice}{}",
+        "import \"{}\";\n{color}{texture}{}",
         kernel_file.display(),
         kernel.body
+    )
+}
+
+fn color_choice(directory: &Path, color: ColorMode) -> String {
+    let interface_file = directory.join(PACKAGE).join("color.slang");
+    format!(
+        "import \"{}\";\nexport struct {LINK_TIME_COLOR} : IColor = {};\n",
+        interface_file.display(),
+        color.shader_type()
     )
 }
 
@@ -226,26 +257,31 @@ fn load_error(
 ) -> Error {
     let log = error.diagnostics().as_str();
     load_failure(error.kind(), origin(log, error.source()), kernel.file).map_or_else(
-        || shader_failure(files, kernel.file, texture, log, error),
+        || shader_failure(files, kernel, texture, log, error),
         |failure| failure.caused_by(error),
     )
 }
 
 fn shader_failure(
     files: &ShaderFiles,
-    file: &str,
+    kernel: &KernelSource,
     texture: Option<&NodeFile>,
     log: &str,
     cause: &(dyn StdError + 'static),
 ) -> Error {
+    let file = kernel.file;
+    let color = kernel
+        .color
+        .map_or_else(String::new, |color| format!(" for {color}"));
     let Some(node) = texture else {
-        let detail = format!("`{file}` does not compile");
+        let detail = format!("`{file}` does not compile{color}");
         return Error::new(ErrorKind::Shader, LOAD, detail)
             .with_shader_log(log)
             .caused_by(cause);
     };
     let (path, type_name) = (node.path(), node.type_name());
-    let failed = format!("`{file}` does not compile with the type `{type_name}` of `{path}`");
+    let failed =
+        format!("`{file}` does not compile{color} with the type `{type_name}` of `{path}`");
     if log.trim().is_empty() {
         return Error::new(ErrorKind::InvalidNode, LOAD, failed).caused_by(cause);
     }
@@ -334,12 +370,12 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        KernelSource, Origin, PACKAGE, SOURCES, ShaderFiles, check, load_failure, origin,
-        passages_of_user, shader_failure, wrapper,
+        CONSTANTS, KernelSource, Origin, PACKAGE, SOURCES, ShaderFiles, check, load_failure,
+        origin, passages_of_user, shader_failure, wrapper,
     };
     use crate::ErrorKind;
     use crate::node::NodeFile;
-    use crate::render::DEBUG;
+    use crate::render::{ColorMode, DEBUG, WavelengthCount, texture_check};
 
     const PROBE: KernelSource = KernelSource {
         file: "probe.slang",
@@ -354,9 +390,16 @@ void probe(uint3 thread : SV_DispatchThreadID)
     probeStage(inputs, outputs, thread.x);
 }
 "#,
+        color: None,
     };
 
-    const PROBE_IMPORTS: [&str; 3] = ["color.slang", "scene.slang", "texture.slang"];
+    const PROBE_IMPORTS: [&str; 5] = [
+        CONSTANTS,
+        "color.slang",
+        "spectrum.slang",
+        "scene.slang",
+        "texture.slang",
+    ];
 
     const STRIPES: &str = include_str!("testdata/stripes.slang");
 
@@ -387,6 +430,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let files = ShaderFiles::new().unwrap();
         let directory = files.directory().to_owned();
 
+        assert!(directory.join("soma").join(CONSTANTS).exists());
         for (name, text) in SOURCES {
             let written = std::fs::read_to_string(directory.join("soma").join(name)).unwrap();
             assert_eq!(written, text, "{name}");
@@ -428,6 +472,24 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
         compile(&global, &files, &PROBE, None).unwrap();
+    }
+
+    #[test]
+    fn wrapper_compiles_with_the_texture_in_every_colour_type() {
+        let global = GlobalSession::new().unwrap();
+        let files = ShaderFiles::new().unwrap();
+        let (_directory, path) = write_node("stripes.slang", STRIPES);
+        let node = NodeFile::new(&path, "Stripes").unwrap();
+        let spectral = (1..=8).map(|count| ColorMode::Spectral {
+            wavelengths: WavelengthCount::new(count).unwrap(),
+        });
+        for color in std::iter::once(ColorMode::Rgb).chain(spectral) {
+            for texture in [None, Some(&node)] {
+                if let Err(error) = compile(&global, &files, &texture_check(color), texture) {
+                    panic!("{color}: {error}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -474,7 +536,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let Some(directory) = std::env::var_os(DECOYS) else {
             let directory = tempfile::tempdir().unwrap();
             std::fs::create_dir(directory.path().join(PACKAGE)).unwrap();
-            for (name, _) in SOURCES {
+            for name in SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]) {
                 let decoy = directory.path().join(PACKAGE).join(name);
                 std::fs::write(decoy, "#error decoy").unwrap();
                 std::fs::write(directory.path().join(name), "#error decoy").unwrap();
@@ -519,7 +581,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let global = GlobalSession::new().unwrap();
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
-        for (name, _) in SOURCES {
+        for name in SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]) {
             let (directory, path) = write_node(
                 "stripes.slang",
                 &format!(
@@ -590,7 +652,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
             let shown = format!("{kind:?} {origin:?}");
             for (texture, expected) in [(Some(&node), with_node), (None, without)] {
                 let error = load_failure(kind, origin, "probe.slang").unwrap_or_else(|| {
-                    shader_failure(&files, "probe.slang", texture, "error: it broke", &cause)
+                    shader_failure(&files, &PROBE, texture, "error: it broke", &cause)
                 });
                 assert_eq!(error.kind(), expected, "{shown}");
                 assert!(error.to_string().contains("probe.slang"), "{error}");
@@ -638,10 +700,10 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let files = ShaderFiles::new().unwrap();
         let log = [NODE_WARNING, NODE_ERROR, WRAPPER_ERROR].concat();
         for texture in [None, Some(&node)] {
-            let error = shader_failure(&files, "probe.slang", texture, &log, &cause);
+            let error = shader_failure(&files, &PROBE, texture, &log, &cause);
             assert_eq!(error.shader_log(), Some(log.as_str()));
         }
-        let error = shader_failure(&files, "probe.slang", Some(&node), &log, &cause);
+        let error = shader_failure(&files, &PROBE, Some(&node), &log, &cause);
         assert!(
             error.to_string().ends_with(NODE_ERROR.trim_end()),
             "{error}"
@@ -655,7 +717,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let files = ShaderFiles::new().unwrap();
         let other = WRAPPER_ERROR.replace("ambiguous", "a mistake");
         for (log, has_advice) in [(WRAPPER_ERROR, true), (&other, false), (NODE_ERROR, false)] {
-            let error = shader_failure(&files, "probe.slang", Some(&node), log, &cause);
+            let error = shader_failure(&files, &PROBE, Some(&node), log, &cause);
             let message = error.to_string();
             assert_eq!(message.contains("rename"), has_advice, "{message}");
             assert!(message.ends_with(log.trim_end()), "{message}");
@@ -667,7 +729,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let cause = std::io::Error::other("it broke");
         let node = NodeFile::new("/tmp/stripes.slang", "Stripes").unwrap();
         let files = ShaderFiles::new().unwrap();
-        let error = shader_failure(&files, "probe.slang", Some(&node), "", &cause);
+        let error = shader_failure(&files, &PROBE, Some(&node), "", &cause);
         assert_eq!(error.kind(), ErrorKind::InvalidNode);
         assert_eq!(
             error.to_string(),
@@ -691,6 +753,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         use crate::ErrorKind;
         use crate::gpu::{GpuContext, GpuOptions, REQUIRED};
         use crate::node::NodeFile;
+        use crate::render::{ColorMode, WavelengthCount, texture_check};
 
         const COLOR1: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
         const COLOR2: [f32; 4] = [4.0, 3.0, 2.0, 1.0];
@@ -779,6 +842,48 @@ void probe(uint3 thread : SV_DispatchThreadID)
         }
 
         #[test]
+        fn gpu_load_kernel_keeps_one_module_for_each_colour_type() {
+            let context = context();
+            let (directory, path) = write_node(
+                "stripes.slang",
+                &format!("import \"limit.slang\";\n{STRIPES}"),
+            );
+            let limit = |value: &str| {
+                let text = format!("public static const float LIMIT = {value};\n");
+                std::fs::write(directory.path().join("limit.slang"), text).unwrap();
+            };
+            limit("0.5");
+            let node = NodeFile::new(&path, "Stripes").unwrap();
+            let spectral = |count| ColorMode::Spectral {
+                wavelengths: WavelengthCount::new(count).unwrap(),
+            };
+            let kernels = [ColorMode::Rgb, spectral(4), spectral(8)].map(texture_check);
+            let load = |texture| {
+                kernels
+                    .iter()
+                    .map(|kernel| context.load_kernel(kernel, texture).unwrap())
+                    .collect::<Vec<Module>>()
+            };
+            let kernel =
+                |module: &Module| std::ptr::from_ref(module.kernel("checkTexture").unwrap());
+            let mut kept = Vec::new();
+            for texture in [None, Some(&node)] {
+                let first = load(texture);
+                kept = load(texture);
+                for (row, one) in first.iter().enumerate() {
+                    for (column, other) in kept.iter().enumerate() {
+                        let is_same = kernel(one) == kernel(other);
+                        assert_eq!(is_same, row == column, "{row} {column} {texture:?}");
+                    }
+                }
+            }
+            limit("0.1");
+            for (before, after) in kept.iter().zip(load(Some(&node))) {
+                assert_ne!(kernel(before), kernel(&after));
+            }
+        }
+
+        #[test]
         fn gpu_device_defines_the_macro_that_the_check_defines() {
             let text = "#if __VULKAN__ != 1\n#error the macro is missing\n#endif\n";
             let context = context();
@@ -813,13 +918,19 @@ void probe(uint3 thread : SV_DispatchThreadID)
             let node = NodeFile::new(&path, "Stripes").unwrap();
             let parameter = "public uniform float hidden;\n";
             let global = GlobalSession::new().unwrap();
-            for changed in [&path, &neighbour] {
+            let spectral = texture_check(ColorMode::default());
+            for (changed, kernel) in [
+                (&path, &PROBE),
+                (&neighbour, &PROBE),
+                (&path, &spectral),
+                (&neighbour, &spectral),
+            ] {
                 let before = std::fs::read_to_string(changed).unwrap();
-                let sources = check::list_sources(&global, &context.files, &PROBE, &node).unwrap();
+                let sources = check::list_sources(&global, &context.files, kernel, &node).unwrap();
                 assert!(sources.is_some());
                 std::fs::write(changed, format!("{before}{parameter}")).unwrap();
                 let error = context
-                    .load_checked(&global, &PROBE, &node, sources)
+                    .load_checked(&global, kernel, &node, sources)
                     .unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::InvalidNode);
                 assert!(error.to_string().contains("changed while"), "{error}");
@@ -882,6 +993,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
             let kernel = super::KernelSource {
                 file: "missing.slang",
                 body: PROBE.body,
+                color: None,
             };
             let error = context.load_kernel(&kernel, None).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Shader);

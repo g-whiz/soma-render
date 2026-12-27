@@ -2,7 +2,6 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
 use soma_render::output::{ImagerSettings, PreviewSource, check_output_path, write_exr, write_png};
 use soma_render::render::{
@@ -11,8 +10,8 @@ use soma_render::render::{
 };
 use soma_render::scene::{CameraId, Scene};
 
-use crate::Failure;
 use crate::scene::SceneArguments;
+use crate::{Failure, named};
 
 #[derive(Args)]
 pub(crate) struct RenderArguments {
@@ -118,20 +117,6 @@ fn view_names() -> impl Iterator<Item = (&'static str, ViewName)> {
     ];
     let channels = channel_names().map(|(name, channel)| (name, ViewName::Channel(channel)));
     images.into_iter().chain(channels)
-}
-
-fn named<T: Copy + Send + Sync + 'static>(
-    values: impl IntoIterator<Item = (&'static str, T)>,
-) -> impl clap::builder::TypedValueParser<Value = T> {
-    let values: Vec<(&str, T)> = values.into_iter().collect();
-    let names: Vec<&str> = values.iter().map(|&(name, _)| name).collect();
-    PossibleValuesParser::new(names).try_map(move |name| {
-        let mut values = values.iter();
-        values
-            .find(|(known, _)| *known == name)
-            .map(|&(_, value)| value)
-            .ok_or("nothing has this name")
-    })
 }
 
 fn parse_exposure(text: &str) -> Result<f32, &'static str> {

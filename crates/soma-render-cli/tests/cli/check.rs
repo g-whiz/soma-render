@@ -68,6 +68,38 @@ fn check_names_the_node_file_when_there_is_one() {
 }
 
 #[test]
+fn check_compiles_a_node_file_for_the_chosen_colours_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let node = STRIPES.replace(
+        "bool",
+        "static_assert(C is Rgb, \"it needs RGB\");\n        bool",
+    );
+    let rgb = ["--node", NODE, "--color", "rgb"];
+    insta::assert_snapshot!(check(directory.path(), SCENE, &node, &rgb));
+    let spectral = ["--node", NODE, "--wavelengths", "1"];
+    let output = check(directory.path(), SCENE, &node, &spectral);
+    assert!(output.starts_with("status: 1\n"), "{output}");
+    for part in [
+        "does not compile for spectral colours with 1 wavelength with the type `Stripes`",
+        "--> /nodes/stripes.slang:8:",
+        "it needs RGB",
+    ] {
+        assert!(output.contains(part), "{output}");
+    }
+}
+
+#[test]
+fn check_rejects_wavelengths_that_it_cannot_use() {
+    for more in [
+        ["--wavelengths", "9"].as_slice(),
+        &["--color", "rgb", "--wavelengths", "2"],
+    ] {
+        let arguments = [["check", "a.usda"].as_slice(), more].concat();
+        insta::assert_snapshot!(transcript(&soma(&arguments).output().unwrap()));
+    }
+}
+
+#[test]
 fn check_lists_what_a_material_needs() {
     let directory = tempfile::tempdir().unwrap();
     let scene = SCENE.replace(

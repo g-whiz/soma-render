@@ -7,27 +7,27 @@ use crate::render::grid::{cell, mix};
 pub(super) const SHORTEST_WAVELENGTH: f64 = 360.0;
 pub(super) const LONGEST_WAVELENGTH: f64 = 830.0;
 
-const DAYLIGHT_SAMPLES: u16 = 95;
-const DAYLIGHT_SPACING: f64 = 5.0;
+pub(super) const DAYLIGHT_SAMPLES: u16 = 95;
+pub(super) const DAYLIGHT_SPACING: f64 = 5.0;
 const REC_709_PRIMARIES: [[f64; 2]; 3] = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]];
 
-struct Lobe {
-    height: f64,
-    centre: f64,
-    inverse_width_below: f64,
-    inverse_width_above: f64,
+pub(super) struct Lobe {
+    pub(super) height: f64,
+    pub(super) centre: f64,
+    pub(super) inverse_width_below: f64,
+    pub(super) inverse_width_above: f64,
 }
 
-const X_LOBES: [Lobe; 3] = [
+pub(super) const X_LOBES: [Lobe; 3] = [
     lobe(0.362, 442.0, 0.0624, 0.0374),
     lobe(1.056, 599.8, 0.0264, 0.0323),
     lobe(-0.065, 501.1, 0.0490, 0.0382),
 ];
-const Y_LOBES: [Lobe; 2] = [
+pub(super) const Y_LOBES: [Lobe; 2] = [
     lobe(0.821, 568.8, 0.0213, 0.0247),
     lobe(0.286, 530.9, 0.0613, 0.0322),
 ];
-const Z_LOBES: [Lobe; 2] = [
+pub(super) const Z_LOBES: [Lobe; 2] = [
     lobe(1.217, 437.0, 0.0845, 0.0278),
     lobe(0.681, 459.0, 0.0385, 0.0725),
 ];
@@ -121,25 +121,11 @@ impl Film {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel receives the constants of the film, so only the tests read them"
-        )
-    )]
-    pub(in crate::render) fn xyz_to_rgb(&self) -> &Affine3 {
+    pub(super) fn xyz_to_rgb(&self) -> &Affine3 {
         &self.xyz_to_rgb
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel receives the constants of the film, so only the tests read them"
-        )
-    )]
-    pub(in crate::render) fn daylight(&self, wavelength: f64) -> f64 {
+    pub(super) fn daylight(&self, wavelength: f64) -> f64 {
         self.daylight_scale * tabulated_daylight(wavelength)
     }
 

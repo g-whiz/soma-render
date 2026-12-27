@@ -3,22 +3,15 @@ use crate::math::Rgb;
 use crate::render::grid::round;
 use crate::{Error, ErrorKind, Result};
 
-const SECOND_RADIATION_CONSTANT: f64 = 1.438_776_877e7;
+pub(super) const SECOND_RADIATION_CONSTANT: f64 = 1.438_776_877e7;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::render) struct Blackbody {
-    temperature_kelvin: f32,
-    scale: f32,
+    pub(super) temperature_kelvin: f32,
+    pub(super) scale: f32,
 }
 
 impl Blackbody {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no light, so only the tests make a blackbody"
-        )
-    )]
     pub(in crate::render) fn new(temperature_kelvin: f32) -> Result<Self> {
         let luminance: f64 = Film::shared()
             .nodes()
@@ -40,13 +33,6 @@ impl Blackbody {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no light, so only the tests make a blackbody"
-        )
-    )]
     pub(in crate::render) fn rgb(self) -> Rgb {
         let mut sum = [0.0; 3];
         for node in Film::shared().nodes() {

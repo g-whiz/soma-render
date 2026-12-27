@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value '9' for '--wavelengths <N>': cannot accept the number of wavelengths: 9 is not from 1 to 8
+
+For more information, try '--help'.
+--- end

@@ -6,11 +6,13 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use soma_render::ErrorKind;
 use soma_render::gpu::AdapterKind;
 
 mod check;
+mod color;
 mod render;
 mod scene;
 
@@ -143,6 +145,20 @@ fn print_message(message: &clap::Error) -> Result<ExitCode, Failure> {
     }
     printed.map_err(Failure::Output)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn named<T: Copy + Send + Sync + 'static>(
+    values: impl IntoIterator<Item = (&'static str, T)>,
+) -> impl TypedValueParser<Value = T> {
+    let values: Vec<(&str, T)> = values.into_iter().collect();
+    let names: Vec<&str> = values.iter().map(|&(name, _)| name).collect();
+    PossibleValuesParser::new(names).try_map(move |name| {
+        let mut values = values.iter();
+        values
+            .find(|(known, _)| *known == name)
+            .map(|&(_, value)| value)
+            .ok_or("nothing has this name")
+    })
 }
 
 fn devices() -> Result<(), Failure> {

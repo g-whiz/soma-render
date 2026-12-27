@@ -1,16 +1,24 @@
 mod gpu {
     use std::num::NonZeroU32;
 
+    use slango::Buffer;
     use tempfile::TempDir;
 
     use crate::ErrorKind;
     use crate::math::{Rgb, Vec2, Vec3};
     use crate::node::{NodeFile, NodeLibrary};
+    use crate::render::grid::round;
+    use crate::render::spectrum::{SpectrumRecord, reference};
     use crate::render::testing::{at, camera, connection, context, layer, material, node, scene};
-    use crate::render::{Channel, PassStatus, Render, RenderTarget, SolidColoring, View};
+    use crate::render::{
+        Channel, ColorMode, PassStatus, Render, RenderTarget, SolidColoring, View, WavelengthCount,
+        texture_check,
+    };
     use crate::scene::{CameraId, Input, Interpolation, Mesh, Scene, Value};
 
     const STRIPES: &str = include_str!("../gpu/testdata/stripes.slang");
+    const BLEND: &str = include_str!("../gpu/testdata/blend.slang");
+    const FILTER: &str = include_str!("../gpu/testdata/filter.slang");
     const COLOR1: [f32; 3] = [0.75, 0.25, 0.5];
     const COLOR2: [f32; 3] = [0.125, 0.5, 1.0];
     const TILING: f64 = 3.0;
@@ -178,5 +186,94 @@ mod gpu {
             assert_eq!(error.kind(), ErrorKind::InvalidNode);
             assert!(error.to_string().contains(expected), "{error}");
         }
+    }
+
+    fn mix(amount: f32) -> [f32; 3] {
+        [0, 1, 2].map(|index| COLOR1[index] * (1.0 - amount) + COLOR2[index] * amount)
+    }
+
+    fn filtered(amount: f32) -> [f32; 3] {
+        let edge = |nm: f64| round(0.25 + 0.5 * (0.01 * (nm - 500.0)).clamp(0.0, 1.0));
+        reference::rgb_under_daylight(edge, 20).map(|component| amount * round(component))
+    }
+
+    #[test]
+    fn gpu_nodes_show_the_same_colours_in_every_build() {
+        const TOLERANCE: f64 = 1.0e-4;
+        const NUMBERS: u16 = 4096;
+
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = directory.path().join(format!("{name}.slang"));
+            std::fs::write(&path, text).unwrap();
+            NodeFile::new(path, name).unwrap()
+        };
+        let nodes = [
+            (None, [COLOR2, COLOR1, COLOR1]),
+            (Some(file("Stripes", STRIPES)), [COLOR1, COLOR2, COLOR2]),
+            (
+                Some(file("Blend", BLEND)),
+                [mix(0.125), mix(0.75), mix(0.25)],
+            ),
+            (
+                Some(file("Filter", FILTER)),
+                [0.125, 0.75, 0.25].map(filtered),
+            ),
+        ];
+        let points: Vec<[f32; 4]> = [[0.125, 0.25], [0.75, 0.25], [0.25, 0.75]]
+            .into_iter()
+            .flat_map(|[u, v]| {
+                let count = f32::from(NUMBERS);
+                (0..NUMBERS).map(move |index| [u, v, (f32::from(index) + 0.5) / count, 0.0])
+            })
+            .collect();
+        let context = context();
+        let points_buffer = Buffer::from_slice(context.device(), &points).unwrap();
+        let results = Buffer::<[f32; 4]>::zeroed(context.device(), points.len()).unwrap();
+        let color = |[r, g, b]: [f32; 3]| Rgb { r, g, b };
+        let color1 = SpectrumRecord::reflectance(color(COLOR1)).unwrap();
+        let color2 = SpectrumRecord::reflectance(color(COLOR2)).unwrap();
+        let light = SpectrumRecord::emission(color([1.0; 3]), None).unwrap();
+        let spectral = [1, 4, 8].map(|count| ColorMode::Spectral {
+            wavelengths: WavelengthCount::new(count).unwrap(),
+        });
+        let mut largest = 0.0_f64;
+        for mode in std::iter::once(ColorMode::Rgb).chain(spectral) {
+            for (node, expected) in &nodes {
+                let module = context
+                    .load_kernel(&texture_check(mode), node.as_ref())
+                    .unwrap();
+                module
+                    .kernel("checkTexture")
+                    .unwrap()
+                    .call()
+                    .bind("inputs.points", &points_buffer)
+                    .set("inputs.color1.coefficients", color1.coefficients)
+                    .set("inputs.color1.rgb", color1.rgb)
+                    .set("inputs.color2.coefficients", color2.coefficients)
+                    .set("inputs.color2.rgb", color2.rgb)
+                    .set("inputs.light.coefficients", light.coefficients)
+                    .set("inputs.light.rgb", light.rgb)
+                    .set("inputs.tiling", [2.0_f32, 2.0])
+                    .set("inputs.offset", [0.0_f32, 0.0])
+                    .bind("outputs.colors", &results)
+                    .dispatch([u32::try_from(points.len()).unwrap(), 1, 1])
+                    .unwrap();
+                let found = results.read().unwrap();
+                for (samples, expected) in found.chunks(NUMBERS.into()).zip(expected) {
+                    for (index, &expected) in expected.iter().enumerate() {
+                        let sum: f64 = samples.iter().map(|it| f64::from(it[index])).sum();
+                        let error = (sum / f64::from(NUMBERS) - f64::from(expected)).abs();
+                        assert!(
+                            error <= TOLERANCE,
+                            "{mode}, {node:?}, {expected}: {error:e}"
+                        );
+                        largest = largest.max(error);
+                    }
+                }
+            }
+        }
+        println!("largest error {largest:e}, margin {}", TOLERANCE / largest);
+        assert!(largest * 8.0 <= TOLERANCE, "{largest:e}");
     }
 }

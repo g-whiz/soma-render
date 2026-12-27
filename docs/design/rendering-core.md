@@ -44,7 +44,7 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | Module | Visibility | Contents |
 | --- | --- | --- |
 | `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
-| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `CancelToken`, `Warning`, `check_materials` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `ColorMode`, `WavelengthCount`, `CancelToken`, `Warning`, `check_materials` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
 | `output` | public | `RenderedImage`, `PreviewSource`, `ImagerSettings`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
@@ -52,12 +52,13 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `output::preview` | private | Mapping the image or a channel to the colours of the preview (COR-63) |
 | `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, and `Channel`, which `render` exports, and their checks |
 | `render::view` | private | `Kernel`, `DebugSettings`, `View`, `SolidColoring`, and `WireframeBackground`, which `render` exports, and the studio lights |
+| `render::color` | private | `ColorMode` and `WavelengthCount`, which `render` exports |
 | `render::identifier` | private | The colours of identifiers (COR-24), for the views and for `output::preview` |
 | `render::camera` | private | The film of the camera in the space of COR-15 |
 | `render::upload` | private | Scene data on the GPU, and the allocation errors of COR-11 |
 | `render::material` | private | Translating a `MaterialGraph` |
 | `render::light` | private | Light records, size factors, and the dome image |
-| `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, and the constants of the film |
+| `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, the records of COR-32, and the constants of the film, also as Slang source (COR-2) |
 | `render::albedo` | private | The tables of COR-74 |
 | `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
 
@@ -67,7 +68,9 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 
 | File | Contents |
 | --- | --- |
-| `color.slang` | `IColor`, `ISpectrum`, `Rgb`, `Spectral<N>` |
+| `color.slang` | `SpectrumRecord`, `IColor`, `Rgb`, `Spectral<N>` |
+| `color_matching.slang` | `Lobe`, the type of one term of the colour matching functions (COR-30) |
+| `spectrum.slang` | `ISpectrum` and its implementations (COR-32) |
 | `random.slang` | The random number generator |
 | `scene.slang` | `SceneData`, and the functions that build a `SurfacePoint` from a hit |
 | `camera.slang`, `tracer.slang`, `light.slang`, `bsdf.slang` | The interfaces and types of the stages |
@@ -78,6 +81,8 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `view.slang` | The views of the debug kernel (COR-24) |
 | `film.slang` | The compensated sums of COR-19 |
 | `debug.slang`, `path_tracing.slang` | The two kernels |
+
+These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, such as the D65 table, the terms of the colour matching functions, the matrix of COR-30, and the illuminant codes of COR-32. Each value therefore has one definition, in Rust.
 
 COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
 
@@ -134,10 +139,10 @@ COR-7. The renderer generates one wrapper for each kernel and combination of col
 
 ```slang
 import "/tmp/soma-example/soma/path_tracing.slang";
+import "/tmp/soma-example/soma/color.slang";
+export struct SceneColor : IColor = Spectral<4>;
 import "/tmp/soma-example/soma/texture.slang";
 import "/tmp/nodes/stripes.slang";
-
-export struct SceneColor : IColor = Spectral<4>;
 export struct SceneTexture : ITexture = Stripes;
 
 ParameterBlock<SceneData> scene;
@@ -158,7 +163,7 @@ An entry point has no `uniform` parameters, so such values go into a `ParameterB
 
 One function in `gpu::kernel` writes the lines that choose the node, so that little else has to change if link sessions of slang-rust replace the generated wrapper. That needs a release that has them (`DEC-20`).
 
-The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
+The path tracing kernel declares `extern struct SceneColor : IColor`, and both kernels declare `extern struct SceneTexture : ITexture = Checker`. The debug kernel always uses `Rgb`, so its wrapper exports no `SceneColor`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
 A `ParameterBlock` of the wrapper can have a type that an imported module declares. That type can hold an acceleration structure, as `SceneData` does.
 
@@ -166,7 +171,7 @@ These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
 - The wrapper itself has to declare the entry points.
 - The wrapper imports the files of the renderer by absolute path, and the kernel before the node file, because of the order in which Slang resolves an import.
-- An import without `__exported` does not pass on the names that the imported file itself imports, so the wrapper imports `texture.slang` when it names `ITexture`.
+- An import without `__exported` does not pass on the names that the imported file itself imports, so the wrapper imports `color.slang` when it names `IColor`, and `texture.slang` when it names `ITexture`.
 - A resource has to be in a `ParameterBlock` or be a parameter of its own, because a plain structure cannot hold one.
 - A structure used in a `ParameterBlock` does not inherit from anything, because that crashes the process.
 - A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own, and a context loads a kernel only for a render that uses it.
@@ -333,6 +338,11 @@ pub enum WireframeBackground { None, Solid(SolidColoring) }
 #[non_exhaustive]
 pub struct PathTracingSettings { pub color: ColorMode, pub max_depth: u32 }
 pub enum ColorMode { Rgb, Spectral { wavelengths: WavelengthCount } }
+pub struct WavelengthCount { /* private */ }
+impl WavelengthCount {
+    pub fn new(count: u32) -> Result<Self>;
+    pub fn get(self) -> u32;
+}
 ```
 
 `RenderTarget::new` sets the default of every field but the camera.
@@ -457,7 +467,7 @@ COR-25. The renderer translates materials only for a channel, view, or kernel th
 
 ### 8.1. Compile-Time Choice
 
-COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`. No GPU code branches on the choice.
+COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`, whose default is `Spectral` (`COQ-3`). No GPU code branches on the choice.
 
 `DEC-7` says that the choice is made at compile time. This design reads that as the compile time of Slang, with one binary, and the owner has not confirmed this reading (`COQ-6`).
 
@@ -475,7 +485,8 @@ public interface IColor
     static Domain sampleDomain(float random);
     static This constant(float value);
     static This evaluate(SpectrumRecord spectrum, Domain domain);
-    static This evaluate<S : ISpectrum>(S spectrum, Domain domain);
+    static This evaluateReflectance<S : ISpectrum>(S spectrum, Domain domain);
+    static This evaluateEmission<S : ISpectrum>(S spectrum, Domain domain);
     static float3 toWorkingRgb(This value, Domain domain);
     This plus(This other);
     This times(This other);
@@ -488,11 +499,11 @@ public interface IColor
 }
 ```
 
-For `Rgb`, `Domain` is empty and `keepHero` changes nothing. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. Kernels, BSDFs, lights, and textures use only this interface.
+For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. Kernels, BSDFs, lights, and textures use only this interface.
 
 ### 8.2. Working Space
 
-COR-27. The working space is linear RGB in the space of `Rgb` in the scene model (SCN-9), whose white point is D65. Both builds accumulate the film in it. Values can be negative or above 1, because a spectrum can have a colour outside the gamut, and the film does not clamp them.
+COR-27. The working space is linear RGB in the space of `Rgb` in the scene model (SCN-9), whose white point is D65. Both builds accumulate the film in it. Values can be negative or above 1, because a spectrum can have a colour outside the gamut, and the film does not clamp them. The RGB build limits the colour that it computes from a colour temperature (COR-34) or from an `ISpectrum` (COR-35).
 
 The rest of Section 8 describes the spectral build. Light, reflectance, transmittance, and the index of refraction are functions of wavelength from 360 nm to 830 nm, and a path samples them at wavelengths drawn at random from that continuous range.
 
@@ -504,7 +515,7 @@ $$\lambda_j = \lambda_a + (\lambda_b - \lambda_a) \, \mathrm{frac}\left(\xi + \f
 
 Each wavelength has the density $p(\lambda_j) = 1 / (\lambda_b - \lambda_a)$, which the path carries with it. The first, $\lambda_0$, is the hero wavelength. A new path draws a new $\xi$, so the image converges to the integral over the whole range, for every $N$.
 
-$N$ changes the noise and the cost, not the expected image. `WavelengthCount` accepts 1 to 8, and the default is 4.
+$N$ changes the noise and the cost, not the expected image. `WavelengthCount` accepts 1 to 8, and the default is 4. Any other number is an `InvalidRenderTarget` error.
 
 A density that follows the sensitivity of the eye would lower the noise, and it can replace the uniform one inside `sampleDomain`. The rotation is then applied to $\xi$, before the function that maps $\xi$ to a wavelength. COR-29 stays correct in that order only, because the rotated numbers are uniform and the rotated wavelengths would not have the new density.
 
@@ -537,11 +548,13 @@ COR-32. `ISpectrum` has these implementations:
 | Type | Definition |
 | --- | --- |
 | `SigmoidSpectrum` | The smooth reflectance of Jakob and Hanika [JAKOB2019], given by three coefficients |
-| `BlackbodySpectrum` | Planck's law at a temperature |
+| `BlackbodySpectrum` | Planck's law at a temperature, divided by its value at 830 nm |
 | `DaylightSpectrum` | The illuminant D65, a `TabulatedSpectrum` (COR-73) |
-| `TabulatedSpectrum` | Samples at a fixed spacing, interpolated linearly, and zero outside their range |
+| `TabulatedSpectrum` | Samples at a fixed spacing, interpolated linearly, and zero outside their range. A shader that evaluates a table with fewer than two samples does not compile |
 
-`SpectrumRecord` holds one spectrum from the scene in two `[f32; 4]` elements: the three coefficients with a scale, and the RGB value with the choice of illuminant. A reflectance has no illuminant, and an emission has D65 or a temperature. The RGB build reads the RGB value, and the spectral build reads the rest.
+`SpectrumRecord` holds one spectrum from the scene in two `[f32; 4]` elements. The first holds the three coefficients and a scale. The second holds the RGB value and the illuminant, which is 0 for none, -1 for D65, and otherwise a temperature in kelvin. The RGB build reads the RGB value, and the spectral build reads the rest.
+
+A reflectance has no illuminant and the scale 1, and an emission has D65 or a temperature. For a temperature, the scale includes the normalization of the blackbody, and the RGB value includes its colour (COR-34).
 
 COR-73. The D65 table is `d65_table` of Mitsuba 3 [MITSUBA3], with 95 samples from 360 nm to 830 nm in steps of 5 nm, interpolated linearly. The lookup clamps its index to the last interval, because rounding can give a wavelength of exactly 830 nm. The licence of the table is in the style of BSD-3-Clause, which `DEC-21` allows. The source tree carries the copyright notice and the licence text of Mitsuba 3 beside the table.
 
@@ -559,7 +572,7 @@ The variable of the polynomial is the wavelength scaled to the range 0 to 1, and
 
 $$x = (a \, t + b) \, t + c, \quad t = \frac{\lambda - \lambda_a}{\lambda_b - \lambda_a}, \quad R(\lambda) = \frac{1}{2} + \frac{x}{2 \sqrt{1 + x^2}}$$
 
-The scaled variable keeps the evaluation in `f32` accurate. `SigmoidSpectrum` in the kernel has to use the same variable and the same order of $a$, $b$, and $c$, or the coefficients give a different spectrum.
+The scaled variable keeps the evaluation in `f32` accurate. `SigmoidSpectrum` in the kernel has to use the same variable and the same order of $a$, $b$, and $c$, or the coefficients give a different spectrum. It clamps the result to the range 0 to 1, because rounding in `f32` can leave that range.
 
 `render::spectrum` computes the coefficients on the CPU when a scene is uploaded. A colour with a component outside the range 0 to 1 is an `InvalidValue` error.
 
@@ -571,7 +584,7 @@ With this limit the fit does not reach some saturated colours close to black, su
 
 COR-34. An emission of the colour $c$ with the largest component $c_{\max}$ becomes $2 c_{\max} \, R(\lambda) \, D(\lambda)$, where $R$ is the reflectance fitted to $c / (2 c_{\max})$ and $D$ is D65, normalized as in COR-30. An emission with a colour temperature uses the blackbody spectrum in place of $D$, scaled to the luminance of (1, 1, 1). The RGB build multiplies the colour by the RGB value of that spectrum, with negative components set to zero.
 
-When $c_{\max}$ is 0, the emission is black, and the renderer stores a scale of 0 without a division. An emission colour is an `InvalidValue` error when a component is negative or not a number, or when $2 c_{\max}$ is not finite in `f32`. A temperature gives the same error when its blackbody has no visible light to normalize, as at 0 K or below.
+When $c_{\max}$ is 0, the emission is black, and the renderer stores a scale of 0 without a division. An emission colour is an `InvalidValue` error when a component is negative or not a number, or when $2 c_{\max}$ is not finite in `f32`. A temperature gives the same error when its blackbody has no visible light to normalize, as at 0 K or below. So does an emission whose scale or RGB value is not finite in `f32` after the multiplication with the blackbody.
 
 In `M1`, only an image can carry an RGB emission with a negative component. That component is clamped at 0 before the conversion (COR-49), which changes the light of such an image.
 
@@ -579,9 +592,15 @@ The schema of UsdLux recommends that a spectral renderer computes the RGB value 
 
 The scale of the blackbody follows the code of UsdLux, which normalizes the luminance. The text of the UsdLux schema says that 6500 K gives pure white, but neither that code nor this design gives it.
 
-COR-35. A kernel has no conversion from RGB to a spectrum, because the fit runs on the CPU. A node of `M1` therefore mixes the colours that it receives, or evaluates its own `ISpectrum`. `M2` needs a conversion on the GPU for its image textures, through a table of coefficients in a buffer.
+COR-35. A kernel has no conversion from RGB to a spectrum, because the fit runs on the CPU. A node of `M1` therefore mixes the colours that it receives, or brings its own `ISpectrum`. `M2` needs a conversion on the GPU for its image textures, through a table of coefficients in a buffer.
 
-In the RGB build, `evaluate` of an `ISpectrum` integrates numerically at each call, which is slow. The scene model has no spectra as input, so `M1` renders tabulated reflectances only in tests.
+A node calls `evaluateReflectance` for what a surface does to light, and `evaluateEmission` for light. The RGB build needs the distinction, because it integrates a reflectance under D65 and a light without an illuminant. A reflectance of 1 at every wavelength and an emission of `DaylightSpectrum` then both give (1, 1, 1). In the spectral build, both methods return the value of the spectrum at each wavelength of the path.
+
+In the RGB build, each call evaluates the spectrum at the 95 wavelengths of the D65 table (COR-73) and adds the values with constant weights. The sum treats the spectrum as linear between these wavelengths, so it can miss a feature narrower than 5 nm.
+
+The RGB build limits each component of a reflectance to the range 0 to 1. Without the limit, a saturated reflectance that never exceeds 1 at any wavelength could have a component above 1, and the surface would add light. An emission has its negative components set to 0, as in COR-34. The spectral build limits neither.
+
+The scene model has no spectra as input, so in `M1` a tabulated reflectance comes only from a node file or a test.
 
 ## 9. Path Tracer
 
@@ -1020,9 +1039,9 @@ public struct Stripes : ITexture
 }
 ```
 
-The interface is generic over the colour type, so one node file works in both colour builds.
+The interface is generic over the colour type, so one node file can work in both colour builds. A file that asserts that `C` is `Rgb` compiles in the RGB build only.
 
-A node file imports the interface as `import soma.texture;`. The quoted form `import "soma/texture.slang";` takes a file of that name beside the node file instead, if one exists.
+A node file imports the interface as `import soma.texture;`. This import also provides `IColor`, `ISpectrum`, and the spectra of COR-32, so a node file can bring its own spectrum (COR-35). The quoted form `import "soma/texture.slang";` takes a file of that name beside the node file instead, if one exists.
 
 COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`, with the squares of COR-43. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
 
@@ -1040,7 +1059,7 @@ impl NodeLibrary {
 }
 ```
 
-`replace` accepts only `ND_checkerboard_color3` in `M1`, and any other name is an `UnknownNode` error. A second file for the same node is a `NodeAlreadyReplaced` error. The parameter `color` of `check` comes with step 6 of COR-72.
+`replace` accepts only `ND_checkerboard_color3` in `M1`, and any other name is an `UnknownNode` error. A second file for the same node is a `NodeAlreadyReplaced` error.
 
 A replacement receives the inputs of the original node. It applies to every material, because the link-time type is one for each kernel.
 
@@ -1050,11 +1069,11 @@ COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII lett
 
 The file name needs the extension `.slang`, because Slang adds it to any other name and would open another file.
 
-`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. An alias of `SceneTexture` has the same effect, and COR-61 finds it.
+`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. An alias of `SceneTexture` has the same effect, and COR-61 finds it. The name `SceneColor` is also rejected, because the wrapper of the path tracing kernel declares a type of that name.
 
 The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, such as `scene`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
 
-No other public type of the node file may have the name of a type of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
+No other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
 
 COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper.
 
@@ -1066,7 +1085,7 @@ The check has these steps:
 4. It rejects each shader parameter that the file or its imports declare, such as a global `uniform` value or a buffer, because the renderer sets none of them. The error gives their names. The step also rejects a specialization constant, even one with a default value. Functions and `static const` values are allowed.
 5. It looks up the type through a small generated module that imports the node file as the wrapper does, so a private type of the same name in an import does no harm. It rejects a type that is missing, and one that stands for `SceneTexture`: as an alias, through an import, or with `SceneTexture` as a type argument. When the file also passes on another type of the same name with `__exported import`, the type counts as missing, and the message names this cause too.
 6. It compiles another generated module, which exports the named type as `ITexture`. An error here, or in step 5 for a type that exists, means that the type is not public, has type parameters, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message.
-7. It compiles the path tracing kernel with the node for the colour build that `color` selects, and the debug kernel with the node for `Rgb`, the only colour type of that kernel.
+7. It compiles the debug kernel with the node, and then the path tracing kernel with the node for the colour build that `color` selects. An error in the path tracing kernel names the colour build.
 
 Without a node file, `NodeLibrary::check` runs only step 7, with the built-in texture.
 
@@ -1092,9 +1111,13 @@ A render whose view is a channel has no image, so its file holds only channels.
 
 One part was chosen over one part for each layer, because all layers have the same size. The attribute `software` holds the name and the version of the renderer.
 
-In a file with an image, the attribute `soma.samples` holds the number of complete passes as an integer. `soma.seed` holds the seed as text, because the integers of the format are signed and cannot hold every seed. A file that holds only channels has neither.
+In a file with an image, the attribute `soma.samples` holds the number of complete passes as an integer. `soma.seed` holds the seed as text, because the integers of the format are signed and cannot hold every seed.
 
-The attributes for the colour build and the number of wavelengths come with step 6 of COR-72. Those for the kernel and the biased features, which PRP-36 proposes, come with the path tracer in step 7.
+`soma.color` holds the colour build, `rgb` or `spectral`, and is always `rgb` for a view. The option `--color` accepts the same names, which `ColorMode::name` returns. `soma.wavelengths` holds the number of wavelengths as an integer, and only a spectral image has it.
+
+A file that holds only channels has none of these four attributes.
+
+The attributes for the kernel and the biased features, which PRP-36 proposes, come with the path tracer in step 7 of COR-72.
 
 COR-63. `write_png` writes an 8-bit preview of the rendered region and takes a `PreviewSource`, which says what to show:
 
@@ -1154,7 +1177,7 @@ soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view in
 - `check` reads the scene, translates the materials of its visible instances and its lights, decodes a dome image, and compiles the kernels with the node file (COR-61). It needs no GPU and writes no image.
 - `render` renders one image.
 
-`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. With `--default-material`, it prints that it did not check the materials. It never checks the cameras or whether a GPU accepts the shaders. The lights and the dome image come with steps 7 and 9 of COR-72.
+`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. The line for the shaders names the colour build. With `--default-material`, it prints that it did not check the materials. It never checks the cameras or whether a GPU accepts the shaders. The lights and the dome image come with steps 7 and 9 of COR-72.
 
 These options apply to `check` and `render`:
 
@@ -1277,6 +1300,7 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | Layer | Oracle | What it catches |
 | --- | --- | --- |
 | Debug channels | A ray caster on the CPU, written for the tests | A ray query whose hit or distance differs from the reference beyond a tolerance, and a wrong transform, index, or normal, including mirrored instances |
+| Colour types | Integration in `f64` on the CPU, written for the tests | A wrong wavelength, density, spectrum, operation, or film matrix |
 | Views | The same ray caster, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
 | Node files | The colours that the node gives for the UVs of the same image | A node that is ignored, that receives wrong inputs, or that changes during a render |
 | Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
@@ -1326,7 +1350,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 4. Add the translation of materials with the override, `Checker`, the material channels, and the views with their samples.
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
-7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace.
+7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace. Its kernel replaces `texture_check.slang`, which `NodeLibrary::check` compiles in its place until this step.
 8. Add the specular and metal lobes, which read the tables of COR-74.
 9. Add the dome light.
 10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.

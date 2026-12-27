@@ -22,13 +22,6 @@ impl SigmoidSpectrum {
         coefficients: [0.0; 3],
     };
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no material, so only the tests fit a reflectance"
-        )
-    )]
     pub(in crate::render) fn from_reflectance(color: Rgb) -> Result<Self> {
         let target = [color.r, color.g, color.b].map(f64::from);
         require(

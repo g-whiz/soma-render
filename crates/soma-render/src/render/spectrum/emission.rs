@@ -6,18 +6,11 @@ use crate::render::grid::round;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::render) struct EmissionSpectrum {
-    shape: SigmoidSpectrum,
-    scale: f32,
+    pub(super) shape: SigmoidSpectrum,
+    pub(super) scale: f32,
 }
 
 impl EmissionSpectrum {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no light, so only the tests make an emission"
-        )
-    )]
     pub(in crate::render) fn from_color(color: Rgb) -> Result<Self> {
         Self::with_shape(color, |components| {
             SigmoidSpectrum::fit(components.map(|component| 0.5 * component))

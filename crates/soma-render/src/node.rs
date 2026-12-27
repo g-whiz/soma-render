@@ -23,20 +23,34 @@
 //! }
 //! ```
 //!
+//! The type `C` carries light, and [`ColorMode`] selects it. A file can mix
+//! colours with `first.plus(second)`, `first.times(second)`,
+//! `first.dividedBy(second)`, and `first.scaled(number)`, and
+//! `C.constant(number)` is a grey.
+//!
+//! A file can also bring a spectrum of its own, as a type that implements
+//! `ISpectrum`. Its method `float at(float wavelength)` takes nanometres.
+//! `C.evaluateReflectance(spectrum, domain)` gives the colour of a surface with
+//! that reflectance, which is white when the spectrum is 1 everywhere.
+//! `C.evaluateEmission(spectrum, domain)` gives the colour of a light with that
+//! spectrum. With [`ColorMode::Rgb`], each call evaluates the spectrum at 95
+//! wavelengths.
+//!
 //! # Safety of the code in a node file
 //!
 //! A node file is a program that runs on the GPU, so use only files that you
 //! trust. The renderer reports code that does not compile and shader parameters
 //! that nothing would set. It does not see a `static` buffer or texture, or a
-//! `DescriptorHandle` that the file makes up, and reading one gives any value. It does not stop a loop without an end, which can
-//! block the GPU until the driver resets it, and it does not check the bounds of
-//! arrays or buffers. An `import` or an `#include` in the file can read any file
-//! that the user can read, and the text of an error can quote lines of it.
+//! `DescriptorHandle` that the file makes up, and reading one gives any value.
+//! It does not stop a loop without an end, which can block the GPU until the
+//! driver resets it, and it does not check the bounds of arrays or buffers. An
+//! `import` or an `#include` in the file can read any file that the user can
+//! read, and the text of an error can quote lines of it.
 
 use std::path::Path;
 
 use crate::gpu::kernel::{self, ShaderFiles};
-use crate::render::KERNELS;
+use crate::render::{ColorMode, DEBUG, texture_check};
 use crate::{Error, ErrorKind, Result};
 
 const USE: &str = "use a node file";
@@ -44,8 +58,9 @@ const REPLACE: &str = "replace a node";
 
 pub(crate) const CHECKERBOARD: &str = "ND_checkerboard_color3";
 pub(crate) const LINK_TIME_TYPE: &str = "SceneTexture";
+pub(crate) const LINK_TIME_COLOR: &str = "SceneColor";
 
-const RESERVED_TYPE_NAMES: [&str; 2] = ["ITexture", LINK_TIME_TYPE];
+const RESERVED_TYPE_NAMES: [&str; 3] = ["ITexture", LINK_TIME_COLOR, LINK_TIME_TYPE];
 
 /// The nodes that files of the user replace.
 ///
@@ -58,11 +73,12 @@ const RESERVED_TYPE_NAMES: [&str; 2] = ["ITexture", LINK_TIME_TYPE];
 ///
 /// ```no_run
 /// use soma_render::node::{NodeFile, NodeLibrary};
+/// use soma_render::render::ColorMode;
 ///
 /// let mut nodes = NodeLibrary::new();
 /// let stripes = NodeFile::new("/tmp/nodes/stripes.slang", "Stripes")?;
 /// nodes.replace("ND_checkerboard_color3", stripes)?;
-/// nodes.check()?;
+/// nodes.check(ColorMode::default())?;
 /// # Ok::<(), soma_render::Error>(())
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -125,9 +141,14 @@ impl NodeLibrary {
     /// [`Render::new`](crate::render::Render::new) checks the files itself, so a
     /// program that renders does not need this call.
     ///
-    /// It takes seconds. A driver can still refuse a shader that compiles here.
-    /// The check assumes only the features that every supported GPU has, so it
-    /// can also reject a file with a `__target_switch` that a GPU with more
+    /// The type that carries light in a shader is fixed when the shader is
+    /// compiled, and `color` selects it. A file can compile with one of these
+    /// types and not with another. The views always use [`ColorMode::Rgb`], and
+    /// the check compiles them too, whatever `color` is.
+    ///
+    /// The check takes seconds. A driver can still refuse a shader that compiles
+    /// here. The check assumes only the features that every supported GPU has, so
+    /// it can also reject a file with a `__target_switch` that a GPU with more
     /// features accepts.
     ///
     /// # Examples
@@ -151,8 +172,9 @@ impl NodeLibrary {
     /// - [`ErrorKind::Shader`] when a shader does not compile without a file of
     ///   the user, which is a defect of this crate, when the shader compiler
     ///   does not start, or when it does not list the files that it read.
-    pub fn check(&self) -> Result<()> {
-        kernel::check(&ShaderFiles::new()?, &KERNELS, self.texture())
+    pub fn check(&self, color: ColorMode) -> Result<()> {
+        let kernels = [DEBUG, texture_check(color)];
+        kernel::check(&ShaderFiles::new()?, &kernels, self.texture())
     }
 
     pub(crate) fn texture(&self) -> Option<&NodeFile> {
@@ -187,7 +209,8 @@ impl NodeFile {
     /// cases:
     ///
     /// - The type name is not one identifier of ASCII letters, digits, and
-    ///   underscores, or it is `ITexture` or `SceneTexture`.
+    ///   underscores, or it is `ITexture`, `SceneColor`, or
+    ///   `SceneTexture`.
     /// - The path is empty, is not UTF-8, or contains a quotation mark, a
     ///   backslash, or a control character.
     /// - The name of the file does not end in `.slang`.
@@ -321,7 +344,7 @@ mod tests {
 
     #[test]
     fn new_rejects_type_names_of_the_renderer() {
-        for name in ["ITexture", "SceneTexture"] {
+        for name in ["ITexture", "SceneColor", "SceneTexture"] {
             let error = NodeFile::new(Path::new("/tmp/stripes.slang"), name).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidNode, "{name}");
         }

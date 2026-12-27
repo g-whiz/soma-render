@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: --wavelengths needs `--color spectral`
+--- end
