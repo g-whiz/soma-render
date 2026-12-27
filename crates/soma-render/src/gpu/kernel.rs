@@ -33,6 +33,10 @@ const STARTS: [&str; 3] = ["error", "fatal error", "warning"];
 const CONSTANTS: &str = "constants.slang";
 
 const SOURCES: &[(&str, &str)] = &[
+    (
+        "albedo.slang",
+        include_str!("../../slang/soma/albedo.slang"),
+    ),
     ("bsdf.slang", include_str!("../../slang/soma/bsdf.slang")),
     (
         "camera.slang",
@@ -59,8 +63,16 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../slang/soma/material.slang"),
     ),
     (
+        "microfacet.slang",
+        include_str!("../../slang/soma/microfacet.slang"),
+    ),
+    (
         "offset.slang",
         include_str!("../../slang/soma/offset.slang"),
+    ),
+    (
+        "open_pbr.slang",
+        include_str!("../../slang/soma/open_pbr.slang"),
     ),
     ("path.slang", include_str!("../../slang/soma/path.slang")),
     (

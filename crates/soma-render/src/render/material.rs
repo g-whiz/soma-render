@@ -71,7 +71,7 @@ impl MaterialTable {
             problems.out_of_range.check(
                 ErrorKind::InvalidValue,
                 TRANSLATE,
-                "a surface cannot reflect more light than it receives, or emit less than none or more than single precision holds",
+                "the path tracer cannot use a value outside its range",
             )?;
         }
         let to_record = |surface: &OpenPbr| match purpose {
@@ -121,9 +121,9 @@ impl MaterialTable {
 /// error lists the first 100 such parts and the number of the others.
 ///
 /// For the path tracer, the kind is [`ErrorKind::InvalidValue`], with the same
-/// kind of list, when a surface would reflect more light than it receives, as
-/// with a base colour above 1, emit less than none, or emit more than an
-/// [`f32`] can hold. The kind is [`ErrorKind::SceneTooLarge`] when the materials do
+/// kind of list, when a value is outside its range. Examples are a base colour,
+/// a metalness, or a roughness above 1, a specular weight below 0, and an
+/// emission below 0 or larger than an [`f32`] can hold. The kind is [`ErrorKind::SceneTooLarge`] when the materials do
 /// not fit in a buffer of a GPU.
 pub fn check_materials(scene: &Scene, kernel: Kernel) -> Result<()> {
     let purpose = match kernel {
@@ -300,6 +300,7 @@ fn grey(value: f32) -> Rgb {
 enum Range {
     Any,
     Fraction,
+    AtLeastZero,
     Light,
     AtLeastOne,
 }
@@ -314,6 +315,7 @@ impl Range {
         let (range, problem) = match self {
             Self::Any => return Ok(()),
             Self::Fraction => (0.0..=1.0, "whose value is not from 0 to 1"),
+            Self::AtLeastZero => (0.0..=f32::MAX, "whose value is below 0"),
             Self::Light => (
                 0.0..=LARGEST_LIGHT,
                 "whose value is below 0 or too large for the renderer",
@@ -356,10 +358,10 @@ fn open_pbr_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -> Targe
     match name {
         "base_weight" => Target::Number(&mut surface.base_weight, Range::Fraction),
         "base_color" => Target::BaseColor(&mut surface.base_color),
-        "base_metalness" => Target::Number(&mut surface.base_metalness, Range::Any),
-        "specular_weight" => Target::Number(&mut surface.specular_weight, Range::Any),
+        "base_metalness" => Target::Number(&mut surface.base_metalness, Range::Fraction),
+        "specular_weight" => Target::Number(&mut surface.specular_weight, Range::AtLeastZero),
         "specular_color" => Target::Color(&mut surface.specular_color, Range::Fraction),
-        "specular_roughness" => Target::Number(&mut surface.specular_roughness, Range::Any),
+        "specular_roughness" => Target::Number(&mut surface.specular_roughness, Range::Fraction),
         "specular_ior" => Target::Number(&mut surface.specular_ior, Range::AtLeastOne),
         "emission_luminance" => Target::Number(&mut surface.emission_luminance, Range::Light),
         "emission_color" => Target::Color(&mut surface.emission_color, Range::Light),
@@ -395,8 +397,8 @@ fn preview_surface_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -
     let number = |value| Target::Fixed(Value::Float(value));
     match name {
         "diffuseColor" => Target::BaseColor(&mut surface.base_color),
-        "metallic" => Target::Number(&mut surface.base_metalness, Range::Any),
-        "roughness" => Target::Number(&mut surface.specular_roughness, Range::Any),
+        "metallic" => Target::Number(&mut surface.base_metalness, Range::Fraction),
+        "roughness" => Target::Number(&mut surface.specular_roughness, Range::Fraction),
         "ior" => Target::Number(&mut surface.specular_ior, Range::AtLeastOne),
         "emissiveColor" => Target::Color(&mut surface.emission_color, Range::Light),
         "opacity" => Target::Number(&mut surface.geometry_opacity, Range::AtLeastOne),
@@ -573,7 +575,9 @@ impl<'a> Reader<'a> {
                 let problem = format_args!("has the input {name:?}, {problem}");
                 let problems = match range {
                     Range::AtLeastOne => &mut self.problems.unsupported_by_light,
-                    Range::Any | Range::Fraction | Range::Light => &mut self.problems.out_of_range,
+                    Range::Any | Range::Fraction | Range::AtLeastZero | Range::Light => {
+                        &mut self.problems.out_of_range
+                    }
                 };
                 add_problem(problems, self.material, node, problem);
             }
@@ -1169,14 +1173,14 @@ mod tests {
         );
     }
 
-    fn tinted(tint: Rgb) -> Material {
+    fn tinted(tint: Rgb, specular: Rgb) -> Material {
         let nodes = vec![
             node(
                 "surface",
                 "ND_open_pbr_surface_surfaceshader",
                 &[
                     ("base_color", connection(1, "out")),
-                    ("specular_color", color(tint)),
+                    ("specular_color", color(specular)),
                     ("emission_luminance", number(3.0)),
                     ("emission_color", color(Rgb { r: 2.0, ..tint })),
                 ],
@@ -1194,7 +1198,7 @@ mod tests {
     fn new_rejects_a_surface_that_adds_light_unless_an_image_only_shows_it() {
         let too_bright = Rgb { r: 1.5, ..RED };
         let materials = [
-            tinted(too_bright),
+            tinted(too_bright, too_bright),
             open_pbr(&[
                 ("base_weight", number(1.01)),
                 ("emission_luminance", number(-1.0)),
@@ -1224,7 +1228,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidValue);
         assert_eq!(
             error.to_string(),
-            r#"cannot translate the materials of the scene: a surface cannot reflect more light than it receives, or emit less than none or more than single precision holds
+            r#"cannot translate the materials of the scene: the path tracer cannot use a value outside its range
   material "tinted", node "checker": the definition "ND_checkerboard_color3" has the input "color1", whose value is not from 0 to 1
   material "tinted", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "specular_color", whose value is not from 0 to 1
   material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "base_weight", whose value is not from 0 to 1
@@ -1300,6 +1304,31 @@ mod tests {
                 "base_color",
             ),
             (
+                open_pbr(&[("base_metalness", number(1.5))]),
+                ErrorKind::InvalidValue,
+                "\"base_metalness\", whose value is not from 0 to 1",
+            ),
+            (
+                open_pbr(&[("specular_roughness", number(-0.1))]),
+                ErrorKind::InvalidValue,
+                "\"specular_roughness\", whose value is not from 0 to 1",
+            ),
+            (
+                open_pbr(&[("specular_weight", number(-0.1))]),
+                ErrorKind::InvalidValue,
+                "\"specular_weight\", whose value is below 0",
+            ),
+            (
+                preview(&[("metallic", number(-0.1))]),
+                ErrorKind::InvalidValue,
+                "\"metallic\", whose value is not from 0 to 1",
+            ),
+            (
+                preview(&[("roughness", number(1.1))]),
+                ErrorKind::InvalidValue,
+                "\"roughness\", whose value is not from 0 to 1",
+            ),
+            (
                 emission(1.0e20, 1.0e20),
                 ErrorKind::InvalidValue,
                 "the product of the brightness and the colour",
@@ -1328,6 +1357,11 @@ mod tests {
                 ("geometry_opacity", number(1.0)),
                 ("specular_ior", number(1.0)),
             ]),
+            open_pbr(&[
+                ("base_metalness", number(1.0)),
+                ("specular_roughness", number(0.0)),
+                ("specular_weight", number(20.0)),
+            ]),
         ] {
             check(material, PathTracingSettings::default().into()).unwrap();
         }
@@ -1337,7 +1371,7 @@ mod tests {
         use slango::Buffer;
 
         use super::super::{MaterialTable, MaterialUse, grey};
-        use super::{RED, tinted};
+        use super::{BLUE, RED, tinted};
         use crate::gpu::kernel::KernelSource;
         use crate::math::Rgb;
         use crate::render::MaterialOverride;
@@ -1372,6 +1406,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
     write(0, material.baseColor);
     write(1, material.secondBaseColor);
     write(2, material.emissionColor);
+    write(3, material.specularColor);
 }
 "#,
             color: None,
@@ -1383,7 +1418,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
             let (mut scene, _) = scene(&[(triangle(), at([0.0; 3]))], camera());
             let (object, _) = scene.objects().next().unwrap();
             let mut edit = scene.edit();
-            let id = edit.add_material(tinted(RED)).unwrap();
+            let id = edit.add_material(tinted(RED, BLUE)).unwrap();
             edit.set_object_materials(object, vec![Some(id)]).unwrap();
             edit.commit().unwrap();
 
@@ -1391,7 +1426,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
             let ids = geometry.instance_materials();
             let materials = MaterialTable::new(&scene, ids, MaterialUse::Light).unwrap();
             let buffers = geometry.upload(&materials, &memory(&context)).unwrap();
-            let spectra = Buffer::<[f32; 4]>::zeroed(context.device(), 6).unwrap();
+            let spectra = Buffer::<[f32; 4]>::zeroed(context.device(), 8).unwrap();
             let module = context.load_kernel(&PROBE, None).unwrap();
             let mut call = module.kernel("readMaterial").unwrap().call();
             buffers.bind(&mut call);
@@ -1403,6 +1438,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
                 SpectrumRecord::reflectance(RED).unwrap(),
                 SpectrumRecord::reflectance(grey(0.18)).unwrap(),
                 SpectrumRecord::emission(Rgb { r: 2.0, ..RED }, None).unwrap(),
+                SpectrumRecord::reflectance(BLUE).unwrap(),
             ];
             let expected = expected.map(|it| [it.coefficients, it.rgb]);
             assert_eq!(spectra.read().unwrap(), expected.as_flattened());

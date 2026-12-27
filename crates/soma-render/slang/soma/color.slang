@@ -40,6 +40,7 @@ public interface IColor
     This times(This other);
     This dividedBy(This other);
     This scaled(float factor);
+    This saturated();
     This keepHero();
     float hero();
     float mean();
@@ -122,6 +123,11 @@ public struct Rgb : IColor
     public Rgb scaled(float factor)
     {
         return of(factor * value);
+    }
+
+    public Rgb saturated()
+    {
+        return of(saturate(value));
     }
 
     public Rgb keepHero()
@@ -271,6 +277,14 @@ public struct Spectral<let COUNT : int> : IColor
         This color;
         for (int index = 0; index < COUNT; index++)
             color.values[index] = factor * values[index];
+        return color;
+    }
+
+    public This saturated()
+    {
+        This color;
+        for (int index = 0; index < COUNT; index++)
+            color.values[index] = saturate(values[index]);
         return color;
     }
 

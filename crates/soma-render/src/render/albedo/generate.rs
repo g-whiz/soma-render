@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use super::{COSINE_ENTRIES, INDEX_ENTRIES, PLANE, ROUGHNESS_ENTRIES};
+use super::{COSINE_ENTRIES, INDEX_ENTRIES, PLANE, ROUGHNESS_ENTRIES, SMALLEST_WIDTH};
 use crate::render::grid::{axis, count, round};
 
 const RADIAL_SAMPLES: u16 = 512;
 const AZIMUTH_SAMPLES: u16 = 32;
-const SMALLEST_WIDTH: f64 = 1.0e-3;
 const SMALLEST_COSINE: f64 = 1.0e-7;
 
 pub(super) struct Generator {

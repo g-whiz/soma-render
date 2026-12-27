@@ -2,6 +2,7 @@ import soma.constants;
 import soma.direction;
 import soma.material;
 import soma.offset;
+import soma.open_pbr;
 import soma.random;
 import soma.texture;
 __exported import soma.bsdf;
@@ -14,7 +15,7 @@ __exported import soma.tracer;
 public extern struct SceneColor : IColor;
 public extern struct SceneTexture : ITexture = Checker;
 public typealias ISceneBsdf = ISurfaceBsdf<SceneColor>;
-public typealias DefaultBsdf = Diffuse<SceneColor>;
+public typealias DefaultBsdf = OpenPbrBsdf<SceneColor>;
 public extern struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 
 static const uint NO_INSTANCE = 0xFFFFFFFF;
@@ -229,7 +230,6 @@ struct Vertex
     float3 start;
     float3 facing;
     float3 normal;
-    float3 outgoing;
 
     bool isScattered(float3 local, float3 world)
     {
@@ -259,11 +259,11 @@ void sampleLight(
     SceneColor ratio = SceneColor.load(path.ratio, slot);
     if (!sample.isDelta && settings.uses(BSDF_SAMPLING))
     {
-        SceneColor share = bsdf.pdf(vertex.outgoing, incoming).scaled(1.0 / density);
+        SceneColor share = bsdf.pdf(incoming).scaled(1.0 / density);
         ratio = ratio.plus(ratio.times(share));
     }
     SceneColor arriving = SceneColor.load(path.throughput, slot)
-        .times(bsdf.evaluate(vertex.outgoing, incoming))
+        .times(bsdf.evaluate(incoming))
         .times(sample.value)
         .scaled(1.0 / (density * ratio.mean()));
     if (arriving.largest() == 0.0)
@@ -294,7 +294,7 @@ void continuePath(
     }
 
     BsdfSample<SceneColor> next =
-        bsdf.sample(vertex.outgoing, unitNumbers(settings.bits(pixel, PathDimension.Bsdf)));
+        bsdf.sample(unitNumbers(settings.bits(pixel, PathDimension.Bsdf)));
     float3 incoming = toWorld(vertex.normal, next.incoming);
     float density = next.pdf.hero();
     if (!(density > 0.0) || !vertex.isScattered(next.incoming, incoming))
@@ -321,6 +321,7 @@ public void shadeStage(
     SceneData scene,
     Frame frame,
     LightTable lights,
+    SpecularAlbedo albedo,
     PathSettings settings,
     PathData path,
     uint thread)
@@ -339,13 +340,14 @@ public void shadeStage(
 
     SceneColor.Domain domain = SceneColor.sampleDomain(position.w);
     Material material = loadMaterial(scene, point.materialSlot);
-    SceneBsdf bsdf =
-        SceneBsdf.fromBaseColor(baseColor<SceneTexture, SceneColor>(material, point, domain));
+    SceneBsdf bsdf = SceneBsdf.fromSurface(
+        surfaceInputs<SceneTexture, SceneColor>(material, point, domain),
+        albedo,
+        toLocal(point.shadingNormal, -direction.xyz));
     Vertex vertex;
     vertex.facing = point.isFront ? point.geometricNormal : -point.geometricNormal;
     vertex.start = position.xyz + direction.w * vertex.facing;
     vertex.normal = point.shadingNormal;
-    vertex.outgoing = toLocal(point.shadingNormal, -direction.xyz);
     uint pixel = frame.indexInImage(pixelOfSlot(frame, slot));
 
     if (lights.count > 0 && settings.uses(LIGHT_SAMPLING))

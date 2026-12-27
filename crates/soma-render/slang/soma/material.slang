@@ -1,3 +1,4 @@
+import soma.bsdf;
 import soma.color;
 import soma.scene;
 import soma.texture;
@@ -14,6 +15,19 @@ public C baseColor<T : ITexture, C : IColor>(
         ? T.evaluate<C>(inputs, point, domain)
         : C.evaluate(material.baseColor, domain);
     return color.scaled(material.baseWeight);
+}
+
+public SurfaceInputs<C> surfaceInputs<T : ITexture, C : IColor>(
+    Material material, SurfacePoint point, C.Domain domain)
+{
+    SurfaceInputs<C> inputs;
+    inputs.baseColor = baseColor<T, C>(material, point, domain);
+    inputs.specularColor = C.evaluate(material.specularColor, domain);
+    inputs.metalness = material.metalness;
+    inputs.specularWeight = material.specularWeight;
+    inputs.roughness = material.roughness;
+    inputs.ior = material.ior;
+    return inputs;
 }
 
 public C emission<C : IColor>(Material material, C.Domain domain)

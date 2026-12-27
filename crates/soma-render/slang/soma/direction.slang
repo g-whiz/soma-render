@@ -21,19 +21,28 @@ public float3 toLocal(float3 normal, float3 world)
     return mul(frameAround(normal), world);
 }
 
-public float3 directionWithCosine(float2 random)
+public float3 directionFromSquares(float radius, float height, float random)
 {
-    float radius = sqrt(random.x);
-    float angle = 2.0 * PI * random.y;
-    return float3(radius * cos(angle), radius * sin(angle), sqrt(1.0 - random.x));
+    float angle = 2.0 * PI * random;
+    return float3(sqrt(radius) * cos(angle), sqrt(radius) * sin(angle), sqrt(height));
 }
 
-public float3 directionInCone(float3 axis, float haversine, float2 random)
+public float3 directionWithCosine(float2 random)
+{
+    return directionFromSquares(random.x, 1.0 - random.x, random.y);
+}
+
+public float3 directionAroundPole(float haversine, float2 random)
 {
     float height = random.x * haversine;
     float radius = 2.0 * sqrt(max(height * (1.0 - height), 0.0));
     float angle = 2.0 * PI * random.y;
-    return toWorld(axis, float3(radius * cos(angle), radius * sin(angle), 1.0 - 2.0 * height));
+    return float3(radius * cos(angle), radius * sin(angle), 1.0 - 2.0 * height);
+}
+
+public float3 directionInCone(float3 axis, float haversine, float2 random)
+{
+    return toWorld(axis, directionAroundPole(haversine, random));
 }
 
 public float solidAngleOfCone(float haversine)

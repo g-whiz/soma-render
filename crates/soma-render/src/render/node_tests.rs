@@ -50,6 +50,7 @@ mod gpu {
                 "ND_open_pbr_surface_surfaceshader",
                 &[
                     ("base_weight", Input::Value(Value::Float(base_weight))),
+                    ("specular_weight", Input::Value(Value::Float(0.0))),
                     ("base_color", connection(1, "out")),
                 ],
             ),
@@ -181,10 +182,10 @@ mod gpu {
 
 struct Black<C : IColor> : ISurfaceBsdf<C>
 {
-    static This fromBaseColor(C baseColor) { return {}; }
-    C evaluate(float3 outgoing, float3 incoming) { return C.constant(0.0); }
-    C pdf(float3 outgoing, float3 incoming) { return C.constant(1.0); }
-    BsdfSample<C> sample(float3 outgoing, float4 random) { return {}; }
+    static This fromSurface(SurfaceInputs<C> surface, SpecularAlbedo albedo, float3 outgoing) { return {}; }
+    C evaluate(float3 incoming) { return C.constant(0.0); }
+    C pdf(float3 incoming) { return C.constant(1.0); }
+    BsdfSample<C> sample(float4 random) { return {}; }
 }
 
 export struct SceneBsdf : ISurfaceBsdf<SceneColor> = Black<SceneColor>;

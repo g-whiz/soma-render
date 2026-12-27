@@ -6,6 +6,6 @@ status: 1
 --- stdout
 the scene can be read
 --- stderr
-error: cannot translate the materials of the scene: a surface cannot reflect more light than it receives, or emit less than none or more than single precision holds
+error: cannot translate the materials of the scene: the path tracer cannot use a value outside its range
   material "/Look", node "/Look/Surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "specular_color", whose value is not from 0 to 1
 --- end

@@ -5,10 +5,10 @@ use crate::math::{cross, dot, scaled, unit};
 const ACROSS: usize = 16;
 const BINS: usize = ACROSS * ACROSS;
 const POINTS_ACROSS: usize = 32;
-const COUNT: usize = BINS * POINTS_ACROSS * POINTS_ACROSS;
+pub(super) const COUNT: usize = BINS * POINTS_ACROSS * POINTS_ACROSS;
 const FEWEST_PER_BIN: f64 = 10.0;
 
-struct Cone {
+pub(super) struct Cone {
     frame: [[f64; 3]; 3],
     haversine: f64,
 }
@@ -22,7 +22,7 @@ fn between(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
 }
 
 impl Cone {
-    fn new(axis: [f64; 3], haversine: f64) -> Self {
+    pub(super) fn new(axis: [f64; 3], haversine: f64) -> Self {
         let axis = unit(axis);
         let beside = if axis[0].abs() < 0.5 {
             [1.0, 0.0, 0.0]
@@ -36,7 +36,7 @@ impl Cone {
         }
     }
 
-    fn directions(&self) -> Vec<[f32; 4]> {
+    pub(super) fn directions(&self) -> Vec<[f32; 4]> {
         let across = ACROSS * POINTS_ACROSS;
         let place = |index: usize| (count(index) + 0.5) / count(across);
         let direction = |index: usize| {
@@ -51,7 +51,7 @@ impl Cone {
         (0..COUNT).map(direction).collect()
     }
 
-    fn bin(&self, direction: [f64; 3]) -> Option<usize> {
+    pub(super) fn bin(&self, direction: [f64; 3]) -> Option<usize> {
         let [x, y, z] = self.frame;
         let chord = between(z, direction);
         let height = 0.25 * dot(chord, chord) / self.haversine;
@@ -59,7 +59,7 @@ impl Cone {
         (height < 1.0).then(|| ACROSS * cell(height) + cell(angle.rem_euclid(1.0)))
     }
 
-    fn chances(&self, densities: &[f32]) -> Vec<f64> {
+    pub(super) fn chances(&self, densities: &[f32]) -> Vec<f64> {
         let solid_angle = 4.0 * PI * self.haversine / count(COUNT);
         let mut chances = vec![0.0; BINS];
         for (index, &density) in densities.iter().enumerate() {
@@ -71,7 +71,7 @@ impl Cone {
     }
 }
 
-fn count(value: usize) -> f64 {
+pub(super) fn count(value: usize) -> f64 {
     f64::from(u32::try_from(value).unwrap())
 }
 
@@ -90,7 +90,7 @@ fn largest_chi_squared(degrees_of_freedom: f64) -> f64 {
     degrees_of_freedom * (1.0 - spread + ONE_IN_A_MILLION * spread.sqrt()).powi(3)
 }
 
-fn check_counts(name: &str, counts: &[u32], chances: &[f64]) {
+pub(super) fn check_counts(name: &str, counts: &[u32], chances: &[f64]) {
     let total: f64 = counts.iter().copied().map(f64::from).sum();
     let mut chi_squared = 0.0;
     let mut kept = 0;
@@ -116,7 +116,7 @@ fn check_counts(name: &str, counts: &[u32], chances: &[f64]) {
     );
 }
 
-fn check_density(name: &str, cone: &Cone, directions: &[[f64; 3]], densities: &[f32]) {
+pub(super) fn check_density(name: &str, cone: &Cone, directions: &[[f64; 3]], densities: &[f32]) {
     let chances = cone.chances(densities);
     let integral: f64 = chances.iter().sum();
     println!("{name}: the density integrates to {integral}");
@@ -150,7 +150,6 @@ fn check_counts_rejects_a_small_difference_of_two_distributions() {
 }
 
 mod gpu {
-    use std::f64::consts::PI;
 
     use slango::{Buffer, Module};
 
@@ -159,7 +158,6 @@ mod gpu {
     use crate::gpu::kernel::KernelSource;
     use crate::math::{Affine3, Rgb, dot};
     use crate::render::light::{LightBuffers, LightTable};
-    use crate::render::spectrum::SpectrumRecord;
     use crate::render::testing::{camera, context, memory, scene};
     use crate::render::{ColorMode, WavelengthCount};
     use crate::scene::{Emission, Light, LightShape, Normalization, Transform};
@@ -229,65 +227,6 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
     };
 
     const ROUNDING: f64 = 1.0 / 16_777_216.0;
-    const BSDFS: KernelSource = KernelSource {
-        file: "bsdf.slang",
-        body: r#"
-import soma.random;
-
-struct ProbeInputs
-{
-    SpectrumRecord albedo;
-    SpectrumRecord white;
-    float3 outgoing;
-    StructuredBuffer<float4> directions;
-}
-
-struct ProbeOutputs
-{
-    RWStructuredBuffer<float4> samples;
-    RWStructuredBuffer<float4> weights;
-    RWStructuredBuffer<float4> values;
-    RWStructuredBuffer<float4> differences;
-    RWStructuredBuffer<float> densities;
-}
-
-ParameterBlock<ProbeInputs> inputs;
-ParameterBlock<ProbeOutputs> outputs;
-
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void sampleBsdf(uint3 thread : SV_DispatchThreadID)
-{
-    uint index = thread.x;
-    float4 random = randomNumbers(index, 0, RandomDimension.Direction, 1);
-    float4 others = randomNumbers(index, 0, RandomDimension.Camera, 1);
-    SceneColor.Domain domain = SceneColor.sampleDomain(others.x);
-    SceneColor white = SceneColor.evaluate(inputs.white, domain);
-    Diffuse<SceneColor> bsdf = { SceneColor.evaluate(inputs.albedo, domain) };
-
-    BsdfSample<SceneColor> sample = bsdf.sample(inputs.outgoing, random);
-    SceneColor weight = sample.value.dividedBy(sample.pdf);
-    SceneColor value = bsdf.evaluate(inputs.outgoing, sample.incoming);
-    SceneColor density = bsdf.pdf(inputs.outgoing, sample.incoming);
-    outputs.samples[index] = float4(sample.incoming, sample.pdf.hero());
-    bool isSpecial = sample.isDelta || sample.isDispersive;
-    outputs.weights[index] =
-        float4(SceneColor.toWorkingRgb(weight.times(white), domain), isSpecial ? 1.0 : 0.0);
-    outputs.differences[index] = float4(
-        value.plus(sample.value.scaled(-1.0)).largest(),
-                sample.value.plus(value.scaled(-1.0)).largest(),
-        density.plus(sample.pdf.scaled(-1.0)).largest(),
-        sample.pdf.plus(density.scaled(-1.0)).largest());
-
-    float3 direction = inputs.directions[index].xyz;
-    value = bsdf.evaluate(inputs.outgoing, direction);
-    outputs.values[index] =
-        float4(SceneColor.toWorkingRgb(value.times(white), domain), 0.0);
-    outputs.densities[index] = bsdf.pdf(inputs.outgoing, direction).hero();
-}
-"#,
-        color: None,
-    };
 
     const COLOR: Rgb = Rgb {
         r: 0.75,
@@ -629,73 +568,6 @@ void sampleBsdf(uint3 thread : SV_DispatchThreadID)
             let [first, last, chance, _] = found.values[0].map(f64::from);
             assert_eq!((first, last), (0.0, count(size) - 1.0));
             assert!((chance * count(size) - 1.0).abs() < 1.0e-6);
-        }
-    }
-
-    #[test]
-    fn gpu_diffuse_samples_follow_their_density() {
-        let context = context();
-        let device = context.device();
-        let cone = Cone::new([0.0, 0.0, 1.0], 1.0);
-        let directions = Buffer::from_slice(device, &cone.directions()).unwrap();
-        let albedo = SpectrumRecord::reflectance(COLOR).unwrap();
-        let one = Rgb {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-        };
-        let white = SpectrumRecord::emission(one, None).unwrap();
-        for color in colors() {
-            let module = context.load_kernel(&in_color(&BSDFS, color), None).unwrap();
-            for outgoing in [[0.0_f32, 0.0, 1.0], [0.6, 0.0, 0.8], [0.0, -0.96, 0.28]] {
-                let zeroed = || Buffer::<[f32; 4]>::zeroed(device, COUNT).unwrap();
-                let [samples, weights, values, differences] =
-                    [zeroed(), zeroed(), zeroed(), zeroed()];
-                let densities = Buffer::<f32>::zeroed(device, COUNT).unwrap();
-                module
-                    .kernel("sampleBsdf")
-                    .unwrap()
-                    .call()
-                    .set("inputs.albedo.coefficients", albedo.coefficients)
-                    .set("inputs.albedo.rgb", albedo.rgb)
-                    .set("inputs.white.coefficients", white.coefficients)
-                    .set("inputs.white.rgb", white.rgb)
-                    .set("inputs.outgoing", outgoing)
-                    .bind("inputs.directions", &directions)
-                    .bind("outputs.samples", &samples)
-                    .bind("outputs.weights", &weights)
-                    .bind("outputs.values", &values)
-                    .bind("outputs.differences", &differences)
-                    .bind("outputs.densities", &densities)
-                    .dispatch([u32::try_from(COUNT).unwrap(), 1, 1])
-                    .unwrap();
-
-                let name = format!("diffuse from {outgoing:?}, {color:?}");
-                let densities = densities.read().unwrap();
-                let samples = samples.read().unwrap();
-                let incoming: Vec<_> = samples.iter().map(direction).collect();
-                check_density(&name, &cone, &incoming, &densities);
-                assert!(
-                    samples.iter().all(|it| it[2] >= 0.0 && it[3] >= 0.0),
-                    "{name}"
-                );
-                let differences = differences.read().unwrap();
-                let differences = differences.as_flattened().iter().copied();
-                let largest = differences.fold(0.0_f32, |largest, it| largest.max(it.abs()));
-                println!("{name}: sample differs by at most {largest:e}");
-                assert!(f64::from(largest) <= ROUNDING, "{name}: {largest:e}");
-
-                let integral = mean(&values.read().unwrap(), 4.0 * PI);
-                let weights = weights.read().unwrap();
-                assert!(weights.iter().all(|it| it[3] == 0.0), "{name}");
-                let weight = mean(&weights, 1.0);
-                println!("{name}: albedo {integral:?} and {weight:?}");
-                for axis in 0..3 {
-                    let expected = f64::from([COLOR.r, COLOR.g, COLOR.b][axis]);
-                    assert!((integral[axis] - expected).abs() < 0.01, "{name}");
-                    assert!((weight[axis] - expected).abs() < 0.01, "{name}");
-                }
-            }
         }
     }
 }

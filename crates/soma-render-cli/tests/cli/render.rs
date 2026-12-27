@@ -371,7 +371,7 @@ def Material "Look"
     {
         uniform token info:id = "ND_open_pbr_surface_surfaceshader"
         color3f inputs:base_color.connect = </Look/Checker.outputs:out>
-        COAT
+        INPUT
         token outputs:out
     }
     def Shader "Checker"
@@ -387,12 +387,12 @@ def Material "Look"
 
     fn render_checker(
         directory: &Path,
-        coat: &str,
+        input: &str,
         lamp: &str,
         more: &[&str],
     ) -> std::process::Output {
         let context = GpuContext::new(&GpuOptions::default()).unwrap();
-        let scene = format!("{SCENE}{lamp}{}", CHECKER.replace("COAT", coat));
+        let scene = format!("{SCENE}{lamp}{}", CHECKER.replace("INPUT", input));
         std::fs::write(directory.join("scene.usda"), scene).unwrap();
         soma(&["render", "scene.usda", "--output", "image.exr"])
             .args(["--resolution", "32x16"])
@@ -414,6 +414,7 @@ def Material "Look"
 }
 "#;
         let directory = tempfile::tempdir().unwrap();
+        let matte = "float inputs:specular_weight = 0";
         let mut centres = Vec::new();
         for (more, depth, wavelengths) in [
             (["--color", "rgb", "--max-depth", "2"], 2, None),
@@ -421,7 +422,7 @@ def Material "Look"
             (["--wavelengths", "3", "--max-depth", "0"], 0, Some(3)),
         ] {
             let more = [&more, &["--aov", "samples,variance", "--samples", "32"][..]].concat();
-            let output = render_checker(directory.path(), "", lamp, &more);
+            let output = render_checker(directory.path(), matte, lamp, &more);
             assert_eq!(output.stderr, b"");
             assert_eq!(output.status.code(), Some(0));
             let path = directory.path().join("image.exr");

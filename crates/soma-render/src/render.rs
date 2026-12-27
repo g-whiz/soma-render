@@ -29,6 +29,8 @@ mod color_tests;
 mod grid;
 mod identifier;
 mod light;
+#[cfg(test)]
+mod lobe_tests;
 mod material;
 #[cfg(test)]
 mod node_tests;
@@ -64,6 +66,7 @@ pub use view::{
     DebugSettings, Kernel, PathTracingSettings, SolidColoring, View, WireframeBackground,
 };
 
+use albedo::SpecularAlbedo;
 use camera::CameraFrame;
 use grid::round;
 use light::LightTable;
@@ -128,6 +131,7 @@ void checkTexture(uint3 thread : SV_DispatchThreadID)
 pub(crate) fn shader_constants() -> String {
     [
         spectrum::shader_constants(),
+        albedo::shader_constants(),
         light::shader_constants(),
         path::shader_constants(),
     ]
@@ -654,7 +658,7 @@ impl Plan {
     fn geometry_bytes(&self) -> u64 {
         match self {
             Self::View(_) => 0,
-            Self::Paths(_, lights) => lights.byte_count(),
+            Self::Paths(_, lights) => lights.byte_count() + SpecularAlbedo::BYTES,
         }
     }
 

@@ -8,13 +8,16 @@ mod gpu {
     use crate::gpu::kernel::KernelSource;
     use crate::math::{Affine3, Rgb, Vec3, cross};
     use crate::node::NodeLibrary;
+    use crate::render::albedo::SpecularAlbedo;
+    use crate::render::lobe_tests::{self, GOLD, LAMBERT, Surface};
     use crate::render::path::Techniques;
     use crate::render::testing::{
-        at, camera, context, cube, layer, material, mesh, node, render_on, scene,
+        at, camera, color_modes, context, cube, layer, material, mesh, node, render_on, scene,
+        spectral,
     };
     use crate::render::{
         CancelToken, Channel, ColorMode, PassStatus, PathTracingSettings, Region, Render,
-        RenderTarget, Source, View, Warning, WavelengthCount, path,
+        RenderTarget, Source, View, Warning, path,
     };
     use crate::scene::{
         Camera, CameraId, Emission, Input, Interpolation, Light, LightShape, Mesh, Normalization,
@@ -49,14 +52,29 @@ mod gpu {
         }
     }
 
+    #[derive(Clone, Copy)]
     struct Paint {
-        base: Rgb,
+        surface: Surface,
         emission: Rgb,
     }
 
-    const fn matte(base: Rgb) -> Paint {
+    const fn glowing(base: Rgb, emission: Rgb) -> Paint {
         Paint {
-            base,
+            surface: Surface {
+                base: [base.r, base.g, base.b],
+                ..LAMBERT
+            },
+            emission,
+        }
+    }
+
+    const fn matte(base: Rgb) -> Paint {
+        glowing(base, grey(0.0))
+    }
+
+    const fn paint(surface: Surface) -> Paint {
+        Paint {
+            surface,
             emission: grey(0.0),
         }
     }
@@ -87,10 +105,6 @@ mod gpu {
         NonZeroU32::new(value).unwrap()
     }
 
-    fn color_modes() -> [ColorMode; 3] {
-        [ColorMode::Rgb, spectral(4), spectral(5)]
-    }
-
     impl World {
         fn new(
             surfaces: impl IntoIterator<Item = (Mesh, Affine3, Paint)>,
@@ -104,16 +118,23 @@ mod gpu {
             let (mut scene, camera) = scene(&placed, camera);
             let objects: Vec<_> = scene.objects().map(|(id, _)| id).collect();
             let mut edit = scene.edit();
-            for (object, Paint { base, emission }) in objects.into_iter().zip(paints) {
+            for (object, Paint { surface, emission }) in objects.into_iter().zip(paints) {
                 let color = |color| Input::Value(Value::Color(color));
+                let of = |[r, g, b]: [f32; 3]| color(Rgb { r, g, b });
+                let number = |number| Input::Value(Value::Float(number));
                 let inputs = [
-                    ("diffuseColor", color(base)),
-                    ("emissiveColor", color(emission)),
+                    ("base_color", of(surface.base)),
+                    ("base_metalness", number(surface.metalness)),
+                    ("specular_weight", number(surface.weight)),
+                    ("specular_color", of(surface.tint)),
+                    ("specular_roughness", number(surface.roughness)),
+                    ("specular_ior", number(surface.ior)),
+                    ("emission_luminance", number(1.0)),
+                    ("emission_color", color(emission)),
                 ];
-                let nodes = vec![node("surface", "UsdPreviewSurface", &inputs)];
-                let paint = edit
-                    .add_material(material("paint", nodes, "surface"))
-                    .unwrap();
+                let definition = "ND_open_pbr_surface_surfaceshader";
+                let nodes = vec![node("surface", definition, &inputs)];
+                let paint = edit.add_material(material("paint", nodes, "out")).unwrap();
                 edit.set_object_materials(object, vec![Some(paint)])
                     .unwrap();
             }
@@ -372,7 +393,96 @@ mod gpu {
         }
     }
 
-    fn corner(base: Rgb) -> Vec<(Mesh, Affine3, Paint)> {
+    const PLASTIC: Surface = Surface {
+        roughness: 0.4,
+        ior: 1.8,
+        ..lobe_tests::PLASTIC
+    };
+
+    const MIXED: Surface = Surface {
+        metalness: 0.4,
+        weight: 0.7,
+        roughness: 0.6,
+        ..GOLD
+    };
+
+    #[test]
+    fn gpu_light_of_one_direction_shows_the_formula_of_each_lobe() {
+        let table = SpecularAlbedo::load();
+        let context = context();
+        let slanted = Affine3 {
+            x_axis: [0.8, 0.0, -0.6],
+            z_axis: [0.6, 0.0, 0.8],
+            ..Affine3::IDENTITY
+        };
+        let narrow = Camera {
+            aperture: [1.0e-6; 2],
+            ..camera()
+        };
+        for surface in [GOLD, PLASTIC, MIXED] {
+            for roughness in [0.0, 0.3, 0.7] {
+                let surface = Surface {
+                    roughness,
+                    ..surface
+                };
+                let lamp = light(
+                    LightShape::Distant { angle_degrees: 0.0 },
+                    slanted,
+                    LAMP,
+                    8.0,
+                );
+                let world = World::new(
+                    [(square(100.0), at([0.0, 0.0, -4.0]), paint(surface))],
+                    [lamp],
+                    narrow.clone(),
+                );
+                let value = surface.evaluate(&table, [0.0, 0.0, 1.0], [0.6, 0.0, 0.8]);
+                let expected = values(LAMP, 8.0);
+                let mut largest = 0.0_f64;
+                for pixel in world.trace(&context, RGB) {
+                    for axis in 0..3 {
+                        let expected = expected[axis] * value[axis];
+                        largest = largest.max((pixel[axis] - expected).abs() / expected);
+                    }
+                }
+                println!("{surface:?}: largest error {largest:e}");
+                assert!(largest < 1.0e-5, "{surface:?}: {largest:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_black_surface_under_a_lamp_stays_black() {
+        const DARKEST_SPECTRUM: f64 = 1.0e-6;
+
+        let context = context();
+        let sphere = LightShape::Sphere { radius: 1.25 };
+        let world = World::new(
+            [(square(100.0), at([0.0, 0.0, -4.0]), matte(grey(0.0)))],
+            [light(sphere, at([3.0, 0.0, -2.0]), LAMP, 8.0)],
+            Camera {
+                aperture: [0.1; 2],
+                ..camera()
+            },
+        );
+        for color in color_modes() {
+            let options = Options {
+                color,
+                max_depth: 2,
+                ..RGB
+            };
+            let pixels = world.trace(&context, options);
+            if color == ColorMode::Rgb {
+                assert!(pixels.iter().all(|pixel| bits(*pixel) == [0; 3]));
+            }
+            let brightest = pixels.as_flattened().iter().copied().fold(0.0, f64::max);
+            println!("{color}: at most {brightest:e}");
+            assert!(pixels.as_flattened().iter().all(|value| value.is_finite()));
+            assert!(brightest < DARKEST_SPECTRUM, "{color}: {brightest}");
+        }
+    }
+
+    fn corner(paint: Paint) -> Vec<(Mesh, Affine3, Paint)> {
         const PLACE: [f64; 3] = [0.1, -0.05, -2.0];
 
         let mut corner = Vec::new();
@@ -390,7 +500,7 @@ mod gpu {
                 z_axis,
                 translation,
             };
-            corner.push((square(0.5), matrix, matte(base)));
+            corner.push((square(0.5), matrix, paint));
         }
         corner
     }
@@ -398,7 +508,7 @@ mod gpu {
     #[test]
     fn gpu_white_surfaces_disappear_in_a_uniform_sky() {
         let context = context();
-        let world = World::new(corner(WHITE), [sky(1.0)], camera());
+        let world = World::new(corner(matte(WHITE)), [sky(1.0)], camera());
         for color in color_modes() {
             for techniques in [Techniques::Lights, Techniques::Surfaces, Techniques::Both] {
                 let options = Options {
@@ -411,6 +521,35 @@ mod gpu {
                 let pixels = world.trace(&context, options);
                 let name = format!("{color}, {techniques:?}");
                 assert_mean(&name, &pixels, [1.0; 3], upsampling_error(color));
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_glossy_and_metal_white_surfaces_disappear_in_a_uniform_sky() {
+        const INTERPOLATION_ERROR: f64 = 2.0e-3;
+
+        let context = context();
+        for metalness in [0.0, 0.5, 1.0] {
+            for roughness in [0.0, 0.3, 0.7, 1.0] {
+                let white = Surface {
+                    metalness,
+                    roughness,
+                    ..lobe_tests::WHITE
+                };
+                let world = World::new(corner(paint(white)), [sky(1.0)], camera());
+                for color in color_modes() {
+                    let options = Options {
+                        color,
+                        max_depth: 48,
+                        samples: 2,
+                        ..RGB
+                    };
+                    let pixels = world.trace(&context, options);
+                    let name = format!("metalness {metalness}, {roughness}, {color}");
+                    let tolerance = INTERPOLATION_ERROR + upsampling_error(color);
+                    assert_mean(&name, &pixels, [1.0; 3], tolerance);
+                }
             }
         }
     }
@@ -446,12 +585,6 @@ mod gpu {
         }
     }
 
-    fn spectral(wavelengths: u32) -> ColorMode {
-        ColorMode::Spectral {
-            wavelengths: WavelengthCount::new(wavelengths).unwrap(),
-        }
-    }
-
     fn path_with_another_lobe(color: ColorMode) -> KernelSource {
         let kernel = path(color);
         let lobe = include_str!("../gpu/testdata/two_way_lobe.slang");
@@ -483,7 +616,7 @@ mod gpu {
             ..camera()
         };
         let under_lamp = World::new([ground()], [lamp], narrow);
-        let under_sky = World::new(corner(LAMP), [sky(1.0)], camera());
+        let under_sky = World::new(corner(matte(LAMP)), [sky(1.0)], camera());
         for wavelengths in [4, 5] {
             for techniques in [Techniques::Lights, Techniques::Surfaces, Techniques::Both] {
                 let options = Options {
@@ -565,11 +698,10 @@ mod gpu {
     fn gpu_render_warns_about_a_scene_without_light() {
         let context = context();
         let dark = || (square(1.0), at([0.0, 0.0, -4.0]), matte(LAMP));
-        let glowing = Paint {
-            base: LAMP,
-            emission: grey(0.5),
+        let lamp = || {
+            let paint = glowing(LAMP, grey(0.5));
+            (square(1.0), at([0.0, 0.0, 4.0]), paint)
         };
-        let lamp = || (square(1.0), at([0.0, 0.0, 4.0]), glowing);
         let nodes = NodeLibrary::new();
         let warnings = |world: &World, target: &RenderTarget| {
             let render = Render::new(&context, &world.scene, target, &nodes).unwrap();
@@ -696,10 +828,7 @@ mod gpu {
         };
 
         let context = context();
-        let paint = Paint {
-            base: grey(0.5),
-            emission: EMISSION,
-        };
+        let paint = glowing(grey(0.5), EMISSION);
         let world = World::new([(skewed_box(3.0), Affine3::IDENTITY, paint)], [], camera());
         for color in color_modes() {
             for max_depth in [0, 1, 2, 3, 4, 9] {
@@ -757,14 +886,8 @@ mod gpu {
         }
     }
 
-    #[test]
-    fn gpu_techniques_agree_where_light_bounces_between_coloured_walls() {
+    fn assert_techniques_agree(name: &str, walls: Paint, block: Paint, samples: u32) {
         let context = context();
-        let red = Rgb {
-            r: 0.7,
-            g: 0.15,
-            b: 0.1,
-        };
         let facing_down = Affine3 {
             y_axis: [0.0, 0.0, -1.0],
             z_axis: [0.0, 1.0, 0.0],
@@ -776,8 +899,8 @@ mod gpu {
         };
         let world = World::new(
             [
-                (skewed_box(8.0), Affine3::IDENTITY, matte(grey(0.6))),
-                (skewed_box(0.8), at([0.2, -0.3, -2.5]), matte(red)),
+                (skewed_box(8.0), Affine3::IDENTITY, walls),
+                (skewed_box(0.8), at([0.2, -0.3, -2.5]), block),
             ],
             [light(shape, facing_down, LAMP, 8.0)],
             camera(),
@@ -794,24 +917,42 @@ mod gpu {
                 };
                 world.trace(&context, options)
             };
-            let both = trace(Techniques::Both, 0, 8);
-            for (techniques, seed, samples) in
-                [(Techniques::Lights, 1, 8), (Techniques::Surfaces, 2, 16)]
-            {
+            let both = trace(Techniques::Both, 0, samples);
+            for (techniques, seed, samples) in [
+                (Techniques::Lights, 1, samples),
+                (Techniques::Surfaces, 2, 2 * samples),
+            ] {
                 let alone = trace(techniques, seed, samples);
                 for axis in 0..3 {
                     let [mean, _] = mean_and_error(both.iter().map(|pixel| pixel[axis]));
                     let differences = both.iter().zip(&alone);
                     let [difference, error] =
                         mean_and_error(differences.map(|(both, alone)| both[axis] - alone[axis]));
-                    println!("{color}, {techniques:?}: {mean}, {difference} +- {error}");
-                    assert!(error < 0.01 * mean, "the image has too much noise");
+                    println!("{name}, {color}, {techniques:?}: {mean}, {difference} +- {error}");
+                    assert!(error < 0.01 * mean, "{name}: the image has too much noise");
                     assert!(
                         difference.abs() < LARGEST_DEVIATION * error,
-                        "{color}, {techniques:?}: {difference} +- {error} of {mean}"
+                        "{name}, {color}, {techniques:?}: {difference} +- {error} of {mean}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn gpu_techniques_agree_where_light_bounces_between_coloured_walls() {
+        let red = Rgb {
+            r: 0.7,
+            g: 0.15,
+            b: 0.1,
+        };
+        assert_techniques_agree("matte", matte(grey(0.6)), matte(red), 8);
+    }
+
+    #[test]
+    fn gpu_techniques_agree_on_glossy_and_metal_surfaces() {
+        for (name, walls, block) in [("metal", PLASTIC, GOLD), ("mixed", MIXED, PLASTIC)] {
+            assert_techniques_agree(name, paint(walls), paint(block), 16);
         }
     }
 
@@ -976,7 +1117,7 @@ mod gpu {
             Render::new(&context, &world.scene, target, &NodeLibrary::new()).map(|_| ())
         };
         let error = new(&target).unwrap_err();
-        assert!(error.to_string().contains("diffuseColor"), "{error}");
+        assert!(error.to_string().contains("base_color"), "{error}");
 
         target.kernel = PathTracingSettings {
             max_depth: 1025,

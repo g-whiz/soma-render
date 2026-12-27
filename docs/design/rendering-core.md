@@ -62,7 +62,7 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `render::material` | private | Translating a `MaterialGraph` |
 | `render::light` | private | Light records, size factors, and the dome image |
 | `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, the records of COR-32, and the constants of the film, also as Slang source (COR-2) |
-| `render::albedo` | private | The tables of COR-74 |
+| `render::albedo` | private | The tables of COR-74 with their upload, and their constants for the shaders (COR-2) |
 | `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
 | `temporary` | private | The list of temporary files, and `remove_temporary_files`, which the root of the crate exports (COR-64) |
 
@@ -81,13 +81,16 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `direction.slang` | Local frames, and sampling of directions in a cone or a hemisphere |
 | `offset.slang` | The offset of rays that leave a surface, the shift of hits away from edges, and the check of hits (COR-55) |
 | `texture.slang` | `ITexture`, `Checker` |
-| `material.slang` | The base colour and the emission of a material |
+| `material.slang` | The base colour, the inputs of the BSDF, and the emission of a material |
+| `open_pbr.slang` | `OpenPbrBsdf`, the BSDF of COR-44 |
+| `microfacet.slang` | `Microfacets`, the GGX lobe and its sampling, and the Fresnel term of a dielectric |
+| `albedo.slang` | `SpecularAlbedo`, the tables of COR-74 and their lookup |
 | `channel.slang` | The one definition of each debug channel |
 | `view.slang` | The views of the debug kernel (COR-24) |
 | `film.slang` | `Film`, the check of each sample (COR-56), and the compensated sums of COR-19 |
 | `debug.slang`, `path.slang` | The two kernels |
 
-These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, `render::light`, and `render::path`, such as the D65 table, the terms of the colour matching functions, the matrix of COR-30, the illuminant codes of COR-32, and the codes of the light shapes. Each value therefore has one definition, in Rust.
+These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, `render::light`, `render::path`, and `render::albedo`. Examples are the D65 table, the terms of the colour matching functions, the matrix of COR-30, the illuminant codes of COR-32, the codes of the light shapes, the sizes of the albedo tables, and the smallest microfacet width. Each value therefore has one definition, in Rust.
 
 COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
 
@@ -171,13 +174,15 @@ One function in `gpu::kernel` writes the lines that choose the node, so that lit
 
 The path tracing kernel declares `extern struct SceneColor : IColor`, and both kernels declare `extern struct SceneTexture : ITexture = Checker`. The debug kernel always uses `Rgb`, so its wrapper exports no `SceneColor`.
 
-The path tracing kernel also declares `extern struct SceneBsdf : ISceneBsdf = DefaultBsdf` for its surfaces (COR-36). `ISceneBsdf` is an alias of `ISurfaceBsdf<SceneColor>`, and `DefaultBsdf` is one of `Diffuse<SceneColor>`.
+The path tracing kernel also declares `extern struct SceneBsdf : ISceneBsdf = DefaultBsdf` for its surfaces (COR-36). `ISceneBsdf` is an alias of `ISurfaceBsdf<SceneColor>`, and `DefaultBsdf` is one of `OpenPbrBsdf<SceneColor>`.
 
-The wrapper of this kernel always exports `SceneBsdf`, because otherwise an export of that name in a node file would replace the BSDF without a message. The export uses the two aliases, so that a node file can have public helpers named `SceneColor`, `Diffuse`, or `ISurfaceBsdf`. A test can export another type.
+The wrapper of this kernel always exports `SceneBsdf`, because otherwise an export of that name in a node file would replace the BSDF without a message. The export uses the two aliases, so that a node file can have public helpers named `SceneColor`, `OpenPbrBsdf`, or `ISurfaceBsdf`. A test can export another type.
 
 With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
 A `ParameterBlock` of the wrapper can have a type that an imported module declares. That type can hold an acceleration structure, as `SceneData` does.
+
+Each block takes one descriptor set. The path tracing kernel has seven blocks, and slang-rhi can add one set for bindless resources, while Vulkan guarantees only four bound sets. The renderer does not check the limit of the device, so a device with too few sets gives no error that names the cause.
 
 These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
@@ -260,10 +265,11 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
 | `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
 | `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 10 elements, and the last four hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
-| `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
 | `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
 
-Only the path tracer binds the lights, so they are in a block of their own, `LightTable`. It holds the number of lights and the buffer `records`, which has six `[f32; 4]` elements for the shape, position, orientation, and emission of each light.
+Only the path tracer binds the lights and the tables of COR-74, so each of the two has a block of its own. `LightTable` holds the number of lights and the buffer `records`, which has six `[f32; 4]` elements for the shape, position, orientation, and emission of each light.
+
+`SpecularAlbedo` holds the first table of COR-74 in the buffer `directional` and the second in `diffuseIntegral`, both with elements of `f32`.
 
 An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element. Meshes that share their arrays are uploaded once.
 
@@ -528,6 +534,7 @@ public interface IColor
     This times(This other);
     This dividedBy(This other);
     This scaled(float factor);
+    This saturated();
     This keepHero();
     float hero();
     float mean();
@@ -537,7 +544,7 @@ public interface IColor
 }
 ```
 
-For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. `load` and `store` read and write the colour of a slot in the buffers of COR-40. Kernels, BSDFs, lights, and textures use only this interface.
+For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. `saturated` limits each component or wavelength to the range 0 to 1. `load` and `store` read and write the colour of a slot in the buffers of COR-40. Kernels, BSDFs, lights, and textures use only this interface.
 
 ### 8.2. Working Space
 
@@ -656,13 +663,22 @@ public interface ITracer
 }
 public interface IBsdf<C : IColor>
 {
-    C evaluate(float3 outgoing, float3 incoming);
-    C pdf(float3 outgoing, float3 incoming);
-    BsdfSample<C> sample(float3 outgoing, float4 random);
+    C evaluate(float3 incoming);
+    C pdf(float3 incoming);
+    BsdfSample<C> sample(float4 random);
+}
+public struct SurfaceInputs<C : IColor>
+{
+    C baseColor;
+    C specularColor;
+    float metalness;
+    float specularWeight;
+    float roughness;
+    float ior;
 }
 public interface ISurfaceBsdf<C : IColor> : IBsdf<C>
 {
-    static This fromBaseColor(C baseColor);
+    static This fromSurface(SurfaceInputs<C> surface, SpecularAlbedo albedo, float3 outgoing);
 }
 public struct BsdfSample<C : IColor>
 {
@@ -689,9 +705,9 @@ public interface ILightSampler<C : IColor>
 }
 ```
 
-`PinholeCamera`, `RayQueryTracer`, `UniformLights`, and `Diffuse` implement these interfaces. The debug kernel calls the functions `cameraRay` of `camera.slang` and `closestHit` of `tracer.slang` directly.
+`PinholeCamera`, `RayQueryTracer`, `UniformLights`, and `OpenPbrBsdf` implement these interfaces. The debug kernel calls the functions `cameraRay` of `camera.slang` and `closestHit` of `tracer.slang` directly.
 
-The path tracing kernel builds the BSDF of a surface with `fromBaseColor` of the link-time type `SceneBsdf` (COR-7).
+The path tracing kernel builds the BSDF of a surface with `fromSurface` of the link-time type `SceneBsdf` (COR-7). The BSDF receives the outgoing direction only there, so the values that it computes from that direction and stores hold for every later call.
 
 The two methods of `ITracer` whose names end in `AfterLeaving` are for rays that start on a surface, and they check each hit as COR-55 requires.
 
@@ -824,11 +840,13 @@ Without the error, an ignored input that has an effect would give a wrong image 
 The path tracer returns an `InvalidValue` error that names the material and the input for these values, unless the table of ignored inputs names the input:
 
 - A `base_weight`, or a component of a reflectance colour, outside the range 0 to 1. The reflectance colours are `base_color`, `specular_color`, `diffuseColor`, and both colours of the checkerboard.
+- A `base_metalness`, `specular_roughness`, `metallic`, or `roughness` outside the range 0 to 1.
+- A negative `specular_weight`.
 - An `emission_luminance` that is negative or above half of the largest finite `f32`.
 - An emission colour that COR-34 rejects.
 - A product of `emission_luminance` and the largest component of the emission colour above the same limit, because COR-34 doubles it. For this product, the error names the emission of the material instead of an input.
 
-A surface that reflects more light than it receives adds light at every reflection, so the image has no meaning. The rules are the same in both colour builds, so a scene does not render in one and fail in the other. A material that also has unsupported parts gives the `UnsupportedMaterial` error first.
+A surface that reflects more light than it receives adds light at every reflection, so the image has no meaning. A metalness outside its range would give a part of the BSDF a negative share. The rules are the same in both colour builds, so a scene does not render in one and fail in the other. A material that also has unsupported parts gives the `UnsupportedMaterial` error first.
 
 The debug kernel accepts all these values and shows them, because its channels are where a user looks for such a mistake.
 
@@ -836,25 +854,36 @@ The debug kernel accepts all these values and shows them, because its channels a
 
 The default material, for a slot with `None`, is OpenPBR with the default of every input.
 
-COR-44. The lobes are written in Slang over `IColor`, from the OpenPBR specification. PRP-17 proposes this instead of Adobe's `openpbr-bsdf`. The code of Adobe uses one three-component vector type for colours and directions and addresses three channels by number, so it cannot carry $N$ wavelengths without a fork. It can be the reference of a comparison in the RGB build (`COQ-2`).
+COR-44. The lobes are written in Slang over `IColor`, from the OpenPBR specification. PRP-17 proposes this instead of Adobe's `openpbr-bsdf`. The code of Adobe uses one three-component vector type for colours and directions and addresses three channels by number, so it cannot carry $N$ wavelengths without a fork.
 
 The model has these parts:
 
 - The specular lobe is a GGX microfacet reflection, sampled from the distribution of visible normals. The Fresnel term is that of a dielectric, or the metal model of OpenPBR.
 - The diffuse lobe scales a Lambertian lobe by the light that the specular lobe does not reflect, as COR-74 defines.
-- `sample` picks a lobe with the probability that COR-75 defines, and `pdf` returns the sum over the three lobes with the same probabilities. A microfacet direction below the surface is a rejected sample (COR-36).
-- The microfacet width is at least $10^{-3}$, so no lobe of `M1` is a perfect mirror.
-- `specular_weight` acts on the dielectric and the metal lobe as COR-76 defines.
+- The compensation lobe of a metal returns the light that its specular lobe loses.
+- `sample` and `pdf` use the three lobes and the probabilities of COR-75. A microfacet direction below the surface is a rejected sample (COR-36).
+- The microfacet width is the square of the roughness and at least $10^{-3}$, so no lobe of `M1` is a perfect mirror.
+- `specular_weight` acts on the dielectric and the metal as COR-76 defines.
 
-These are approximations of the material model, not of light transport. The scaling of the diffuse lobe replaces the layering of OpenPBR, and the single-scattering microfacet lobe of a metal loses energy at high roughness. Coat, fuzz, thin film, transmission, subsurface scattering, anisotropy, and diffuse roughness come later.
+The specular lobe describes light that the microfacets reflect once. On a rough surface, some light meets a second microfacet, and the lobe loses it. Without the compensation lobe, a rough metal would be too dark and its colour too weak. In a dielectric, the diffuse lobe receives this light (COR-74).
+
+The compensation follows Kulla and Conty [KULLA2017], one of the methods that the OpenPBR specification names. With the metalness $B$, the cosines $\mu_o$ and $\mu_i$, and the albedo $E$ and the denominator $I$ of COR-74 at $t = 1$, the lobe is, including the cosine at the surface:
+
+$$B \, F_{ms} \, \frac{(1 - E(\mu_o)) \, (1 - E(\mu_i)) \, \mu_i}{\pi \, I}, \quad I = 2 \int_0^1 (1 - E(\mu)) \, \mu \, d\mu, \quad F_{ms} = \frac{\bar{F}^2 \, (1 - I)}{1 - \bar{F} \, I}$$
+
+$\bar{F}$ is the mean of the metal Fresnel term over the hemisphere, weighted by the cosine. In this mean, the Schlick term $(1 - \mu)^5$ becomes $1 / 21$, and the edge term $\mu (1 - \mu)^6$ becomes $1 / 126$. The factor `specular_weight` and the limits 0 and 1 of COR-76 then apply to $\bar{F}$. $F_{ms}$ is the share of the lost light that leaves the surface after further reflections.
+
+These are approximations of the material model, not of light transport. The scaling of the diffuse lobe replaces the layering of OpenPBR, and the compensation lobe replaces the exact paths of light between microfacets. Coat, fuzz, thin film, transmission, subsurface scattering, anisotropy, and diffuse roughness come later.
 
 COR-76. For the dielectric lobe, `specular_weight` $w_s$ changes the index of refraction $\eta$ to $\eta'$, as in OpenPBR 1.1.2. $F_s$ is the reflectance at normal incidence before that change:
 
 $$F_s = \left(\frac{1 - \eta}{1 + \eta}\right)^2, \quad \varepsilon = \mathrm{sgn}(\eta - 1) \sqrt{w_s F_s}, \quad \eta' = \frac{1 + \varepsilon}{1 - \varepsilon}$$
 
-The weight is clamped to the range 0 to $1 / F_s$. The shader clamps the product $w_s F_s$ to the range 0 to 1, which is the same and needs no division when $F_s$ is 0. At the upper clamp $\eta'$ is infinite, and the Fresnel term is its limit, 1.
+The shader limits $\varepsilon$ to at most 1. This has the same effect as a limit of $1 / F_s$ for the weight, and needs no division when $F_s$ is 0. At this limit $\eta'$ is infinite, and the Fresnel term is its limit, 1.
 
-For the metal lobe, `specular_weight` multiplies the whole Fresnel term, and the product is clamped to the range 0 to 1 for each wavelength. The lobe then never reflects more light than arrives, so energy stays conserved at a weight above 1.
+The shader computes the Fresnel term from $\varepsilon$ and $1 / \eta'$, in a form that is exactly 0 at $\varepsilon = 0$. A dielectric with a `specular_weight` of 0 is therefore an exact Lambertian surface.
+
+For a metal, `specular_weight` multiplies the whole Fresnel term, and the product is clamped to the range 0 to 1 for each wavelength. The upper limit keeps a metal with a weight above 1 from reflecting more light than arrives. The lower limit is needed because the metal model of OpenPBR becomes negative for a black metal with a black `specular_color`.
 
 COR-74. Let $E(\mu)$ be the directional albedo of the dielectric specular lobe, which is the fraction of light that the lobe reflects for a direction with the cosine $\mu$. With the diffuse albedo $\rho$ and the cosines $\mu_o$ and $\mu_i$ of the outgoing and incoming directions, the diffuse lobe is:
 
@@ -864,7 +893,7 @@ The lobe is reciprocal, and with $\rho = 1$ the diffuse and specular lobes toget
 
 $E$ is taken without `specular_color`. It depends on $\mu$, the roughness, and the index $\eta'$ of COR-76, in the form $t = (\eta' - 1) / (\eta' + 1)$. For an index of 1 or more, $t$ is the $\varepsilon$ of COR-76, so the shader does not compute it from $\eta'$.
 
-The table has 64 entries in $\sqrt{\mu}$, 64 in the roughness, and 32 in $t^{1/4}$, each evenly spaced from 0 to 1. The square root puts more entries at grazing angles, where $E$ changes fastest. The fourth root puts more entries just above an index of 1, where the Fresnel term at grazing angles jumps and even spacing in $t$ fails. The entries at $\mu = 0$ hold the limit for small $\mu$, and those at $t = 1$ hold the albedo of the lobe with a Fresnel term of 1.
+The table has 64 entries in $\sqrt{\mu}$, 64 in the roughness, and 32 in $t^{1/4}$, each evenly spaced from 0 to 1. The square root puts more entries at grazing angles, where $E$ changes fastest. The fourth root puts more entries just above an index of 1, where the Fresnel term at grazing angles jumps and even spacing in $t$ fails. The entries at $\mu = 0$ hold the limit for small $\mu$, and those at $t = 1$ hold the albedo of the lobe with a Fresnel term of 1, which the metal uses.
 
 The shader interpolates linearly along the three axes. A second table holds the integral in the denominator, computed from the interpolated $E$ and interpolated along the other two axes, so the diffuse lobe matches the first table exactly. The white albedo then differs from 1 only by the interpolation error of $E$. That error stays within the tolerance of COR-69 for $\mu$ of at least 0.01 and an index $\eta'$ from 1.15 to 3.
 
@@ -874,25 +903,33 @@ The tables are the same for every process and slow to compute, so the crate ship
 
 In the first table $\mu$ changes fastest, then the roughness, then $t$, and the second has the same order without $\mu$. Each file starts with the number of entries of the table along each axis, as `u32`, and then holds its values, as `f32`, all in little-endian order. The number for $t$ includes the entries that the first file leaves out.
 
-`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel. For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023].
+`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel (COR-2). For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023].
 
 In the stretched space of the GGX lobe, the directions reflected at these normals are distributed uniformly on the cap $z \ge -h$, where $h$ is the height of the stretched outgoing direction. The normal is the half vector of the outgoing direction and the reflected one.
 
 The generator uses only addition, subtraction, multiplication, division, and square roots, whose results IEEE 754 defines exactly. The files are therefore the same on every machine, and the test that recomputes a sample of the entries compares every bit.
 
-COR-75. `sample` picks one of the three lobes with a probability proportional to its weight. In the table, $B$ is `base_metalness`, $\kappa_j$ is `specular_color`, and $\rho_j$ is the diffuse albedo. $R_{m,j}$ is the metal Fresnel term after `specular_weight` and the clamp of COR-76. The means are over the wavelengths $\lambda_j$ of the path.
+COR-75. `sample` picks one of three lobes with a probability proportional to its weight. In the table, $B$ is `base_metalness`, $\kappa_j$ is `specular_color`, and $\rho_j$ is the diffuse albedo. $E_d$ is the albedo of COR-74 for the dielectric, and $E_m$ is the one at $t = 1$. $R_{m,j}$ is the metal Fresnel term after `specular_weight` and the clamp of COR-76, and $F_{ms,j}$ is the factor of COR-44. The means are over the wavelengths $\lambda_j$ of the path, or over the components in the RGB build.
 
-| Lobe | Weight |
-| --- | --- |
-| Metal | $\mathrm{mean}_j(B \, \max(R_{m,j}(\mu_o), 0.01))$, or 0 when `specular_weight` is 0 |
-| Dielectric specular | $\mathrm{mean}_j((1 - B) \, \kappa_j \, E(\mu_o))$ |
-| Diffuse | $\mathrm{mean}_j((1 - B) \, \rho_j \, (1 - E(\mu_o)))$ |
+| Lobe | Weight | Density |
+| --- | --- | --- |
+| Specular | $(1 - B) \, \mathrm{mean}_j(\kappa_j) \, E_d(\mu_o) + B \, \max(\mathrm{mean}_j(R_{m,j}(\mu_o)), 0.01) \, E_m(\mu_o)$. The second term is 0 when `specular_weight` is 0 | That of the visible normals, for the dielectric and the metal together |
+| Diffuse | $(1 - B) \, \mathrm{mean}_j(\rho_j) \, (1 - E_d(\mu_o))$ | $\mu_i / \pi$ |
+| Compensation | $B \, \mathrm{mean}_j(F_{ms,j}) \, (1 - E_m(\mu_o))$ | The one below |
 
-Each weight is divided by the sum of the three. The density of the material is the sum of the densities of the three lobes, each multiplied by its probability. When the sum of the weights is zero, the sample is rejected.
+Each weight is divided by the sum of the three. The density of the material is the sum of the densities of the three lobes, each multiplied by its probability. When the sum of the weights is zero, the density is zero and the sample is rejected.
 
-$R_{m,j}(\mu_o)$ is only an estimate of the albedo of the metal lobe. Its error affects the noise and not the expected image.
+The density is the same for all wavelengths. In the RGB build, a density for each component would bias the image, because the estimate of COR-29 needs each component to be the hero equally often, and the hero of `Rgb` is always red.
 
-The lower bound of 0.01 keeps the metal weight above zero unless `base_metalness` or `specular_weight` is 0. A lobe that can reflect at any angle needs a selection probability above zero, because otherwise light that only BSDF sampling finds is lost.
+With the microfacet width $\alpha$ and $b = (2 \alpha)^2$, the density of the compensation lobe and the cosine of a sample for the random number $u$ are:
+
+$$p(\mu_i) = \frac{\mu_i}{\pi \, (\mu_i^2 + b) \, \ln(1 + 1 / b)}, \quad \mu_i^2 = b \left(\left(1 + \frac{1}{b}\right)^u - 1\right)$$
+
+The light that a smooth metal loses lies near the horizon. With the density $\mu_i / \pi$, samples there would be rare and have a large weight.
+
+The metal Fresnel term at $\mu_o$ is only an estimate of the share that the specular lobe reflects. Its error affects the noise and not the expected image.
+
+The lower bound of 0.01 keeps the term of the metal above zero when its Fresnel term at $\mu_o$ is 0. A lobe that can reflect at any angle needs a selection probability above zero, because otherwise light that only BSDF sampling finds is lost.
 
 ### 9.5. Lights and Combined Weights
 
@@ -1173,7 +1210,7 @@ In the path tracer, the export of the wrapper was observed to win over an export
 
 The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, such as `scene`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
 
-Apart from the helpers that COR-7 names, no other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
+Apart from the helpers that COR-7 names, no other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. One such name is `SpecularAlbedo`, the type of a block in the wrapper of the path tracing kernel. In a file without any visibility modifier, every declaration is public.
 
 COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. It always checks the debug kernel, because an image of the path tracer can have channels that the debug kernel fills (COR-22). It also checks the path tracing kernel when `kernel` selects it.
 
@@ -1419,15 +1456,16 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | Node files | The colours that the node gives for the UVs of the same image | A node that is ignored, that receives wrong inputs, or that changes during a render |
 | Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
 | Closed rooms | The inside of a closed box with lights outside, which is black | An offset that lets a path leave through a wall beside an edge |
+| Lobes | The formulas in `f64` on the CPU, written for the tests, and the same directions exchanged | A wrong Fresnel term, density, or table lookup, and a lobe that is not reciprocal |
 | `sample` against `pdf` | A chi-squared test of the histogram of directions, with a bin of its own for the rejected samples of the microfacet lobe, which point below the surface. The integral of the density and the share of that bin add up to 1 | A mismatch in a BSDF, a light, or the dome |
-| Furnace | The known radiance of a constant environment | Energy that a BSDF creates, and wrong weights |
+| Furnace | The known radiance of a constant environment | Energy that a BSDF creates or loses, and wrong weights |
 | Analytic scenes | The irradiance of a sphere, rectangle, and distant light on a diffuse plane | A wrong unit, area, or density |
 | One technique at a time | Agreement within the statistical error between light sampling, BSDF sampling, and both | Wrong MIS weights |
 | Golden images | Committed images with a tolerance | Any other change |
 
-COR-69. The furnace test uses a distant light of 360 degrees, which covers every direction. A white diffuse surface then returns the radiance of the light, both without a specular lobe and with an untinted one at any roughness. Every other material returns at most that.
+COR-69. The furnace test uses a distant light of 360 degrees, which covers every direction. A white diffuse surface then returns the radiance of the light, both without a specular lobe and with an untinted one at any roughness. So does a white metal, because of its compensation lobe (COR-44), and a mixture of the two. Every other material returns at most that.
 
-Both comparisons allow a tolerance of 0.005 of the radiance of the light, which includes the interpolation error of COR-74. They cover only the cosines $\mu$ and the indices $\eta'$ for which COR-74 meets the tolerance.
+The comparisons allow a tolerance of 0.005 of the radiance of the light, which includes the interpolation error of COR-74. For a dielectric, they cover only the cosines $\mu$ and the indices $\eta'$ for which COR-74 meets the tolerance.
 
 COR-70. The spectral build has these tests of its own:
 
@@ -1447,7 +1485,6 @@ COR-71. The dome light has these tests:
 
 | Label | Question | Needed by |
 | --- | --- | --- |
-| `COQ-2` | Does Adobe's `openpbr-bsdf` compile to SPIR-V through `slango`, so that it can check the lobes in the RGB build? | The specular and metal lobes |
 | `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | The option `--color` |
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
@@ -1465,7 +1502,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
 7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace.
-8. Add the specular and metal lobes, which read the tables of COR-74.
+8. Add the specular and metal lobes with the compensation of COR-44 and the tables of COR-74.
 9. Add the dome light.
 10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.
 
@@ -1491,7 +1528,7 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 
 Each CI job caches the compiled Slang, because the native build is slow. The cache has to hold the file `CACHEDIR.TAG` beside the folder `slang-src`, because the build ignores the folder without that file. `.github/workflows/ci.yml` defines the rest of the caching.
 
-A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
+A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically. The driver also has to allow the descriptor sets of COR-7.
 
 COR-60 rejects a backslash in the path of a node file, so an absolute Windows path does not work. On Windows, `slango` uses Direct3D 12, whose settings differ from those of the check in COR-61. The renderer does not show the warnings of Slang about a node file that compiles.
 
@@ -1503,6 +1540,7 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 - [DUPUY2023] Dupuy and Benyoub, "Sampling Visible GGX Normals with Spherical Caps", Computer Graphics Forum 42(8), 2023, <https://doi.org/10.1111/cgf.14867>.
 - [JAKOB2019] Jakob and Hanika, "A Low-Dimensional Function Space for Efficient Spectral Upsampling", Computer Graphics Forum 38(2), 2019, <https://rgl.epfl.ch/publications/Jakob2019Spectral>.
 - [JARZYNSKI2020] Jarzynski and Olano, "Hash Functions for GPU Rendering", Journal of Computer Graphics Techniques 9(3), 2020, <https://jcgt.org/published/0009/03/02/>.
+- [KULLA2017] Kulla and Conty Estevez, "Revisiting Physically Based Shading at Imageworks", ACM SIGGRAPH Courses: Physically Based Shading in Theory and Practice, 2017, <https://blog.selfshadow.com/publications/s2017-shading-course/>.
 - [MESA-LAVAPIPE] Mesa, the function `lvp_build_intersect_ray_tri` in the file `src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c` at the tag `mesa-25.0.7`, under MIT, <https://gitlab.freedesktop.org/mesa/mesa/-/raw/mesa-25.0.7/src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c>.
 - [MITSUBA3] Mitsuba 3, the file `include/mitsuba/core/spectrum.h`, <https://github.com/mitsuba-renderer/mitsuba3>.
 - [OPTIX-TOOLKIT] NVIDIA OptiX Toolkit, the file `SelfIntersectionAvoidanceImpl.h` at commit `95670aba45819970ec06380f0ed3d7c388fcb184`, under BSD-3-Clause, <https://github.com/NVIDIA/optix-toolkit/blob/95670aba45819970ec06380f0ed3d7c388fcb184/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance/SelfIntersectionAvoidanceImpl.h>.

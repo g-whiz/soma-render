@@ -1,4 +1,4 @@
-import soma.direction;
+__exported import soma.albedo;
 __exported import soma.color;
 
 public struct BsdfSample<C : IColor>
@@ -12,43 +12,23 @@ public struct BsdfSample<C : IColor>
 
 public interface IBsdf<C : IColor>
 {
-    C evaluate(float3 outgoing, float3 incoming);
-    C pdf(float3 outgoing, float3 incoming);
-    BsdfSample<C> sample(float3 outgoing, float4 random);
+    C evaluate(float3 incoming);
+    C pdf(float3 incoming);
+    BsdfSample<C> sample(float4 random);
+}
+
+public struct SurfaceInputs<C : IColor>
+{
+    public C baseColor;
+    public C specularColor;
+    public float metalness;
+    public float specularWeight;
+    public float roughness;
+    public float ior;
 }
 
 public interface ISurfaceBsdf<C : IColor> : IBsdf<C>
 {
-    static This fromBaseColor(C baseColor);
-}
-
-public struct Diffuse<C : IColor> : ISurfaceBsdf<C>
-{
-    public C albedo;
-
-    public static This fromBaseColor(C baseColor)
-    {
-        return { baseColor };
-    }
-
-    public C evaluate(float3 outgoing, float3 incoming)
-    {
-        return albedo.times(pdf(outgoing, incoming));
-    }
-
-    public C pdf(float3 outgoing, float3 incoming)
-    {
-        return C.constant(max(incoming.z, 0.0) / PI);
-    }
-
-    public BsdfSample<C> sample(float3 outgoing, float4 random)
-    {
-        BsdfSample<C> result;
-        result.incoming = directionWithCosine(random.xy);
-        result.value = evaluate(outgoing, result.incoming);
-        result.pdf = pdf(outgoing, result.incoming);
-        result.isDelta = false;
-        result.isDispersive = false;
-        return result;
-    }
+    static This fromSurface(
+        SurfaceInputs<C> surface, SpecularAlbedo albedo, float3 outgoing);
 }

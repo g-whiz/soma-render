@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::upload::{Demand, Memory};
-use super::{CancelToken, Channel, FilmSettings, PassStatus, Render, RenderTarget};
+use super::{
+    CancelToken, Channel, ColorMode, FilmSettings, PassStatus, Render, RenderTarget,
+    WavelengthCount,
+};
 use crate::gpu::{GpuContext, GpuOptions};
 use crate::math::{Affine3, Vec3};
 use crate::node::NodeLibrary;
@@ -21,6 +24,16 @@ pub(super) fn camera() -> Camera {
         clipping_range: [0.0, 1.0e6],
         lens: None,
     }
+}
+
+pub(super) fn spectral(wavelengths: u32) -> ColorMode {
+    ColorMode::Spectral {
+        wavelengths: WavelengthCount::new(wavelengths).unwrap(),
+    }
+}
+
+pub(super) fn color_modes() -> [ColorMode; 3] {
+    [ColorMode::Rgb, spectral(4), spectral(5)]
 }
 
 pub(super) fn at(translation: [f64; 3]) -> Affine3 {

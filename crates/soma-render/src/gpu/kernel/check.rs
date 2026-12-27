@@ -526,6 +526,11 @@ public struct PassOn<T : ITexture> : ITexture
             ("SpectrumRecord", STRIPES.to_owned()),
             ("Spectral", STRIPES.replace("Stripes", "Spectral")),
             ("Lobe", STRIPES.replace("Stripes", "Lobe")),
+            (
+                "SpecularAlbedo",
+                STRIPES.replace("Stripes", "SpecularAlbedo"),
+            ),
+            ("Microfacets", STRIPES.replace("Stripes", "Microfacets")),
         ] {
             let message = nodes.message(&nodes.check_type(text, name).unwrap_err());
             assert!(
@@ -1066,7 +1071,8 @@ StructuredBuffer<Mixed> values;
         let nodes = Nodes::new();
         for helper in [
             "public struct SceneBsdf { float x; }",
-            "public struct Diffuse<C : IColor> { C albedo; }",
+            "public struct OpenPbrBsdf<C : IColor> { C albedo; }",
+            "public struct Microfacets { float width; }",
             "public interface ISurfaceBsdf<C : IColor> {}",
         ] {
             let result = nodes.check(format!("{STRIPES}{helper}\n"));
@@ -1087,22 +1093,22 @@ StructuredBuffer<Mixed> values;
     #[test]
     fn check_explains_a_public_name_that_the_renderer_uses_too() {
         let nodes = Nodes::new();
-        let text = format!("{STRIPES}public struct SceneData {{ float x; }}\n");
-        let message = nodes.problem(&text);
-        assert!(message.contains("so rename it"), "{message}");
-        assert!(
-            message.contains("ambiguous reference to 'SceneData'"),
-            "{message}"
-        );
-        nodes
-            .check(text.replace("public struct SceneData", "struct SceneData"))
-            .unwrap();
-        let without_public = text.replace("public ", "");
-        let message = nodes.problem(&without_public);
-        assert!(message.contains("so rename it"), "{message}");
-        nodes
-            .check(without_public.replace("SceneData", "Helper"))
-            .unwrap();
+        for name in ["SceneData", "SpecularAlbedo"] {
+            let text = format!("{STRIPES}public struct {name} {{ float x; }}\n");
+            let message = nodes.problem(&text);
+            assert!(message.contains("so rename it"), "{message}");
+            assert!(
+                message.contains(&format!("ambiguous reference to '{name}'")),
+                "{message}"
+            );
+            nodes
+                .check(text.replace(&format!("public struct {name}"), &format!("struct {name}")))
+                .unwrap();
+            let without_public = text.replace("public ", "");
+            let message = nodes.problem(&without_public);
+            assert!(message.contains("so rename it"), "{message}");
+            nodes.check(without_public.replace(name, "Helper")).unwrap();
+        }
     }
 
     #[test]

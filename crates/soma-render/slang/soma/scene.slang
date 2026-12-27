@@ -292,11 +292,13 @@ public struct Material
 {
     public SpectrumRecord baseColor;
     public SpectrumRecord secondBaseColor;
+    public SpectrumRecord specularColor;
     public SpectrumRecord emissionColor;
     public float2 tiling;
     public float2 offset;
     public float baseWeight;
     public float metalness;
+    public float specularWeight;
     public float emissionLuminance;
     public float roughness;
     public float ior;
@@ -317,6 +319,7 @@ public Material loadMaterial(SceneData scene, uint materialSlot)
     uint first = MATERIAL_ELEMENTS * scene.materialIndices[materialSlot];
     float4 base = scene.materials[first];
     float4 second = scene.materials[first + 1];
+    float4 specular = scene.materials[first + 2];
     float4 emission = scene.materials[first + 3];
     float4 surface = scene.materials[first + 4];
     float4 placement = scene.materials[first + 5];
@@ -326,6 +329,9 @@ public Material loadMaterial(SceneData scene, uint materialSlot)
     material.baseWeight = base.w;
     material.secondBaseColor = spectrumOf(scene.materials[first + 7], second.xyz, NO_ILLUMINANT);
     material.metalness = second.w;
+    material.specularColor =
+        spectrumOf(scene.materials[first + 8], specular.xyz, NO_ILLUMINANT);
+    material.specularWeight = specular.w;
     material.emissionColor =
         spectrumOf(scene.materials[first + 9], emission.xyz, DAYLIGHT_ILLUMINANT);
     material.emissionLuminance = emission.w;

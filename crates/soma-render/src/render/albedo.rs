@@ -1,11 +1,20 @@
 #[cfg(test)]
 mod generate;
+#[cfg(test)]
+pub(super) mod reference;
 
-use super::grid::{cell, count, mix};
+use slango::{Buffer, Call};
+
+use super::grid::count;
+#[cfg(test)]
+use super::grid::{cell, mix};
+use super::upload::Memory;
+use crate::Result;
 
 const COSINE_ENTRIES: u16 = 64;
 const ROUGHNESS_ENTRIES: u16 = 64;
 const INDEX_ENTRIES: u16 = 32;
+const SMALLEST_WIDTH: f64 = 1.0e-3;
 
 const PLANE: usize = count(COSINE_ENTRIES) * count(ROUGHNESS_ENTRIES);
 
@@ -25,14 +34,40 @@ pub(super) struct SpecularAlbedo {
     diffuse_integral: Vec<f32>,
 }
 
+pub(super) struct AlbedoBuffers {
+    directional: Buffer<f32>,
+    diffuse_integral: Buffer<f32>,
+}
+
+impl AlbedoBuffers {
+    pub(super) fn bind<'call>(&'call self, call: &mut Call<'call>) {
+        call.bind("albedo.directional", &self.directional)
+            .bind("albedo.diffuseIntegral", &self.diffuse_integral);
+    }
+}
+
+pub(super) fn shader_constants() -> String {
+    let sizes = [
+        ("COSINES", COSINE_ENTRIES),
+        ("ROUGHNESSES", ROUGHNESS_ENTRIES),
+        ("INDICES", INDEX_ENTRIES),
+    ]
+    .map(|(axis, entries)| format!("public static const uint ALBEDO_{axis} = {entries};\n"))
+    .concat();
+    format!("{sizes}public static const float ALBEDO_SMALLEST_WIDTH = {SMALLEST_WIDTH:?};\n")
+}
+
 impl SpecularAlbedo {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel receives the albedo tables, so only the tests read them"
-        )
-    )]
+    pub(super) const BYTES: u64 =
+        4 * (COSINE_ENTRIES as u64 + 1) * ROUGHNESS_ENTRIES as u64 * INDEX_ENTRIES as u64;
+
+    pub(super) fn upload(&self, memory: &Memory<'_>) -> Result<AlbedoBuffers> {
+        Ok(AlbedoBuffers {
+            directional: memory.geometry(&self.directional)?,
+            diffuse_integral: memory.geometry(&self.diffuse_integral)?,
+        })
+    }
+
     pub(super) fn load() -> Self {
         let mut directional = vec![0.0; PLANE];
         directional.extend(floats(DIRECTIONAL, 3));
@@ -42,13 +77,7 @@ impl SpecularAlbedo {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel receives the albedo tables, so only the tests read them"
-        )
-    )]
+    #[cfg(test)]
     pub(super) fn directional(&self, cosine: f64, roughness: f64, index_term: f64) -> f64 {
         let (first, along_cosine) = cell(cosine.sqrt(), COSINE_ENTRIES);
         interpolate(roughness, index_term, |offset| {
@@ -61,13 +90,7 @@ impl SpecularAlbedo {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel receives the albedo tables, so only the tests read them"
-        )
-    )]
+    #[cfg(test)]
     pub(super) fn diffuse_integral(&self, roughness: f64, index_term: f64) -> f64 {
         interpolate(roughness, index_term, |offset| {
             self.diffuse_integral[offset].into()
@@ -83,6 +106,7 @@ fn floats(bytes: &[u8], axes: usize) -> impl Iterator<Item = f32> {
         .map(|&chunk| f32::from_le_bytes(chunk))
 }
 
+#[cfg(test)]
 fn interpolate(roughness: f64, index_term: f64, value: impl Fn(usize) -> f64) -> f64 {
     let (row, along_roughness) = cell(roughness, ROUGHNESS_ENTRIES);
     let (plane, along_index) = cell(index_term.sqrt().sqrt(), INDEX_ENTRIES);
@@ -96,73 +120,12 @@ fn interpolate(roughness: f64, index_term: f64, value: impl Fn(usize) -> f64) ->
 #[cfg(test)]
 mod tests {
     use super::generate::{Generator, diffuse_integral};
+    use super::reference::Lobe;
     use super::{
         COSINE_ENTRIES, DIFFUSE_INTEGRAL, DIRECTIONAL, INDEX_ENTRIES, PLANE, ROUGHNESS_ENTRIES,
         SpecularAlbedo,
     };
     use crate::render::grid::{axis, count};
-
-    const SMALLEST_WIDTH: f64 = 1.0e-3;
-
-    #[derive(Clone, Copy)]
-    struct Lobe {
-        width: f64,
-        index: f64,
-    }
-
-    impl Lobe {
-        fn new(roughness: f64, index: f64) -> Self {
-            Self {
-                width: roughness.powi(2).max(SMALLEST_WIDTH),
-                index,
-            }
-        }
-
-        fn fresnel(self, cosine: f64) -> f64 {
-            if self.index.is_infinite() {
-                return 1.0;
-            }
-            let g = (self.index * self.index - 1.0 + cosine * cosine).sqrt();
-            let ratio = (g - cosine) / (g + cosine);
-            let other = (cosine * (g + cosine) - 1.0) / (cosine * (g - cosine) + 1.0);
-            0.5 * ratio * ratio * (1.0 + other * other)
-        }
-
-        fn masking(self, cosine: f64) -> f64 {
-            let tangent = cosine.acos().tan() * self.width;
-            0.5 * (tangent.hypot(1.0) - 1.0)
-        }
-
-        fn joint_masking(self, cosine_out: f64, cosine_in: f64) -> f64 {
-            1.0 / (1.0 + self.masking(cosine_out) + self.masking(cosine_in))
-        }
-
-        fn albedo(self, cosine: f64, radial: u16, azimuthal: u16) -> f64 {
-            let sine = cosine.acos().sin();
-            let mut sum = 0.0;
-            for step in 0..azimuthal {
-                let turn = (f64::from(step) + 0.5) / f64::from(azimuthal);
-                let along = (std::f64::consts::PI * turn).cos();
-                for step in 0..radial {
-                    let share = (f64::from(step) + 0.5) / f64::from(radial);
-                    let steep = share.powi(4);
-                    let slope = self.width * ((1.0 - steep) / steep).sqrt();
-                    let upright = slope.hypot(1.0).recip();
-                    let facing = upright * (cosine + sine * slope * along);
-                    let cosine_in = 2.0 * facing * upright - cosine;
-                    if facing > 0.0 && cosine_in > 0.0 {
-                        sum += 4.0
-                            * share.powi(3)
-                            * self.fresnel(facing)
-                            * self.joint_masking(cosine, cosine_in)
-                            * facing
-                            / (cosine * upright);
-                    }
-                }
-            }
-            sum / (f64::from(radial) * f64::from(azimuthal))
-        }
-    }
 
     fn index_term(index: f64) -> f64 {
         (index - 1.0) / (index + 1.0)
@@ -312,5 +275,97 @@ mod tests {
             largest.0, largest.1
         );
         assert!(largest.0 <= TOLERANCE, "{largest:?}");
+    }
+
+    mod gpu {
+        use slango::Buffer;
+
+        use super::super::SpecularAlbedo;
+        use crate::gpu::kernel::KernelSource;
+        use crate::render::grid::round;
+        use crate::render::testing::{context, memory};
+
+        const LOOKUP: KernelSource = KernelSource {
+            file: "albedo.slang",
+            body: r#"
+struct ProbeInputs
+{
+    StructuredBuffer<float4> places;
+}
+
+struct ProbeOutputs
+{
+    RWStructuredBuffer<float4> values;
+}
+
+ParameterBlock<SpecularAlbedo> albedo;
+ParameterBlock<ProbeInputs> inputs;
+ParameterBlock<ProbeOutputs> outputs;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void look(uint3 thread : SV_DispatchThreadID)
+{
+    float4 place = inputs.places[thread.x];
+    outputs.values[thread.x] = float4(
+        albedo.directionalAt(place.x, place.y, place.z),
+        albedo.diffuseIntegralAt(place.y, place.z),
+        0.0,
+        0.0);
+}
+"#,
+            color: None,
+        };
+
+        #[test]
+        fn gpu_lookup_agrees_with_the_tables_on_the_cpu() {
+            const STEPS: u16 = 24;
+            const TOLERANCE: f64 = 2.0e-6;
+
+            let step = |index: u16| f64::from(index) / f64::from(STEPS - 1);
+            let places: Vec<[f64; 3]> = (0..STEPS)
+                .flat_map(|cosine| {
+                    (0..STEPS).flat_map(move |roughness| {
+                        (0..STEPS).map(move |index| {
+                            [step(cosine).powi(2), step(roughness), step(index).powi(4)]
+                        })
+                    })
+                })
+                .collect();
+            let rounded: Vec<_> = places
+                .iter()
+                .map(|&[x, y, z]| [round(x), round(y), round(z), 0.0])
+                .collect();
+
+            let context = context();
+            let table = SpecularAlbedo::load();
+            let buffers = table.upload(&memory(&context)).unwrap();
+            let module = context.load_kernel(&LOOKUP, None).unwrap();
+            let inputs = Buffer::from_slice(context.device(), &rounded).unwrap();
+            let outputs = Buffer::<[f32; 4]>::zeroed(context.device(), places.len()).unwrap();
+            let mut call = module.kernel("look").unwrap().call();
+            buffers.bind(&mut call);
+            call.bind("inputs.places", &inputs)
+                .bind("outputs.values", &outputs)
+                .dispatch([u32::try_from(places.len()).unwrap(), 1, 1])
+                .unwrap();
+
+            let mut largest = [0.0_f64; 2];
+            for (&[cosine, roughness, term], found) in places.iter().zip(outputs.read().unwrap()) {
+                let expected = [
+                    table.directional(cosine, roughness, term),
+                    table.diffuse_integral(roughness, term),
+                ];
+                for (index, expected) in expected.into_iter().enumerate() {
+                    let error = (f64::from(found[index]) - expected).abs();
+                    assert!(
+                        error <= TOLERANCE,
+                        "{cosine}, {roughness}, {term}: {found:?} for {expected}"
+                    );
+                    largest[index] = largest[index].max(error);
+                }
+            }
+            println!("largest errors {largest:?}");
+        }
     }
 }

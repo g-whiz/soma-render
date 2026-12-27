@@ -70,14 +70,15 @@ void combine(uint3 thread : SV_DispatchThreadID)
     SceneColor.Domain domain = SceneColor.sampleDomain(inputs.numbers[thread.x]);
     SceneColor first = SceneColor.evaluate(inputs.first, domain);
     SceneColor second = SceneColor.evaluate(inputs.second, domain);
-    uint start = 7 * thread.x;
+    uint start = 8 * thread.x;
     write(start, first.plus(second), domain);
     write(start + 1, first.times(second), domain);
     write(start + 2, first.dividedBy(second), domain);
     write(start + 3, first.scaled(3.0), domain);
     write(start + 4, SceneColor.constant(0.75), domain);
     write(start + 5, first.keepHero(), domain);
-    outputs.results[start + 6] = float4(first.hero(), first.mean(), first.keepHero().mean(), 0.0);
+    write(start + 6, first.scaled(2.0).plus(SceneColor.constant(-0.5)).saturated(), domain);
+    outputs.results[start + 7] = float4(first.hero(), first.mean(), first.keepHero().mean(), 0.0);
 }
 
 [shader("compute")]
@@ -177,7 +178,7 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
             table: &[f32],
         ) -> Vec<[f64; 4]> {
             let device = self.context.device();
-            let outputs_for_each = if entry_point == "combine" { 7 } else { 1 };
+            let outputs_for_each = if entry_point == "combine" { 8 } else { 1 };
             let table = Buffer::from_slice(device, table).unwrap();
             let results = Buffer::zeroed(device, numbers.len() * outputs_for_each).unwrap();
             let stored = Buffer::zeroed(device, 1).unwrap();
@@ -604,7 +605,7 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
         let mut largest = Largest::new(1.0e-4);
         for count in 1..=LARGEST_COUNT {
             let found = probe.run(spectral(count), "combine", records, &numbers, &[0.0]);
-            for (values, &number) in found.as_chunks::<7>().0.iter().zip(&numbers) {
+            for (values, &number) in found.as_chunks::<8>().0.iter().zip(&numbers) {
                 let number = f64::from(number);
                 let first = |nm| sigmoid(records[0], nm);
                 let second = |nm| sigmoid(records[1], nm);
@@ -616,6 +617,9 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
                     expected_estimate(count, number, |_, nm| 3.0 * first(nm)),
                     expected_estimate(count, number, |_, _| 0.75),
                     expected_estimate(count, number, hero),
+                    expected_estimate(count, number, |_, nm| {
+                        (2.0 * first(nm) - 0.5).clamp(0.0, 1.0)
+                    }),
                 ];
                 for (operation, (values, expected)) in values.iter().zip(expected).enumerate() {
                     let error = difference([values[0], values[1], values[2]], expected) / 470.0;
@@ -627,7 +631,7 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
                 let mean = all.sum::<f64>() / f64::from(count);
                 let hero = first(wavelength(count, number, 0));
                 let expected = [hero, mean, hero / f64::from(count)];
-                let error = difference([values[6][0], values[6][1], values[6][2]], expected);
+                let error = difference([values[7][0], values[7][1], values[7][2]], expected);
                 largest.add(error, || format!("hero and mean, {count} wavelengths"));
             }
         }
@@ -645,6 +649,7 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
             of(|a, _| 3.0 * a),
             [0.75; 3],
             of(|a, _| a),
+            [1.0, 0.1, 0.0],
             [0.8, 0.4, 0.4],
         ]) {
             let error = difference([values[0], values[1], values[2]], expected);

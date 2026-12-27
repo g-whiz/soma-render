@@ -1,5 +1,6 @@
 use slango::{Buffer, Call, Module};
 
+use super::albedo::{AlbedoBuffers, SpecularAlbedo};
 use super::color::ColorMode;
 use super::light::{LightBuffers, LightTable};
 use super::progress::Stop;
@@ -58,6 +59,7 @@ export struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 ParameterBlock<SceneData> scene;
 ParameterBlock<Frame> frame;
 ParameterBlock<LightTable> lights;
+ParameterBlock<SpecularAlbedo> albedo;
 ParameterBlock<PathSettings> settings;
 ParameterBlock<PathData> path;
 ParameterBlock<Film> film;
@@ -96,7 +98,14 @@ void intersect(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 [numthreads(8, 8, 1)]
 void shade(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    shadeStage(scene, frame, lights, settings, path, settings.threadIndex(group.xy, thread));
+    shadeStage(
+        scene,
+        frame,
+        lights,
+        albedo,
+        settings,
+        path,
+        settings.threadIndex(group.xy, thread));
 }
 
 [shader("compute")]
@@ -119,6 +128,7 @@ pub(super) struct PathTracer {
     settings: PathTracingSettings,
     pub(super) techniques: Techniques,
     lights: LightBuffers,
+    albedo: AlbedoBuffers,
     origin: Buffer<[f32; 4]>,
     direction: Buffer<[f32; 4]>,
     hit: Buffer<[u32; 4]>,
@@ -182,6 +192,7 @@ impl PathTracer {
             settings,
             techniques: Techniques::Both,
             lights: lights.upload(memory)?,
+            albedo: SpecularAlbedo::load().upload(memory)?,
             origin: vectors()?,
             direction: vectors()?,
             hit: memory.film(pixel_count)?,
@@ -245,9 +256,14 @@ impl PathTracer {
         match stage {
             Stage::Reset => {}
             Stage::Generate => pass.set_frame(&mut call),
-            Stage::Intersect | Stage::Shade => {
+            Stage::Intersect => {
                 pass.bind_scene(&mut call);
                 self.lights.bind(&mut call);
+            }
+            Stage::Shade => {
+                pass.bind_scene(&mut call);
+                self.lights.bind(&mut call);
+                self.albedo.bind(&mut call);
             }
             Stage::Shadow => pass.scene.bind(&mut call),
             Stage::Accumulate => {

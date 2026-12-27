@@ -7,10 +7,10 @@
 //! image, and [`output`] writes it to a file.
 //!
 //! The path tracer shows the light that the lamps and the surfaces of the scene
-//! send to each other, where every surface is matte. The debug kernel shows the
-//! shape of the scene, such as its depth or its wireframe, which object each
-//! pixel belongs to, and the parameters of its materials, such as the base
-//! colour. [`render::Kernel`] selects one of them.
+//! send to each other, where a surface is matte, glossy, or a metal. The debug
+//! kernel shows the shape of the scene, such as its depth or its wireframe,
+//! which object each pixel belongs to, and the parameters of its materials, such
+//! as the base colour. [`render::Kernel`] selects one of them.
 //!
 //! The crate `soma-render-usd` reads a scene from a file, and `soma-render-cli`
 //! has the command-line tool, which is built on both.
