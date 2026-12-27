@@ -235,6 +235,15 @@ pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+pub(crate) fn scaled(vector: [f64; 3], factor: f64) -> [f64; 3] {
+    vector.map(|component| component * factor)
+}
+
+pub(crate) fn unit(vector: [f64; 3]) -> [f64; 3] {
+    let length = dot(vector, vector).sqrt();
+    vector.map(|component| component / length)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Affine3, Rgb, Vec2, Vec3, Vec4};

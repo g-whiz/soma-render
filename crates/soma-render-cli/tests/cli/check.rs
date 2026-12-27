@@ -2,6 +2,8 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 use crate::common::full_device;
+#[cfg(unix)]
+use crate::common::{Running, interrupt};
 use crate::common::{soma, transcript};
 
 const STRIPES: &str = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang");
@@ -187,4 +189,82 @@ fn check_reports_that_standard_output_is_full() {
         .output()
         .unwrap();
     insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn check_reports_a_light_that_the_renderer_does_not_support() {
+    let directory = tempfile::tempdir().unwrap();
+    let scene = format!("{SCENE}def DomeLight \"Sky\"\n{{\n}}\n");
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
+}
+
+#[cfg(unix)]
+#[test]
+fn check_leaves_no_files_when_it_is_interrupted() {
+    let directory = tempfile::tempdir().unwrap();
+    let scene = directory.path().join("scene.usda");
+    std::fs::write(&scene, SCENE).unwrap();
+    let files = directory.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    let count = || files.read_dir().unwrap().count();
+    for signal in ["INT", "TERM"] {
+        let child = soma(&["check"])
+            .arg(&scene)
+            .env("TMPDIR", &files)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut running = Running(child);
+        let child = &mut running.0;
+        while count() == 0 {
+            assert_eq!(child.try_wait().unwrap(), None, "the check has ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        interrupt(child, signal);
+        assert_eq!(child.wait().unwrap().code(), Some(130), "{signal}");
+        assert_eq!(count(), 0, "{signal}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_ends_with_a_signal_that_it_cannot_handle() {
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let scene = directory.path().join("scene.usda");
+    std::fs::write(&scene, SCENE).unwrap();
+    for (signal, number) in [("INT", 2), ("TERM", 15)] {
+        let child = soma(&["check"])
+            .arg(&scene)
+            .env("RUST_MIN_STACK", (1_u64 << 62).to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut running = Running(child);
+        let mut warning = String::new();
+        let mut errors = BufReader::new(running.0.stderr.take().unwrap());
+        errors.read_line(&mut warning).unwrap();
+        assert!(
+            warning.starts_with("warning: an interrupt can end "),
+            "{warning}"
+        );
+        interrupt(&running.0, signal);
+        assert_eq!(running.0.wait().unwrap().signal(), Some(number));
+    }
+}
+
+#[test]
+fn check_applies_the_rules_of_the_kernel() {
+    let directory = tempfile::tempdir().unwrap();
+    let bright = SCENE.replace(
+        "        token outputs:out\n",
+        "        color3f inputs:specular_color = (1.2, 1.2, 1.2)\n        token outputs:out\n",
+    );
+    let scene = format!("{bright}def DomeLight \"Sky\"\n{{\n}}\n");
+    assert_ne!(bright, SCENE);
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &["--kernel", "debug"]));
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
 }

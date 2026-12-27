@@ -25,11 +25,16 @@ pub(super) mod gpu {
         instance: u32,
     }
 
+    fn debug_channels() -> Vec<Channel> {
+        let has_kernel = |channel: &Channel| channel.shader_value().is_some();
+        Channel::ALL.iter().copied().filter(has_kernel).collect()
+    }
+
     fn target(camera: CameraId) -> RenderTarget {
         let mut target = RenderTarget::new(camera);
         target.film.resolution = [WIDTH, HEIGHT].map(|side| NonZeroU32::new(side).unwrap());
         target.kernel = View::Channel(Channel::Depth).into();
-        target.aovs = Channel::ALL.to_vec();
+        target.aovs = debug_channels();
         target
     }
 
@@ -49,7 +54,10 @@ pub(super) mod gpu {
             | Channel::Material
             | Channel::Object
             | Channel::Instance
-            | Channel::Primitive => 0.0,
+            | Channel::Primitive
+            | Channel::Invalid
+            | Channel::Samples
+            | Channel::Variance => 0.0,
         }
     }
 
@@ -547,7 +555,7 @@ pub(super) mod gpu {
                     Expected::Uncertain => continue,
                     Expected::Nothing => {
                         self.misses += 1;
-                        for &channel in Channel::ALL {
+                        for channel in debug_channels() {
                             let depth = if channel == Channel::Depth {
                                 f32::INFINITY
                             } else {
@@ -652,7 +660,7 @@ pub(super) mod gpu {
 
         assert_eq!(part.resolution, whole.resolution);
         assert_eq!(part.region, region);
-        for &channel in Channel::ALL {
+        for channel in debug_channels() {
             let rows = layer(&whole, channel).chunks_exact(usize::try_from(WIDTH).unwrap());
             let cut: Vec<[u32; 4]> = rows
                 .skip(21)

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use slang_compiler::reflection::ProgramLayout;
 use slang_compiler::{
@@ -7,8 +8,8 @@ use slang_compiler::{
 };
 
 use super::{
-    KernelSource, ShaderFiles, WRAPPER, shader_failure, shortened, texture_choice, texture_import,
-    wrapper,
+    KernelSource, PACKAGE, ShaderFiles, WRAPPER, shader_failure, shortened, texture_choice,
+    texture_import, wrapper,
 };
 use crate::gpu::REQUIRED;
 use crate::node::{LINK_TIME_TYPE, NodeFile, invalid};
@@ -49,7 +50,7 @@ pub(super) fn list_sources(
 ) -> Result<Option<Sources>> {
     let session = session(global, files)?;
     let loaded = load_wrapper(&session, files, kernel, Some(node));
-    check_sources(&session)?;
+    check_sources(&session, files)?;
     let Ok(module) = loaded else {
         return Ok(None);
     };
@@ -120,7 +121,7 @@ pub(super) fn check_node(
         .with_shader_log(log)
     };
     let loaded = session.load_module_from_source("soma_node", path, &text);
-    check_sources(session)?;
+    check_sources(session, files)?;
     let module = loaded.map_err(broken)?.into_value();
     let program = link(&module).map_err(broken)?;
     let declared = layout(session, &program).map_err(broken)?;
@@ -129,7 +130,7 @@ pub(super) fn check_node(
 
     let choice = texture_choice(files.directory(), node);
     let chosen = session.load_module_from_source("soma_node_type", "soma_node_type.slang", &choice);
-    check_sources(session)?;
+    check_sources(session, files)?;
     chosen.map(drop).map_err(|error| {
         let log = error.diagnostics().as_str();
         if log.trim().is_empty() {
@@ -177,15 +178,25 @@ fn belongs_to_kernel(
             .is_ok_and(|it| it.is_some()))
 }
 
-fn check_sources(session: &Session) -> Result<()> {
+fn check_sources(session: &Session, files: &ShaderFiles) -> Result<()> {
+    let own_names = format!("{PACKAGE}/");
     for module in session
         .loaded_modules()
         .map_err(|error| defect(LIST, &error))?
     {
-        let path = module.file_path().map_err(|error| defect(LIST, &error))?;
-        if let Some(path) = path.filter(|it| it.ends_with(COMPILED_EXTENSION)) {
+        let failed = |error| defect(LIST, &error);
+        let Some(path) = module.file_path().map_err(failed)? else {
+            continue;
+        };
+        if path.ends_with(COMPILED_EXTENSION) {
             return Err(invalid(format!(
                 "the file `{path}` is a compiled module, which Slang uses in place of the source file even when it is out of date, so delete it or move it away"
+            )));
+        }
+        let name = module.name().map_err(failed)?.unwrap_or_default();
+        if name.starts_with(&own_names) && !Path::new(path).starts_with(files.directory()) {
+            return Err(invalid(format!(
+                "the file `{path}` is imported as `{name}`, but the names that start with `{own_names}` belong to the renderer, so move the file to a directory with another name"
             )));
         }
     }
@@ -244,7 +255,7 @@ fn check_type(
         texture_import(files.directory())
     );
     let loaded = session.load_module_from_source(ALIAS, format!("{ALIAS}.slang"), &source);
-    check_sources(session)?;
+    check_sources(session, files)?;
     let module = loaded.map_err(|error| {
         let problem = match declared.find_type_by_name(type_name) {
             Ok(None) => invalid(format!(
@@ -319,7 +330,7 @@ mod tests {
         session,
     };
     use crate::node::NodeFile;
-    use crate::render::{ColorMode, DEBUG, shader_constants, texture_check};
+    use crate::render::{ColorMode, DEBUG, path, shader_constants, texture_check};
     use crate::{Error, ErrorKind, Result};
 
     const STRIPES: &str = include_str!("../testdata/stripes.slang");
@@ -337,10 +348,11 @@ public struct PassOn<T : ITexture> : ITexture
 }
 ";
 
-    fn kernels() -> [KernelSource; 3] {
+    fn kernels() -> [KernelSource; 4] {
         [
             DEBUG,
-            texture_check(ColorMode::Rgb),
+            path(ColorMode::Rgb),
+            path(ColorMode::default()),
             texture_check(ColorMode::default()),
         ]
     }
@@ -395,7 +407,7 @@ public struct PassOn<T : ITexture> : ITexture
         nodes.write("half.slang", "public static const float HALF = 0.5;\n");
         let with_limit = STRIPES.replace("< 0.5", "< limit()");
         let helper = "float limit() { return SCALE * HALF; }\nstatic const float SCALE = 1.0;\n";
-        let modules = SOURCES.map(|(name, _)| {
+        let modules = SOURCES.iter().map(|(name, _)| {
             let name = name.trim_end_matches(".slang");
             format!("import soma.{name};\n")
         });
@@ -403,7 +415,7 @@ public struct PassOn<T : ITexture> : ITexture
             STRIPES.to_owned(),
             format!("\u{feff}{}", STRIPES.replace('\n', "\r\n")),
             format!("import \"half.slang\";\n{with_limit}{helper}"),
-            format!("{}{STRIPES}", modules.concat()),
+            format!("{}{STRIPES}", modules.collect::<String>()),
         ] {
             let result = nodes.check(&text);
             assert!(result.is_ok(), "{text}\n{result:?}");
@@ -568,7 +580,7 @@ public struct PassOn<T : ITexture> : ITexture
             let nodes = Nodes::new();
             std::fs::create_dir(nodes.directory.path().join("soma")).unwrap();
             let constants = shader_constants();
-            for (name, text) in SOURCES.into_iter().chain([(CONSTANTS, &*constants)]) {
+            for (name, text) in SOURCES.iter().copied().chain([(CONSTANTS, &*constants)]) {
                 let compiled = compiled(&nodes.files, text);
                 nodes.write(&format!("soma/{name}"), "#error decoy");
                 nodes.write(&format!("soma/{name}-module"), compiled);
@@ -589,14 +601,63 @@ public struct PassOn<T : ITexture> : ITexture
         };
 
         let files = ShaderFiles::new().unwrap();
-        let names = SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]);
-        for name in names.filter(|name| kernels().iter().all(|it| it.file != *name)) {
-            let path = Path::new(&directory).join("node.slang");
-            let import = format!("import soma.{};\n", name.trim_end_matches(".slang"));
-            std::fs::write(&path, import + STRIPES).unwrap();
-            let node = NodeFile::new(path, "Stripes").unwrap();
-            check(&files, &kernels(), Some(&node)).unwrap();
+        let global = GlobalSession::new().unwrap();
+        for kernel in [DEBUG, path(ColorMode::default())] {
+            let session = session(&global, &files).unwrap();
+            load_wrapper(&session, &files, &kernel, None).unwrap();
+            let modules: String = session
+                .loaded_modules()
+                .unwrap()
+                .filter_map(|module| {
+                    let name = module.name().unwrap()?.strip_prefix("soma/")?;
+                    Some(format!("import soma.{name};\n"))
+                })
+                .collect();
+            assert!(modules.lines().count() > 8, "{modules}");
+            let node_path = Path::new(&directory).join("node.slang");
+            std::fs::write(&node_path, modules + STRIPES).unwrap();
+            let node = NodeFile::new(node_path, "Stripes").unwrap();
+            check(&files, &[kernel], Some(&node)).unwrap();
         }
+    }
+
+    #[test]
+    fn check_rejects_a_file_with_the_name_of_a_module_of_the_renderer() {
+        let nodes = Nodes::new();
+        std::fs::create_dir(nodes.directory.path().join("soma")).unwrap();
+        for name in ["light", "debug", "extra"] {
+            nodes.write(
+                &format!("soma/{name}.slang"),
+                "public static const int OWN = 1;\n",
+            );
+        }
+        let global = GlobalSession::new().unwrap();
+        for (kernel, name) in [
+            (DEBUG, "light"),
+            (DEBUG, "extra"),
+            (path(ColorMode::Rgb), "debug"),
+        ] {
+            let node_path = nodes.directory.path().join("node.slang");
+            let node = NodeFile::new(node_path, "Stripes").unwrap();
+            let expected = format!("soma/{name}.slang` is imported as `soma/{name}");
+            for import in [format!("soma.{name}"), format!("\"soma/{name}.slang\"")] {
+                nodes.write("node.slang", format!("import {import};\n{STRIPES}"));
+                let checked = check(&nodes.files, std::slice::from_ref(&kernel), Some(&node));
+                let listed = list_sources(&global, &nodes.files, &kernel, &node).map(drop);
+                for error in [checked.unwrap_err(), listed.unwrap_err()] {
+                    assert_eq!(error.kind(), ErrorKind::InvalidNode, "{import}");
+                    assert!(error.to_string().contains(&expected), "{error}");
+                }
+            }
+        }
+
+        nodes.write(
+            "soma/node.slang",
+            format!("import \"extra.slang\";\n{STRIPES}"),
+        );
+        let node_path = nodes.directory.path().join("soma/node.slang");
+        let node = NodeFile::new(node_path, "Stripes").unwrap();
+        check(&nodes.files, &[DEBUG], Some(&node)).unwrap();
     }
 
     #[test]
@@ -998,6 +1059,19 @@ StructuredBuffer<Mixed> values;
         nodes
             .check(format!("{STRIPES}{}", helpers.concat()))
             .unwrap();
+    }
+
+    #[test]
+    fn check_accepts_public_names_that_the_scattering_of_the_renderer_uses() {
+        let nodes = Nodes::new();
+        for helper in [
+            "public struct SceneBsdf { float x; }",
+            "public struct Diffuse<C : IColor> { C albedo; }",
+            "public interface ISurfaceBsdf<C : IColor> {}",
+        ] {
+            let result = nodes.check(format!("{STRIPES}{helper}\n"));
+            assert!(result.is_ok(), "{helper}\n{result:?}");
+        }
     }
 
     #[test]

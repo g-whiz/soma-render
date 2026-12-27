@@ -1,7 +1,8 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-use super::view::{Kernel, View};
+use super::material::MaterialUse;
+use super::view::Kernel;
 use crate::scene::{Camera, CameraId, Scene};
 use crate::{Error, ErrorKind, Result};
 
@@ -45,6 +46,9 @@ pub struct RenderTarget {
     /// The arbitrary output variables (AOVs), which are channels that the
     /// image holds in addition to what the kernel computes. The default is
     /// empty. A channel that is named twice is rendered once.
+    ///
+    /// [`Channel::Invalid`], [`Channel::Samples`], and [`Channel::Variance`]
+    /// need [`Kernel::PathTracing`].
     pub aovs: Vec<Channel>,
     /// Whether the materials of the scene are used. The default is
     /// [`MaterialOverride::None`].
@@ -76,20 +80,53 @@ impl RenderTarget {
             .ok_or_else(|| invalid("the scene does not have the camera"))
     }
 
-    pub(super) fn view(&self) -> View {
-        let Kernel::Debug(settings) = self.kernel;
-        settings.view
+    pub(super) fn check_channels(&self) -> Result<()> {
+        let Kernel::Debug(_) = self.kernel else {
+            return Ok(());
+        };
+        match self
+            .channels()
+            .iter()
+            .find(|channel| channel.needs_path_tracer())
+        {
+            None => Ok(()),
+            Some(channel) => Err(invalid(format!(
+                "the channel `{channel}` describes the samples of the path tracer, and the debug kernel has none"
+            ))),
+        }
     }
 
-    pub(super) fn channels(&self) -> Vec<Channel> {
-        let shown = self.view().channel();
+    fn channels(&self) -> Vec<Channel> {
+        let shown = match self.kernel {
+            Kernel::Debug(settings) => settings.view.channel(),
+            Kernel::PathTracing(_) => None,
+        };
         let is_requested =
             |channel: &Channel| shown == Some(*channel) || self.aovs.contains(channel);
         Channel::ALL.iter().copied().filter(is_requested).collect()
     }
 
-    pub(super) fn reads_materials(&self) -> bool {
-        self.view().reads_materials() || self.aovs.iter().any(|channel| channel.reads_materials())
+    pub(super) fn split_channels(&self) -> (Vec<(Channel, u32)>, Vec<Channel>) {
+        let mut shown = Vec::new();
+        let mut diagnostics = Vec::new();
+        for channel in self.channels() {
+            match channel.shader_value() {
+                Some(value) => shown.push((channel, value)),
+                None => diagnostics.push(channel),
+            }
+        }
+        (shown, diagnostics)
+    }
+
+    pub(super) fn material_use(&self) -> Option<MaterialUse> {
+        match self.kernel {
+            Kernel::PathTracing(_) => Some(MaterialUse::Light),
+            Kernel::Debug(settings) => {
+                let is_shown = settings.view.reads_materials()
+                    || self.aovs.iter().any(|channel| channel.reads_materials());
+                is_shown.then_some(MaterialUse::Show)
+            }
+        }
     }
 }
 
@@ -406,6 +443,26 @@ pub enum Channel {
     ///
     /// The ray stops at the first surface also when this value is 0.
     Opacity,
+    /// The number of samples of the pixel that were infinite, not a number, or
+    /// above 10^30.
+    ///
+    /// Such a sample counts as black in the image, so the pixel is darker than
+    /// it should be. Like [`Channel::Samples`] and [`Channel::Variance`], this
+    /// channel describes the samples of the path tracer, so
+    /// [`Kernel::Debug`] does not have it.
+    Invalid,
+    /// The number of samples of the pixel, which includes those that
+    /// [`Channel::Invalid`] counts.
+    Samples,
+    /// The estimated variance of the brightness of the pixel in the image, or
+    /// positive infinity after one sample, or when the brightness of the samples
+    /// is too far apart for single precision.
+    ///
+    /// It is the square of the standard error of the mean of all samples. The
+    /// brightness is the luminance, which is the sum of 0.2126 times the red,
+    /// 0.7152 times the green, and 0.0722 times the blue value. The variance
+    /// shrinks as the number of samples grows.
+    Variance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +471,7 @@ pub(crate) enum Values {
     Direction,
     Measurement,
     Identifier,
+    Count,
 }
 
 impl Channel {
@@ -450,6 +508,9 @@ impl Channel {
         Self::Metallic,
         Self::Ior,
         Self::Opacity,
+        Self::Invalid,
+        Self::Samples,
+        Self::Variance,
     ];
 
     /// Returns the name, which is also the name of the layer in an EXR file
@@ -481,6 +542,9 @@ impl Channel {
             Self::Metallic => "metallic",
             Self::Ior => "ior",
             Self::Opacity => "opacity",
+            Self::Invalid => "invalid",
+            Self::Samples => "samples",
+            Self::Variance => "variance",
         }
     }
 
@@ -499,6 +563,8 @@ impl Channel {
             }
             Self::BaseColor | Self::Emission => &["R", "G", "B"],
             Self::Roughness | Self::Metallic | Self::Ior | Self::Opacity => &["V"],
+            Self::Invalid | Self::Samples => &["count"],
+            Self::Variance => &["Y"],
         }
     }
 
@@ -517,15 +583,33 @@ impl Channel {
             | Self::Roughness
             | Self::Metallic
             | Self::Ior
-            | Self::Opacity => Values::Measurement,
+            | Self::Opacity
+            | Self::Variance => Values::Measurement,
+            Self::Invalid | Self::Samples => Values::Count,
             Self::Facing | Self::Material | Self::Object | Self::Instance | Self::Primitive => {
                 Values::Identifier
             }
         }
     }
 
-    pub(super) fn shader_value(self) -> u32 {
-        match self {
+    /// Returns whether only [`Kernel::PathTracing`] has the channel, because it
+    /// describes the samples of the path tracer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_render::render::Channel;
+    ///
+    /// assert!(Channel::Variance.needs_path_tracer());
+    /// assert!(!Channel::Depth.needs_path_tracer());
+    /// ```
+    #[must_use]
+    pub fn needs_path_tracer(self) -> bool {
+        self.shader_value().is_none()
+    }
+
+    pub(super) fn shader_value(self) -> Option<u32> {
+        Some(match self {
             Self::Depth => 0,
             Self::NormalGeometric => 1,
             Self::NormalSmooth => 2,
@@ -546,7 +630,8 @@ impl Channel {
             Self::Metallic => 17,
             Self::Ior => 18,
             Self::Opacity => 19,
-        }
+            Self::Invalid | Self::Samples | Self::Variance => return None,
+        })
     }
 
     pub(super) fn reads_materials(self) -> bool {
@@ -570,7 +655,10 @@ impl Channel {
             | Self::Material
             | Self::Object
             | Self::Instance
-            | Self::Primitive => false,
+            | Self::Primitive
+            | Self::Invalid
+            | Self::Samples
+            | Self::Variance => false,
         }
     }
 }
@@ -590,10 +678,11 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::{
-        Channel, FilmSettings, LARGEST_SIDE, Region, RenderTarget, SamplingSettings, View,
+        Channel, FilmSettings, LARGEST_SIDE, MaterialUse, Region, RenderTarget, SamplingSettings,
     };
     use crate::ErrorKind;
     use crate::render::testing::{camera, scene};
+    use crate::render::{PathTracingSettings, View};
 
     fn film(width: u32, height: u32) -> FilmSettings {
         FilmSettings {
@@ -692,16 +781,39 @@ mod tests {
     }
 
     #[test]
-    fn reads_materials_follows_the_view_and_the_aovs() {
+    fn check_channels_needs_the_path_tracer_for_the_channels_of_its_samples() {
+        let (_, id) = scene(&[], camera());
+        for channel in [Channel::Invalid, Channel::Samples, Channel::Variance] {
+            let mut target = RenderTarget::new(id);
+            target.kernel = View::Channel(channel).into();
+            let error = target.check_channels().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget);
+            assert!(error.to_string().contains(channel.name()), "{error}");
+
+            target.kernel = View::default().into();
+            target.aovs = vec![Channel::Depth, channel];
+            assert!(target.check_channels().is_err());
+            target.kernel = PathTracingSettings::default().into();
+            target.check_channels().unwrap();
+            target.kernel = View::default().into();
+            target.aovs.pop();
+            target.check_channels().unwrap();
+        }
+    }
+
+    #[test]
+    fn material_use_follows_the_kernel_the_view_and_the_aovs() {
         let (_, id) = scene(&[], camera());
         let mut target = RenderTarget::new(id);
         target.aovs = vec![Channel::Depth, Channel::Material];
-        assert!(!target.reads_materials());
+        assert_eq!(target.material_use(), None);
         target.kernel = View::Channel(Channel::Opacity).into();
-        assert!(target.reads_materials());
+        assert_eq!(target.material_use(), Some(MaterialUse::Show));
+        target.kernel = PathTracingSettings::default().into();
+        assert_eq!(target.material_use(), Some(MaterialUse::Light));
         target.kernel = View::default().into();
         target.aovs.push(Channel::BaseColor);
-        assert!(target.reads_materials());
+        assert_eq!(target.material_use(), Some(MaterialUse::Show));
     }
 
     #[test]

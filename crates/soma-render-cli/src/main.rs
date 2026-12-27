@@ -11,8 +11,12 @@ use clap::{Parser, Subcommand};
 use soma_render::ErrorKind;
 use soma_render::gpu::AdapterKind;
 
+use interrupt::Interrupts;
+
 mod check;
-mod color;
+mod interrupt;
+mod kernel;
+mod progress;
 mod render;
 mod scene;
 
@@ -28,10 +32,9 @@ struct Arguments {
 enum Command {
     /// Print the name of each GPU on a line of its own, and mark software renderers
     Devices,
-    /// Read a scene, translate its materials, and compile the shaders with the node files, without a GPU
+    /// Read a scene, translate its materials and lights, and compile the shaders with the node files, without a GPU
     ///
-    /// It does not check the cameras, the lights, or whether a GPU accepts the
-    /// shaders.
+    /// It does not check the cameras or whether a GPU accepts the shaders.
     Check(check::CheckArguments),
     /// Render a USD scene to an EXR file
     Render(Box<render::RenderArguments>),
@@ -132,10 +135,42 @@ fn run() -> Result<ExitCode, Failure> {
     };
     match arguments.command {
         Command::Devices => devices()?,
-        Command::Check(arguments) => check::check(&arguments)?,
-        Command::Render(arguments) => render::render(*arguments)?,
+        Command::Check(arguments) => {
+            watch(&Interrupts::default());
+            check::check(&arguments)?;
+        }
+        Command::Render(arguments) => {
+            let interrupts = Interrupts::default();
+            watch(&interrupts);
+            return render::render(*arguments, &interrupts);
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn watch(interrupts: &Interrupts) {
+    if let Err(error) = interrupts.watch() {
+        note(&format!(
+            "warning: an interrupt can end the program without an image, because it cannot be handled: {error}"
+        ));
+    }
+}
+
+fn note(line: &str) {
+    ignore_failure(writeln!(io::stderr().lock(), "{line}"));
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the function takes the result so that a caller cannot use it"
+)]
+fn ignore_failure(written: io::Result<()>) {
+    #[expect(
+        let_underscore_drop,
+        clippy::let_underscore_must_use,
+        reason = "a failed write to standard error has no other stream to be reported on"
+    )]
+    let _ = written;
 }
 
 fn print_message(message: &clap::Error) -> Result<ExitCode, Failure> {
@@ -215,6 +250,7 @@ mod tests {
             (ErrorKind::InvalidNode, 1),
             (ErrorKind::SceneTooLarge, 1),
             (ErrorKind::UnsupportedMaterial, 1),
+            (ErrorKind::UnsupportedLight, 1),
             (ErrorKind::InvalidRenderTarget, 2),
             (ErrorKind::UnknownNode, 2),
             (ErrorKind::NodeAlreadyReplaced, 2),

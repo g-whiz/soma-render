@@ -1,6 +1,7 @@
 import soma.scene;
 
 static const float ROUNDING = 1.0 / 16777216.0;
+static const float OFFSETS_FROM_AN_EDGE = 4.0;
 
 struct ObjectTransform
 {
@@ -30,7 +31,7 @@ float3 magnitudeOfRows(StructuredBuffer<float4> rows, uint index, float3 vector)
         dot(abs(rows[3 * index + 2].xyz), vector));
 }
 
-float safeOffset(SceneData scene, Hit hit, SurfacePoint point)
+public float safeOffset(SceneData scene, Hit hit, SurfacePoint point)
 {
     ObjectTriangle triangle = objectTriangle(scene, hit);
     float3 normal = triangle.normal();
@@ -60,6 +61,24 @@ float safeOffset(SceneData scene, Hit hit, SurfacePoint point)
         height - 8.0 * ROUNDING * dot(slopeWeight, abs(point.geometricNormal));
     float offset = (transformError + directionError + triangleError) / smallestHeight;
     return smallestHeight > 0.0 && isfinite(offset) ? (1.0 + 32.0 * ROUNDING) * offset : 0.0;
+}
+
+public Hit awayFromEdges(SceneData scene, Hit hit, SurfacePoint point)
+{
+    TriangleCorners triangle = triangleCorners(scene, hit);
+    float3 lengths =
+        float3(length(triangle.edges[1]), length(triangle.edges[2]), length(triangle.edges[0]));
+    float area = length(cross(triangle.edges[0], triangle.edges[1]));
+    if (!(area > 0.0))
+        return hit;
+    float distance = OFFSETS_FROM_AN_EDGE * safeOffset(scene, hit, point);
+    float3 least = min(distance * lengths / area, float3(1.0 / 3.0));
+    float3 weights = float3(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
+    if (all(weights >= least))
+        return hit;
+    weights = max(weights, least);
+    hit.barycentrics = weights.yz / (weights.x + weights.y + weights.z);
+    return hit;
 }
 
 public float3 leaveSurface(SceneData scene, Hit hit, SurfacePoint point, bool isTowardsFront)

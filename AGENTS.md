@@ -37,15 +37,13 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. Its module `render` renders the debug channels and the solid, wireframe, and occlusion views with the debug kernel, for the whole image or a region. It translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. Its module `output` writes the result to an EXR file, and a preview of the view or of one channel to a PNG file. Only tests use the albedo tables of the specular lobe.
+As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` has two kernels, which render the whole image or a region. The debug kernel renders the debug channels and the solid, wireframe, and occlusion views. The path tracing kernel renders matte surfaces in RGB or spectral colour, lit by sphere, rectangle, and distant lights and by emitting surfaces. The module `render` translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. The module `output` writes the result to an EXR file, and a preview of the image or of one channel to a PNG file. Only tests use the albedo tables of the specular lobe.
 
-The shaders have the RGB and the spectral colour type, but every render uses RGB, and the material buffer holds no spectral coefficients. `NodeLibrary::check` compiles a node file for the colour type that the caller selects, with `texture_check.slang` in place of the path tracing kernel.
-
-`soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`. Only `soma check` has the options `--color` and `--wavelengths`.
+`soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`.
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
 
-These do not exist: a README, the path tracing kernel, the method `pack` of `IColor`, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, the specular and metal lobes, the dome light, golden images, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 

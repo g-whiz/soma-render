@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-27 |
 | Applies to | All Rust code in this repository, and the agents that write or review it |
 
 ## 1. Scope
@@ -860,6 +860,8 @@ fn refresh(cache: &Mutex<Option<String>>, load: impl Fn() -> String) {
 
 Reason: hidden threads impose the library's concurrency policy on the application, two versions of a crate in one build each get their own statics, and changing the environment while other threads run is unsound on some platforms. [IR-3] [S-10] [S-7] [IR-27]
 
+The one exception is the list of temporary files in the module `temporary` of `soma-render`, which is a `static` of the whole process. The thread that ends the process on a signal runs no destructors, so it needs the list to find the files that values on other threads own.
+
 **CONC-5.** Use `Relaxed` atomics only for counters and flags that guard no other data, use `Release` stores with `Acquire` loads to publish data through a flag or a pointer, and treat `SeqCst` as a reason to re-examine the algorithm. Do not read two atomics as one consistent snapshot.
 
 Reason: `Relaxed` creates no ordering between threads, and `SeqCst` is correct only where some weaker ordering already is. [IR-27]
@@ -1131,7 +1133,7 @@ The identifiers FFI-1 to FFI-13, SYS-1 to SYS-8, and COM-1 to COM-13 are reserve
 | CONC-1 | Each public type's `Send` and `Sync` status is decided, documented, and asserted in a test. |
 | CONC-2 | Lock guards live in their own short-lived binding, never in a `match` or `while let` scrutinee. |
 | CONC-3 | Poisoned locks are recovered or turned into errors on purpose. |
-| CONC-4 | No hidden threads, no library statics, no changes to the process environment. |
+| CONC-4 | No hidden threads, no library statics except the list of temporary files, no changes to the process environment. |
 | CONC-5 | Atomic orderings match their purpose, and `SeqCst` prompts a review. |
 | CONC-6 | A blocking core, async only for external waits, no `Send + 'static` bounds unless spawning. |
 | CONC-7 | Every public `async fn` documents its cancel safety and holds nothing across `.await`. |

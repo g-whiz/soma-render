@@ -21,8 +21,17 @@ uint4 pcg4d(uint4 value)
     return value;
 }
 
+public float4 unitNumbers(uint4 bits)
+{
+    return float4(bits >> 8) * FRACTION_OF_24_BITS;
+}
+
+public uint4 randomBits(uint pixel, uint sample, uint dimension, uint seed)
+{
+    return pcg4d(uint4(pixel, sample, dimension, seed));
+}
+
 public float4 randomNumbers(uint pixel, uint sample, RandomDimension dimension, uint seed)
 {
-    uint4 bits = pcg4d(uint4(pixel, sample, uint(dimension), seed));
-    return float4(bits >> 8) * FRACTION_OF_24_BITS;
+    return unitNumbers(randomBits(pixel, sample, uint(dimension), seed));
 }

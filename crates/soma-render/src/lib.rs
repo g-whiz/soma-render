@@ -4,10 +4,13 @@
 //! graphics processing unit (GPU). The module [`scene`] holds the scene model,
 //! which is the set of types that say what is rendered, and it needs no GPU.
 //! The module [`gpu`] holds the connection to a GPU, [`render`] renders the
-//! image, and [`output`] writes it to a file. The image shows the shape of the
-//! scene, such as its depth or its wireframe, which object each pixel belongs
-//! to, and the parameters of its materials, such as the base colour. It does not
-//! show the lights of the scene or how materials reflect them.
+//! image, and [`output`] writes it to a file.
+//!
+//! The path tracer shows the light that the lamps and the surfaces of the scene
+//! send to each other, where every surface is matte. The debug kernel shows the
+//! shape of the scene, such as its depth or its wireframe, which object each
+//! pixel belongs to, and the parameters of its materials, such as the base
+//! colour. [`render::Kernel`] selects one of them.
 //!
 //! The crate `soma-render-usd` reads a scene from a file, and `soma-render-cli`
 //! has the command-line tool, which is built on both.
@@ -85,8 +88,10 @@ pub mod node;
 pub mod output;
 pub mod render;
 pub mod scene;
+mod temporary;
 
 pub use error::{Error, ErrorKind, Result};
+pub use temporary::remove_temporary_files;
 
 /// The version of this crate, in Semantic Versioning form.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -6,7 +6,7 @@ status: 2
 --- stdout
 --- stderr
 error: invalid value 'depht' for '--aov <NAMES>'
-  [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
+  [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity, invalid, samples, variance]
 
   tip: a similar value exists: 'depth'
 

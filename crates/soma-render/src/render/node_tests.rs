@@ -11,10 +11,13 @@ mod gpu {
     use crate::render::spectrum::{SpectrumRecord, reference};
     use crate::render::testing::{at, camera, connection, context, layer, material, node, scene};
     use crate::render::{
-        Channel, ColorMode, PassStatus, Render, RenderTarget, SolidColoring, View, WavelengthCount,
-        texture_check,
+        CancelToken, Channel, ColorMode, PassStatus, PathTracingSettings, Render, RenderTarget,
+        SolidColoring, View, Warning, WavelengthCount, texture_check,
     };
-    use crate::scene::{CameraId, Input, Interpolation, Mesh, Scene, Value};
+    use crate::scene::{
+        CameraId, Emission, Input, Interpolation, Light, LightShape, Mesh, Normalization, Scene,
+        Transform, Value,
+    };
 
     const STRIPES: &str = include_str!("../gpu/testdata/stripes.slang");
     const BLEND: &str = include_str!("../gpu/testdata/blend.slang");
@@ -24,7 +27,7 @@ mod gpu {
     const TILING: f64 = 3.0;
     const OFFSET: f64 = 0.2;
 
-    fn textured_square() -> (Scene, CameraId) {
+    fn textured_square(base_weight: f32) -> (Scene, CameraId) {
         let points = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let mesh = Mesh::builder(
@@ -45,7 +48,10 @@ mod gpu {
             node(
                 "surface",
                 "ND_open_pbr_surface_surfaceshader",
-                &[("base_color", connection(1, "out"))],
+                &[
+                    ("base_weight", Input::Value(Value::Float(base_weight))),
+                    ("base_color", connection(1, "out")),
+                ],
             ),
             node(
                 "checker",
@@ -87,12 +93,12 @@ mod gpu {
     fn gpu_render_shows_the_node_of_a_file_with_the_inputs_of_the_original() {
         let directory = tempfile::tempdir().unwrap();
         let nodes = library(&directory, STRIPES);
-        let (scene, camera) = textured_square();
+        let (scene, camera) = textured_square(1.0);
         let mut target = target(camera, View::Channel(Channel::BaseColor));
         target.aovs = vec![Channel::Uv];
         let context = context();
         let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
-        while render.render_pass().unwrap() != PassStatus::Finished {}
+        while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
         let image = render.read_image().unwrap();
 
         let mut counts = [0, 0];
@@ -114,21 +120,168 @@ mod gpu {
         assert!(counts.iter().all(|&count| count > 500), "{counts:?}");
     }
 
+    fn lit_square(base_weight: f32) -> (Scene, CameraId) {
+        let (mut scene, camera) = textured_square(base_weight);
+        let mut edit = scene.edit();
+        edit.add_light(Light {
+            name: "sun".into(),
+            transform: Transform::new(at([0.0; 3])).unwrap(),
+            shape: LightShape::Distant { angle_degrees: 0.0 },
+            emission: Emission {
+                color: Rgb {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                },
+                scale: std::f32::consts::PI,
+                temperature_kelvin: None,
+                normalization: Normalization::None,
+            },
+        })
+        .unwrap();
+        edit.commit().unwrap();
+        (scene, camera)
+    }
+
+    #[test]
+    fn gpu_path_tracer_lights_the_node_of_a_file() {
+        const BASE_WEIGHT: f32 = 0.5;
+
+        let directory = tempfile::tempdir().unwrap();
+        let nodes = library(&directory, STRIPES);
+        let (scene, camera) = lit_square(BASE_WEIGHT);
+        let mut target = target(camera, View::default());
+        target.kernel = PathTracingSettings {
+            color: ColorMode::Rgb,
+            max_depth: 1,
+        }
+        .into();
+        target.sampling.samples = NonZeroU32::MIN;
+        let context = context();
+        let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
+        while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
+        let pixels = render.read_image().unwrap().colors.unwrap().pixels;
+
+        let is_lit = |pixel: &[u32; 4], color: [f32; 3]| {
+            pixel
+                .iter()
+                .zip(color)
+                .all(|(bits, value)| (f32::from_bits(*bits) - BASE_WEIGHT * value).abs() < 1.0e-6)
+        };
+        let counts = [COLOR1, COLOR2]
+            .map(|color| pixels.iter().filter(|pixel| is_lit(pixel, color)).count());
+        println!("{counts:?} pixels of each colour");
+        assert!(counts.iter().all(|&count| count > 500), "{counts:?}");
+        assert_eq!(counts[0] + counts[1], pixels.len());
+    }
+
+    #[test]
+    fn gpu_path_tracer_keeps_its_lobe_when_a_node_file_exports_another_one() {
+        const BLACK: &str = "import soma.bsdf;
+
+struct Black<C : IColor> : ISurfaceBsdf<C>
+{
+    static This fromBaseColor(C baseColor) { return {}; }
+    C evaluate(float3 outgoing, float3 incoming) { return C.constant(0.0); }
+    C pdf(float3 outgoing, float3 incoming) { return C.constant(1.0); }
+    BsdfSample<C> sample(float3 outgoing, float4 random) { return {}; }
+}
+
+export struct SceneBsdf : ISurfaceBsdf<SceneColor> = Black<SceneColor>;
+";
+
+        let directory = tempfile::tempdir().unwrap();
+        let (scene, camera) = lit_square(1.0);
+        let context = context();
+        for color in [ColorMode::Rgb, ColorMode::default()] {
+            let mut target = target(camera, View::default());
+            target.kernel = PathTracingSettings {
+                color,
+                max_depth: 1,
+            }
+            .into();
+            let pixels = |text: &str| {
+                let nodes = library(&directory, text);
+                let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
+                while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
+                render.read_image().unwrap().colors.unwrap().pixels
+            };
+            let expected = pixels(STRIPES);
+            assert!(expected.iter().all(|pixel| pixel[..3] != [0; 3]));
+
+            let chosen = color.shader_type();
+            for color_choice in [
+                format!("extern struct SceneColor : IColor = {chosen};"),
+                format!("import soma.path;\nexport struct SceneColor : IColor = {chosen};"),
+            ] {
+                let image = pixels(&format!("{STRIPES}{BLACK}{color_choice}\n"));
+                assert!(image == expected, "{color:?}, {color_choice}");
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_invalid_samples_are_black_and_counted() {
+        let directory = tempfile::tempdir().unwrap();
+        let context = context();
+        let broken = STRIPES.replace(
+            "return C.evaluate(inputs.color1, domain);",
+            "uint invalid[3] = { 0x7FC00000, 0x7F800000, 0x74800000 };\n\
+             return C.constant(asfloat(invalid[int(6.0 * frac(position))]));",
+        );
+        assert_ne!(broken, STRIPES);
+        let nodes = library(&directory, &broken);
+        let (scene, camera) = lit_square(1.0);
+        let coloring = SolidColoring::Texture;
+        let mut target = target(camera, View::Solid { coloring });
+        let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
+        while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
+        let [Warning::InvalidSamples { count: of_view }] = *render.warnings() else {
+            panic!("{:?}", render.warnings());
+        };
+        assert!(of_view > 1000, "{of_view}");
+
+        target.kernel = PathTracingSettings::default().into();
+        target.aovs = vec![Channel::Invalid, Channel::Samples];
+        let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
+        render.render_pass(&CancelToken::new()).unwrap();
+        let [Warning::InvalidSamples { count: first }] = *render.warnings() else {
+            panic!("{:?}", render.warnings());
+        };
+        render.render_pass(&CancelToken::new()).unwrap();
+        let image = render.read_image().unwrap();
+        let invalid = layer(&image, Channel::Invalid);
+        let total: u64 = invalid.iter().map(|pixel| u64::from(pixel[0])).sum();
+        assert_eq!(
+            render.warnings(),
+            [Warning::InvalidSamples { count: total }]
+        );
+        assert!(first > 500 && total > first, "{first} and {total}");
+        let samples = layer(&image, Channel::Samples);
+        assert!(samples.iter().all(|pixel| pixel[0] == 2));
+        let colors = image.colors.as_ref().unwrap();
+        for (&[red, green, blue, _], invalid) in colors.pixels.iter().zip(invalid) {
+            let color = [red, green, blue].map(f32::from_bits);
+            assert!(color.iter().all(|value| value.is_finite()));
+            assert_eq!(invalid[0] == 2, [red, green, blue] == [0; 3]);
+        }
+    }
+
     #[test]
     fn gpu_render_keeps_the_node_when_the_file_changes_between_two_passes() {
         let directory = tempfile::tempdir().unwrap();
         let nodes = library(&directory, STRIPES);
-        let (scene, camera) = textured_square();
+        let (scene, camera) = textured_square(1.0);
         let view = View::Solid {
             coloring: SolidColoring::Texture,
         };
         let context = context();
         let target = target(camera, view);
         let mut render = Render::new(&context, &scene, &target, &nodes).unwrap();
-        render.render_pass().unwrap();
+        render.render_pass(&CancelToken::new()).unwrap();
         library(&directory, "nothing");
         assert_eq!(
-            render.render_pass().unwrap(),
+            render.render_pass(&CancelToken::new()).unwrap(),
             PassStatus::Added { samples: 2 }
         );
         let error = Render::new(&context, &scene, &target, &nodes).unwrap_err();
@@ -136,7 +289,7 @@ mod gpu {
     }
 
     fn base_color(render: &mut Render<'_>) -> Vec<[u32; 4]> {
-        while render.render_pass().unwrap() != PassStatus::Finished {}
+        while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
         layer(&render.read_image().unwrap(), Channel::BaseColor).to_vec()
     }
 
@@ -144,7 +297,7 @@ mod gpu {
     fn gpu_render_uses_the_file_that_it_checked_when_the_file_changes_before_the_first_pass() {
         let directory = tempfile::tempdir().unwrap();
         let nodes = library(&directory, STRIPES);
-        let (scene, camera) = textured_square();
+        let (scene, camera) = textured_square(1.0);
         let context = context();
         let target = target(camera, View::Channel(Channel::BaseColor));
         let expected = base_color(&mut Render::new(&context, &scene, &target, &nodes).unwrap());
@@ -166,7 +319,7 @@ mod gpu {
     #[test]
     fn gpu_render_new_reports_mistakes_as_the_check_does() {
         let directory = tempfile::tempdir().unwrap();
-        let (scene, camera) = textured_square();
+        let (scene, camera) = textured_square(1.0);
         let context = context();
         let target = target(camera, View::Channel(Channel::BaseColor));
         let recursive = STRIPES.replace(

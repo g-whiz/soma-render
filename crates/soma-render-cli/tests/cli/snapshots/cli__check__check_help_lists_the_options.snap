@@ -4,9 +4,9 @@ expression: "transcript(&soma(&[\"check\", \"--help\"]).output().unwrap())"
 ---
 status: 0
 --- stdout
-Read a scene, translate its materials, and compile the shaders with the node files, without a GPU
+Read a scene, translate its materials and lights, and compile the shaders with the node files, without a GPU
 
-It does not check the cameras, the lights, or whether a GPU accepts the shaders.
+It does not check the cameras or whether a GPU accepts the shaders.
 
 Usage: soma check [OPTIONS] <SCENE>
 
@@ -30,8 +30,11 @@ Options:
       --asset-root <DIR>
           Another directory from which the scene can open files, which can be repeated
 
+      --kernel <NAME>
+          What makes the image, which is `path` for the path tracer or `debug` for a view that shows one property of the scene [default: path]
+
       --color <TYPE>
-          The type that carries light in the shaders to compile, which is `rgb` or `spectral`. With `rgb`, the check covers only what the views of `soma render` use [default: spectral]
+          The type that carries light in the path tracer, which is `rgb` or `spectral` [default: spectral]
 
       --wavelengths <N>
           The number of wavelengths that a sample carries together, from 1 to 8 [default: 4]

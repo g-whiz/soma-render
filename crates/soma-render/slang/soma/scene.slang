@@ -1,4 +1,5 @@
 import soma.color;
+import soma.constants;
 
 public struct SceneData
 {
@@ -285,7 +286,7 @@ public TriangleCorners triangleCorners(SceneData scene, Hit hit)
     return triangle;
 }
 
-static const uint MATERIAL_ELEMENTS = 6;
+static const uint MATERIAL_ELEMENTS = 10;
 
 public struct Material
 {
@@ -303,11 +304,11 @@ public struct Material
     public bool hasTexture;
 }
 
-SpectrumRecord spectrumOf(float3 rgb)
+SpectrumRecord spectrumOf(float4 coefficients, float3 rgb, float illuminant)
 {
     SpectrumRecord spectrum;
-    spectrum.coefficients = float4(0.0);
-    spectrum.rgb = float4(rgb, 0.0);
+    spectrum.coefficients = coefficients;
+    spectrum.rgb = float4(rgb, illuminant);
     return spectrum;
 }
 
@@ -321,11 +322,12 @@ public Material loadMaterial(SceneData scene, uint materialSlot)
     float4 placement = scene.materials[first + 5];
 
     Material material;
-    material.baseColor = spectrumOf(base.xyz);
+    material.baseColor = spectrumOf(scene.materials[first + 6], base.xyz, NO_ILLUMINANT);
     material.baseWeight = base.w;
-    material.secondBaseColor = spectrumOf(second.xyz);
+    material.secondBaseColor = spectrumOf(scene.materials[first + 7], second.xyz, NO_ILLUMINANT);
     material.metalness = second.w;
-    material.emissionColor = spectrumOf(emission.xyz);
+    material.emissionColor =
+        spectrumOf(scene.materials[first + 9], emission.xyz, DAYLIGHT_ILLUMINANT);
     material.emissionLuminance = emission.w;
     material.roughness = surface.x;
     material.ior = surface.y;

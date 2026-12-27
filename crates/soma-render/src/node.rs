@@ -23,8 +23,8 @@
 //! }
 //! ```
 //!
-//! The type `C` carries light, and [`ColorMode`] selects it. A file can mix
-//! colours with `first.plus(second)`, `first.times(second)`,
+//! The type `C` carries light, and [`ColorMode`](crate::render::ColorMode)
+//! selects it. A file can mix colours with `first.plus(second)`, `first.times(second)`,
 //! `first.dividedBy(second)`, and `first.scaled(number)`, and
 //! `C.constant(number)` is a grey.
 //!
@@ -33,7 +33,8 @@
 //! `C.evaluateReflectance(spectrum, domain)` gives the colour of a surface with
 //! that reflectance, which is white when the spectrum is 1 everywhere.
 //! `C.evaluateEmission(spectrum, domain)` gives the colour of a light with that
-//! spectrum. With [`ColorMode::Rgb`], each call evaluates the spectrum at 95
+//! spectrum. With
+//! [`ColorMode::Rgb`](crate::render::ColorMode::Rgb), each call evaluates the spectrum at 95
 //! wavelengths.
 //!
 //! # Safety of the code in a node file
@@ -50,7 +51,7 @@
 use std::path::Path;
 
 use crate::gpu::kernel::{self, ShaderFiles};
-use crate::render::{ColorMode, DEBUG, texture_check};
+use crate::render::{DEBUG, Kernel, path};
 use crate::{Error, ErrorKind, Result};
 
 const USE: &str = "use a node file";
@@ -60,7 +61,7 @@ pub(crate) const CHECKERBOARD: &str = "ND_checkerboard_color3";
 pub(crate) const LINK_TIME_TYPE: &str = "SceneTexture";
 pub(crate) const LINK_TIME_COLOR: &str = "SceneColor";
 
-const RESERVED_TYPE_NAMES: [&str; 3] = ["ITexture", LINK_TIME_COLOR, LINK_TIME_TYPE];
+const RESERVED_TYPE_NAMES: [&str; 4] = ["ITexture", "SceneBsdf", LINK_TIME_COLOR, LINK_TIME_TYPE];
 
 /// The nodes that files of the user replace.
 ///
@@ -73,12 +74,12 @@ const RESERVED_TYPE_NAMES: [&str; 3] = ["ITexture", LINK_TIME_COLOR, LINK_TIME_T
 ///
 /// ```no_run
 /// use soma_render::node::{NodeFile, NodeLibrary};
-/// use soma_render::render::ColorMode;
+/// use soma_render::render::PathTracingSettings;
 ///
 /// let mut nodes = NodeLibrary::new();
 /// let stripes = NodeFile::new("/tmp/nodes/stripes.slang", "Stripes")?;
 /// nodes.replace("ND_checkerboard_color3", stripes)?;
-/// nodes.check(ColorMode::default())?;
+/// nodes.check(PathTracingSettings::default().into())?;
 /// # Ok::<(), soma_render::Error>(())
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -142,9 +143,12 @@ impl NodeLibrary {
     /// program that renders does not need this call.
     ///
     /// The type that carries light in a shader is fixed when the shader is
-    /// compiled, and `color` selects it. A file can compile with one of these
-    /// types and not with another. The views always use [`ColorMode::Rgb`], and
-    /// the check compiles them too, whatever `color` is.
+    /// compiled, and the [`ColorMode`](crate::render::ColorMode) in the settings
+    /// of the path tracer selects it. A file can compile with one of these types
+    /// and not with another. The debug kernel always uses
+    /// [`ColorMode::Rgb`](crate::render::ColorMode::Rgb). An image of the path
+    /// tracer can have channels that the debug kernel fills, so the check
+    /// compiles the debug kernel for both.
     ///
     /// The check takes seconds. A driver can still refuse a shader that compiles
     /// here. The check assumes only the features that every supported GPU has, so
@@ -166,14 +170,20 @@ impl NodeLibrary {
     ///   value. The text gives the line of a mistake in the file. The kind is
     ///   also this one when Slang would load a compiled module, which is a file
     ///   that ends in `.slang-module`, in place of the file or of one that it
-    ///   imports, because the compiled module can be out of date.
+    ///   imports, because the compiled module can be out of date. It is also
+    ///   this one when the file imports a file of the user from a directory
+    ///   named `soma`, such as with `import soma.noise`, because those names
+    ///   belong to the renderer.
     /// - [`ErrorKind::TemporaryFiles`] when the shaders cannot be written to a
     ///   temporary directory.
     /// - [`ErrorKind::Shader`] when a shader does not compile without a file of
     ///   the user, which is a defect of this crate, when the shader compiler
     ///   does not start, or when it does not list the files that it read.
-    pub fn check(&self, color: ColorMode) -> Result<()> {
-        let kernels = [DEBUG, texture_check(color)];
+    pub fn check(&self, kernel: Kernel) -> Result<()> {
+        let kernels = match kernel {
+            Kernel::Debug(_) => vec![DEBUG],
+            Kernel::PathTracing(settings) => vec![DEBUG, path(settings.color)],
+        };
         kernel::check(&ShaderFiles::new()?, &kernels, self.texture())
     }
 
@@ -209,7 +219,7 @@ impl NodeFile {
     /// cases:
     ///
     /// - The type name is not one identifier of ASCII letters, digits, and
-    ///   underscores, or it is `ITexture`, `SceneColor`, or
+    ///   underscores, or it is `ITexture`, `SceneBsdf`, `SceneColor`, or
     ///   `SceneTexture`.
     /// - The path is empty, is not UTF-8, or contains a quotation mark, a
     ///   backslash, or a control character.
@@ -344,7 +354,7 @@ mod tests {
 
     #[test]
     fn new_rejects_type_names_of_the_renderer() {
-        for name in ["ITexture", "SceneColor", "SceneTexture"] {
+        for name in ["ITexture", "SceneBsdf", "SceneColor", "SceneTexture"] {
             let error = NodeFile::new(Path::new("/tmp/stripes.slang"), name).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidNode, "{name}");
         }

@@ -32,6 +32,7 @@ struct ProbeInputs
 struct ProbeOutputs
 {
     RWStructuredBuffer<float4> results;
+    RWStructuredBuffer<float4> stored;
 }
 
 ParameterBlock<ProbeInputs> inputs;
@@ -77,6 +78,25 @@ void combine(uint3 thread : SV_DispatchThreadID)
     write(start + 4, SceneColor.constant(0.75), domain);
     write(start + 5, first.keepHero(), domain);
     outputs.results[start + 6] = float4(first.hero(), first.mean(), first.keepHero().mean(), 0.0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void store(uint3 thread : SV_DispatchThreadID)
+{
+    SceneColor.Domain domain = SceneColor.sampleDomain(inputs.numbers[thread.x]);
+    SceneColor.evaluate(inputs.first, domain).store(outputs.stored, thread.x);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void load(uint3 thread : SV_DispatchThreadID)
+{
+    SceneColor.Domain domain = SceneColor.sampleDomain(inputs.numbers[thread.x]);
+    SceneColor original = SceneColor.evaluate(inputs.first, domain);
+    SceneColor loaded = SceneColor.load(outputs.stored, thread.x);
+    outputs.results[2 * thread.x] = float4(SceneColor.toWorkingRgb(original, domain), original.largest());
+    outputs.results[2 * thread.x + 1] = float4(SceneColor.toWorkingRgb(loaded, domain), loaded.largest());
 }
 
 [shader("compute")]
@@ -152,17 +172,33 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
             &self,
             color: ColorMode,
             entry_point: &str,
-            [first, second]: [SpectrumRecord; 2],
+            records: [SpectrumRecord; 2],
             numbers: &[f32],
             table: &[f32],
         ) -> Vec<[f64; 4]> {
             let device = self.context.device();
             let outputs_for_each = if entry_point == "combine" { 7 } else { 1 };
-            let numbers_buffer = Buffer::from_slice(device, numbers).unwrap();
             let table = Buffer::from_slice(device, table).unwrap();
-            let results =
-                Buffer::<[f32; 4]>::zeroed(device, numbers.len() * outputs_for_each).unwrap();
-            self.module(color)
+            let results = Buffer::zeroed(device, numbers.len() * outputs_for_each).unwrap();
+            let stored = Buffer::zeroed(device, 1).unwrap();
+            let module = self.module(color);
+            let buffers = [&results, &stored];
+            self.dispatch(&module, entry_point, records, numbers, &table, buffers);
+            let results = results.read().unwrap();
+            results.iter().map(|it| it.map(f64::from)).collect()
+        }
+
+        fn dispatch(
+            &self,
+            module: &Module,
+            entry_point: &str,
+            [first, second]: [SpectrumRecord; 2],
+            numbers: &[f32],
+            table: &Buffer<f32>,
+            [results, stored]: [&Buffer<[f32; 4]>; 2],
+        ) {
+            let numbers_buffer = Buffer::from_slice(self.context.device(), numbers).unwrap();
+            module
                 .kernel(entry_point)
                 .unwrap()
                 .call()
@@ -171,12 +207,11 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
                 .set("inputs.second.coefficients", second.coefficients)
                 .set("inputs.second.rgb", second.rgb)
                 .bind("inputs.numbers", &numbers_buffer)
-                .bind("inputs.table", &table)
-                .bind("outputs.results", &results)
+                .bind("inputs.table", table)
+                .bind("outputs.results", results)
+                .bind("outputs.stored", stored)
                 .dispatch([u32::try_from(numbers.len()).unwrap(), 1, 1])
                 .unwrap();
-            let results = results.read().unwrap();
-            results.iter().map(|it| it.map(f64::from)).collect()
         }
 
         fn mean(&self, color: ColorMode, records: [SpectrumRecord; 2]) -> [f64; 3] {
@@ -616,6 +651,42 @@ void emitWithTemperature(uint3 thread : SV_DispatchThreadID)
             largest.add(error, || format!("RGB {expected:?}"));
         }
         largest.check();
+    }
+
+    #[test]
+    fn gpu_colours_survive_a_buffer_in_the_smallest_number_of_elements() {
+        let probe = Probe::new();
+        let device = probe.context.device();
+        let numbers = random_numbers(200);
+        let table = Buffer::from_slice(device, &[0.0]).unwrap();
+        let counts = (1..=LARGEST_COUNT).map(|count| (spectral(count), count));
+        let modes = std::iter::once((ColorMode::Rgb, 3)).chain(counts);
+        let colors = [[0.8, 0.3, 0.1], [0.1, 0.8, 0.3], [0.3, 0.1, 0.8]];
+        for ((mode, count), rgb) in modes.flat_map(|mode| colors.map(|rgb| (mode, rgb))) {
+            let records = [reflectance(rgb); 2];
+            let elements = usize::try_from(count.div_ceil(4)).unwrap();
+            let stored = Buffer::<[f32; 4]>::zeroed(device, elements * numbers.len()).unwrap();
+            let results = Buffer::<[f32; 4]>::zeroed(device, 2 * numbers.len()).unwrap();
+            let module = probe.module(mode);
+            for entry_point in ["store", "load"] {
+                let buffers = [&results, &stored];
+                probe.dispatch(&module, entry_point, records, &numbers, &table, buffers);
+            }
+            let results = results.read().unwrap();
+            for (pair, &number) in results.as_chunks::<2>().0.iter().zip(&numbers) {
+                let [original, loaded] = pair.map(|it| it.map(f32::to_bits));
+                assert_eq!(original, loaded, "{mode}, {number}");
+                let values = (0..count).map(|index| match mode {
+                    ColorMode::Rgb => f64::from(rgb[usize::try_from(index).unwrap()]),
+                    ColorMode::Spectral { .. } => {
+                        sigmoid(records[0], wavelength(count, number.into(), index))
+                    }
+                });
+                let largest = values.fold(0.0, f64::max);
+                let error = (f64::from(pair[0][3]) - largest).abs();
+                assert!(error < 1.0e-5, "{mode}, {number}: {error:e}");
+            }
+        }
     }
 
     #[test]

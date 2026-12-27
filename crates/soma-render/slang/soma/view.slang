@@ -1,4 +1,5 @@
 import soma.camera;
+import soma.direction;
 import soma.film;
 import soma.material;
 import soma.offset;
@@ -7,7 +8,6 @@ import soma.scene;
 import soma.texture;
 import soma.tracer;
 
-static const float TWO_PI = 6.28318530717958647692;
 static const float HALF_LINE_WIDTH = 0.5;
 static const float LINE_SHADE = 0.15;
 static const float3 COLOR_WITHOUT_IDENTIFIER = float3(0.8);
@@ -64,7 +64,7 @@ float3 solidColor<T : ITexture>(ViewSettings settings, SceneData scene, SurfaceP
     case SolidColoring.Random:
         return colorOfIdentifier(settings, point.instance);
     default:
-        return baseColor<T>(loadMaterial(scene, point.materialSlot), point);
+        return baseColorAsRgb<T>(loadMaterial(scene, point.materialSlot), point);
     }
 }
 
@@ -97,26 +97,13 @@ bool isOnEdge(PinholeCamera camera, float2 filmPosition, TriangleCorners triangl
     return false;
 }
 
-float3 directionAround(float3 normal, float2 random)
-{
-    float side = normal.z < 0.0 ? -1.0 : 1.0;
-    float a = -1.0 / (side + normal.z);
-    float b = normal.x * normal.y * a;
-    float3 across = float3(1.0 + side * normal.x * normal.x * a, side * b, -side * normal.x);
-    float3 along = float3(b, side + normal.y * normal.y * a, -normal.y);
-    float radius = sqrt(random.x);
-    float angle = TWO_PI * random.y;
-    return normalize(
-        radius * cos(angle) * across + radius * sin(angle) * along + sqrt(1.0 - random.x) * normal);
-}
-
 float visibility(SceneData scene, Hit hit, SurfacePoint point, float distance, float2 random)
 {
     if (all(point.shadingNormal == 0.0))
         return 1.0;
     Ray ray;
     ray.origin = leaveSurface(scene, hit, point, point.isFront);
-    ray.direction = directionAround(point.shadingNormal, random);
+    ray.direction = toWorld(point.shadingNormal, directionWithCosine(random));
     ray.nearest = 0.0;
     ray.farthest = distance;
     return isOccludedAfterLeaving(scene, ray) ? 0.0 : 1.0;

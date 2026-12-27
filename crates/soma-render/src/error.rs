@@ -45,6 +45,8 @@ pub enum ErrorKind {
     /// A material has a node, an input, or a connection that the renderer does
     /// not support.
     UnsupportedMaterial,
+    /// A light has a shape that the renderer does not support.
+    UnsupportedLight,
     /// The renderer cannot write its Slang files to a temporary directory.
     TemporaryFiles,
     /// The path, the type name, or the code of a Slang file from a user is

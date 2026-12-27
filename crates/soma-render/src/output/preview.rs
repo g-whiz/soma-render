@@ -14,6 +14,13 @@ pub(super) fn rgb_bytes(channel: Channel, pixels: &[[u32; 4]]) -> Vec<u8> {
             let count = channel.components().len();
             rgb_from_range(pixels, count, finite_range(pixels, count))
         }
+        Values::Count => {
+            let values = || pixels.iter().map(|&[count, ..]| f64::from(count));
+            let low = values().reduce(f64::min).unwrap_or_default();
+            let high = values().reduce(f64::max).unwrap_or_default();
+            let byte = |value| [to_byte((value - low) / (high - low)); 3];
+            values().flat_map(byte).collect()
+        }
     }
 }
 
@@ -105,6 +112,14 @@ mod tests {
 
         let pixels = [pixel([-f32::MAX, 0.0, f32::MAX])];
         assert_eq!(rgb_bytes(Channel::Position, &pixels), [0, 128, 255]);
+    }
+
+    #[test]
+    fn rgb_bytes_maps_counts_from_the_smallest_to_the_largest() {
+        let pixels = [[1, 9, 9, 9], [3, 9, 9, 9], [2, 9, 9, 9]];
+        let grey = [0, 0, 0, 255, 255, 255, 128, 128, 128];
+        assert_eq!(rgb_bytes(Channel::Invalid, &pixels), grey);
+        assert_eq!(rgb_bytes(Channel::Samples, &pixels[..1]), [0; 3]);
     }
 
     #[test]

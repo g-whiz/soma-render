@@ -56,18 +56,50 @@ public Hit closestHit(SceneData scene, Ray ray)
 static const uint LARGEST_FALSE_HIT_COUNT = 8;
 static const float SMALLEST_DISTANCE = 1.17549435e-38;
 
+public Hit closestHitAfterLeaving(SceneData scene, Ray ray)
+{
+    for (uint count = 0; count < LARGEST_FALSE_HIT_COUNT; count++)
+    {
+        Hit hit = closestHit(scene, ray);
+        if (!hit.isFound || movesTowards(scene, hit, ray.origin, ray.direction))
+            return hit;
+        ray.nearest = max(asfloat(asuint(hit.distance) + 1), SMALLEST_DISTANCE);
+    }
+    Hit none = {};
+    return none;
+}
+
 public bool isOccludedAfterLeaving(SceneData scene, Ray ray)
 {
     Hit hit = firstHit<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>(scene, ray);
     if (!hit.isFound || movesTowards(scene, hit, ray.origin, ray.direction))
         return hit.isFound;
+    return closestHitAfterLeaving(scene, ray).isFound;
+}
 
-    for (uint count = 0; count < LARGEST_FALSE_HIT_COUNT; count++)
+public interface ITracer
+{
+    Hit closest(Ray ray);
+    Hit closestAfterLeaving(Ray ray);
+    bool isOccludedAfterLeaving(Ray ray);
+}
+
+public struct RayQueryTracer : ITracer
+{
+    public SceneData scene;
+
+    public Hit closest(Ray ray)
     {
-        hit = closestHit(scene, ray);
-        if (!hit.isFound || movesTowards(scene, hit, ray.origin, ray.direction))
-            return hit.isFound;
-        ray.nearest = max(asfloat(asuint(hit.distance) + 1), SMALLEST_DISTANCE);
+        return closestHit(scene, ray);
     }
-    return false;
+
+    public Hit closestAfterLeaving(Ray ray)
+    {
+        return closestHitAfterLeaving(scene, ray);
+    }
+
+    public bool isOccludedAfterLeaving(Ray ray)
+    {
+        return ::isOccludedAfterLeaving(scene, ray);
+    }
 }

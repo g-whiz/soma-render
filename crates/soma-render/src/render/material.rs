@@ -2,61 +2,105 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::discriminant;
 
+use super::problems::{ProblemList, Short};
+use super::spectrum::SpectrumRecord;
 use super::upload::{check_size, checked_u32, visible_materials};
+use super::view::Kernel;
 use crate::math::{Rgb, Vec2, Vec3};
 use crate::node::CHECKERBOARD;
 use crate::scene::{Input, Material, Node, OutputRef, Scene, Value};
-use crate::{Error, ErrorKind, Result};
+use crate::{ErrorKind, Result};
 
 const TRANSLATE: &str = "translate the materials of the scene";
 
 const OPEN_PBR: &str = "ND_open_pbr_surface_surfaceshader";
 const PREVIEW_SURFACE: &str = "UsdPreviewSurface";
 
-const MAX_PROBLEMS: usize = 100;
-const MAX_QUOTED_BYTES: usize = 1024;
+const LARGEST_LIGHT: f32 = f32::MAX / 2.0;
 
-type Record = [[f32; 4]; 6];
+type Record = [[f32; 4]; 10];
+type Coefficients = [[f32; 4]; 4];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MaterialUse {
+    Show,
+    Light,
+}
 
 #[derive(Debug, Default)]
 pub(super) struct MaterialTable {
     pub(super) indices: Vec<u32>,
     pub(super) records: Vec<Record>,
+    pub(super) emits_light: bool,
 }
 
 impl MaterialTable {
-    pub(super) fn new(scene: &Scene, instance_materials: &[u32]) -> Result<Self> {
+    pub(super) fn new(
+        scene: &Scene,
+        instance_materials: &[u32],
+        purpose: MaterialUse,
+    ) -> Result<Self> {
         let used: HashSet<u32> = instance_materials.iter().copied().collect();
         check_size("materials", used.len() + 1, size_of::<Record>())?;
-        let mut records = vec![OpenPbr::default().to_record()];
+        let mut surfaces = vec![OpenPbr::default()];
         let mut index_of = HashMap::from([(0, 0)]);
         let mut problems = Problems::default();
         for (id, material) in scene.materials() {
             let id = id.get().get();
             if used.contains(&id) {
-                index_of.insert(id, checked_u32(records.len()));
-                records.push(translate(material, &mut problems).to_record());
+                index_of.insert(id, checked_u32(surfaces.len()));
+                let surface = translate(material, &mut problems);
+                if !surface.has_finite_emission() {
+                    problems.out_of_range.add(format_args!(
+                        "material {:?}: the product of the brightness and the colour of its emission is too large for the renderer",
+                        Short(&material.name)
+                    ));
+                }
+                surfaces.push(surface);
             }
         }
-        problems.check()?;
+        if purpose == MaterialUse::Light {
+            problems.unsupported.append(problems.unsupported_by_light);
+        }
+        problems.unsupported.check(
+            ErrorKind::UnsupportedMaterial,
+            TRANSLATE,
+            "the renderer does not support a part of them",
+        )?;
+        if purpose == MaterialUse::Light {
+            problems.out_of_range.check(
+                ErrorKind::InvalidValue,
+                TRANSLATE,
+                "a surface cannot reflect more light than it receives, or emit less than none or more than single precision holds",
+            )?;
+        }
+        let to_record = |surface: &OpenPbr| match purpose {
+            MaterialUse::Show => Ok(surface.to_record(Coefficients::default())),
+            MaterialUse::Light => Ok(surface.to_record(surface.coefficients()?)),
+        };
         Ok(Self {
+            emits_light: surfaces.iter().any(OpenPbr::emits_light),
             indices: instance_materials.iter().map(|id| index_of[id]).collect(),
-            records,
+            records: surfaces.iter().map(to_record).collect::<Result<_>>()?,
         })
     }
 }
 
 /// Checks that the renderer supports the materials of a scene.
 ///
-/// Use it to find every unsupported part of a scene without a GPU.
-/// [`Render::new`](super::Render::new) reports the same problems, but only when
-/// the image shows a parameter of a material. This function checks every
-/// material of a visible instance, whatever an image would show.
+/// Use it to find every problem of a scene without a GPU. It checks every
+/// material of a visible instance with the rules of `kernel`.
+///
+/// The path tracer also rejects a value outside its range, but the debug kernel
+/// accepts it, so that a view can show the mistake. The settings of `kernel` do
+/// not matter, so with the debug kernel this check is stricter than
+/// [`Render::new`](super::Render::new), which reads the materials only for a view
+/// or a channel that shows them.
 ///
 /// # Examples
 ///
 /// ```
-/// use soma_render::render::check_materials;
+/// use soma_render::render::{PathTracingSettings, check_materials};
 /// # use soma_render::scene::{Scene, SceneMetadata, UpAxis};
 /// # let scene = Scene::new(SceneMetadata {
 /// #     up_axis: UpAxis::Y,
@@ -65,65 +109,35 @@ impl MaterialTable {
 /// #     time_range: None,
 /// # })?;
 ///
-/// check_materials(&scene)?;
+/// check_materials(&scene, PathTracingSettings::default().into())?;
 /// # Ok::<(), soma_render::Error>(())
 /// ```
 ///
 /// # Errors
 ///
-/// Returns an [`Error`] of the kind [`ErrorKind::UnsupportedMaterial`] when a
-/// material has a part that the renderer does not support. The text of the error
-/// lists the first 100 such parts and the number of the others. The kind is
-/// [`ErrorKind::SceneTooLarge`] when the materials do not fit in a buffer of a
-/// GPU.
-pub fn check_materials(scene: &Scene) -> Result<()> {
-    MaterialTable::new(scene, &visible_materials(scene)).map(drop)
+/// Returns an [`Error`](crate::Error) of the kind [`ErrorKind::UnsupportedMaterial`] when a
+/// material has a part that the renderer does not support, which for the path
+/// tracer includes an opacity and a refractive index below 1. The text of the
+/// error lists the first 100 such parts and the number of the others.
+///
+/// For the path tracer, the kind is [`ErrorKind::InvalidValue`], with the same
+/// kind of list, when a surface would reflect more light than it receives, as
+/// with a base colour above 1, emit less than none, or emit more than an
+/// [`f32`] can hold. The kind is [`ErrorKind::SceneTooLarge`] when the materials do
+/// not fit in a buffer of a GPU.
+pub fn check_materials(scene: &Scene, kernel: Kernel) -> Result<()> {
+    let purpose = match kernel {
+        Kernel::PathTracing(_) => MaterialUse::Light,
+        Kernel::Debug(_) => MaterialUse::Show,
+    };
+    MaterialTable::new(scene, &visible_materials(scene), purpose).map(drop)
 }
 
 #[derive(Default)]
 struct Problems {
-    listed: Vec<String>,
-    omitted: usize,
-}
-
-impl Problems {
-    fn add(&mut self, problem: fmt::Arguments<'_>) {
-        if self.listed.len() < MAX_PROBLEMS {
-            self.listed.push(problem.to_string());
-        } else {
-            self.omitted += 1;
-        }
-    }
-
-    fn check(&self) -> Result<()> {
-        if self.listed.is_empty() {
-            return Ok(());
-        }
-        let omitted = (self.omitted > 0).then(|| format!("and {} more", self.omitted));
-        let lines: Vec<&str> = std::iter::once("the renderer does not support a part of them")
-            .chain(self.listed.iter().map(String::as_str))
-            .chain(omitted.as_deref())
-            .collect();
-        Err(Error::new(
-            ErrorKind::UnsupportedMaterial,
-            TRANSLATE,
-            lines.join("\n  "),
-        ))
-    }
-}
-
-struct Short<'a>(&'a str);
-
-impl fmt::Debug for Short<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(text) = self;
-        let kept = &text[..text.floor_char_boundary(MAX_QUOTED_BYTES)];
-        write!(f, "{kept:?}")?;
-        if kept.len() < text.len() {
-            write!(f, "... ({} bytes)", text.len())?;
-        }
-        Ok(())
-    }
+    unsupported: ProblemList,
+    out_of_range: ProblemList,
+    unsupported_by_light: ProblemList,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,7 +196,35 @@ impl OpenPbr {
         }
     }
 
-    fn to_record(&self) -> Record {
+    fn emits_light(&self) -> bool {
+        let Rgb { r, g, b } = self.emission_color;
+        self.emission_luminance > 0.0 && r.max(g).max(b) > 0.0
+    }
+
+    fn has_finite_emission(&self) -> bool {
+        let Rgb { r, g, b } = self.emission_color;
+        let largest = r.max(g).max(b);
+        largest > LARGEST_LIGHT || (2.0 * largest * self.emission_luminance).is_finite()
+    }
+
+    fn coefficients(&self) -> Result<Coefficients> {
+        let [color1, color2] = match &self.base_color {
+            BaseColor::Constant(color) => [SpectrumRecord::reflectance(*color)?; 2],
+            BaseColor::Texture(inputs) => [
+                SpectrumRecord::reflectance(inputs.color1)?,
+                SpectrumRecord::reflectance(inputs.color2)?,
+            ],
+        };
+        let records = [
+            color1,
+            color2,
+            SpectrumRecord::reflectance(self.specular_color)?,
+            SpectrumRecord::emission(self.emission_color, None)?,
+        ];
+        Ok(records.map(|record| record.coefficients))
+    }
+
+    fn to_record(&self, coefficients: Coefficients) -> Record {
         let Self {
             base_weight,
             base_color,
@@ -214,6 +256,7 @@ impl OpenPbr {
             offset,
         } = texture;
         let with = |color: &Rgb, last: f32| [color.r, color.g, color.b, last];
+        let [spectrum1, spectrum2, specular_spectrum, emission_spectrum] = coefficients;
         [
             with(color1, *base_weight),
             with(color2, *base_metalness),
@@ -226,6 +269,10 @@ impl OpenPbr {
                 has_texture,
             ],
             [tiling.x, tiling.y, offset.x, offset.y],
+            spectrum1,
+            spectrum2,
+            specular_spectrum,
+            emission_spectrum,
         ]
     }
 }
@@ -249,29 +296,74 @@ fn grey(value: f32) -> Rgb {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Range {
+    Any,
+    Fraction,
+    Light,
+    AtLeastOne,
+}
+
+impl Range {
+    fn check(self, input: &Input) -> std::result::Result<(), &'static str> {
+        let values = match input {
+            Input::Value(Value::Float(value)) => [*value; 3],
+            Input::Value(Value::Color(Rgb { r, g, b })) => [*r, *g, *b],
+            _ => return Ok(()),
+        };
+        let (range, problem) = match self {
+            Self::Any => return Ok(()),
+            Self::Fraction => (0.0..=1.0, "whose value is not from 0 to 1"),
+            Self::Light => (
+                0.0..=LARGEST_LIGHT,
+                "whose value is below 0 or too large for the renderer",
+            ),
+            Self::AtLeastOne => (
+                1.0..=f32::MAX,
+                "whose value is below 1, which the path tracer does not support",
+            ),
+        };
+        if values.iter().all(|value| range.contains(value)) {
+            Ok(())
+        } else {
+            Err(problem)
+        }
+    }
+}
+
 enum Target<'surface> {
-    Number(&'surface mut f32),
-    Color(&'surface mut Rgb),
+    Number(&'surface mut f32, Range),
+    Color(&'surface mut Rgb, Range),
     Pair(&'surface mut Vec2),
     BaseColor(&'surface mut BaseColor),
     Fixed(Value),
     Unsupported,
 }
 
+impl Target<'_> {
+    fn range(&self) -> Range {
+        match self {
+            Self::Number(_, range) | Self::Color(_, range) => *range,
+            Self::BaseColor(_) => Range::Fraction,
+            Self::Pair(_) | Self::Fixed(_) | Self::Unsupported => Range::Any,
+        }
+    }
+}
+
 fn open_pbr_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -> Target<'surface> {
     let number = |value| Target::Fixed(Value::Float(value));
     let color = |r, g, b| Target::Fixed(Value::Color(Rgb { r, g, b }));
     match name {
-        "base_weight" => Target::Number(&mut surface.base_weight),
+        "base_weight" => Target::Number(&mut surface.base_weight, Range::Fraction),
         "base_color" => Target::BaseColor(&mut surface.base_color),
-        "base_metalness" => Target::Number(&mut surface.base_metalness),
-        "specular_weight" => Target::Number(&mut surface.specular_weight),
-        "specular_color" => Target::Color(&mut surface.specular_color),
-        "specular_roughness" => Target::Number(&mut surface.specular_roughness),
-        "specular_ior" => Target::Number(&mut surface.specular_ior),
-        "emission_luminance" => Target::Number(&mut surface.emission_luminance),
-        "emission_color" => Target::Color(&mut surface.emission_color),
-        "geometry_opacity" => Target::Number(&mut surface.geometry_opacity),
+        "base_metalness" => Target::Number(&mut surface.base_metalness, Range::Any),
+        "specular_weight" => Target::Number(&mut surface.specular_weight, Range::Any),
+        "specular_color" => Target::Color(&mut surface.specular_color, Range::Fraction),
+        "specular_roughness" => Target::Number(&mut surface.specular_roughness, Range::Any),
+        "specular_ior" => Target::Number(&mut surface.specular_ior, Range::AtLeastOne),
+        "emission_luminance" => Target::Number(&mut surface.emission_luminance, Range::Light),
+        "emission_color" => Target::Color(&mut surface.emission_color, Range::Light),
+        "geometry_opacity" => Target::Number(&mut surface.geometry_opacity, Range::AtLeastOne),
         "base_diffuse_roughness"
         | "specular_roughness_anisotropy"
         | "transmission_weight"
@@ -303,11 +395,11 @@ fn preview_surface_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -
     let number = |value| Target::Fixed(Value::Float(value));
     match name {
         "diffuseColor" => Target::BaseColor(&mut surface.base_color),
-        "metallic" => Target::Number(&mut surface.base_metalness),
-        "roughness" => Target::Number(&mut surface.specular_roughness),
-        "ior" => Target::Number(&mut surface.specular_ior),
-        "emissiveColor" => Target::Color(&mut surface.emission_color),
-        "opacity" => Target::Number(&mut surface.geometry_opacity),
+        "metallic" => Target::Number(&mut surface.base_metalness, Range::Any),
+        "roughness" => Target::Number(&mut surface.specular_roughness, Range::Any),
+        "ior" => Target::Number(&mut surface.specular_ior, Range::AtLeastOne),
+        "emissiveColor" => Target::Color(&mut surface.emission_color, Range::Light),
+        "opacity" => Target::Number(&mut surface.geometry_opacity, Range::AtLeastOne),
         "useSpecularWorkflow" => Target::Fixed(Value::Int(0)),
         "specularColor" => Target::Fixed(Value::Color(grey(0.0))),
         "clearcoat" | "opacityThreshold" => number(0.0),
@@ -324,8 +416,8 @@ fn preview_surface_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -
 
 fn checkerboard_input<'inputs>(inputs: &'inputs mut TextureInputs, name: &str) -> Target<'inputs> {
     match name {
-        "color1" => Target::Color(&mut inputs.color1),
-        "color2" => Target::Color(&mut inputs.color2),
+        "color1" => Target::Color(&mut inputs.color1, Range::Fraction),
+        "color2" => Target::Color(&mut inputs.color2, Range::Fraction),
         "uvtiling" => Target::Pair(&mut inputs.tiling),
         "uvoffset" => Target::Pair(&mut inputs.offset),
         _ => Target::Unsupported,
@@ -424,6 +516,19 @@ fn translate(material: &Material, problems: &mut Problems) -> OpenPbr {
     }
 }
 
+fn add_problem(
+    problems: &mut ProblemList,
+    material: &Material,
+    node: &Node,
+    problem: fmt::Arguments<'_>,
+) {
+    let [material, node, definition] =
+        [&material.name, &node.name, &node.definition].map(|it| Short(it));
+    problems.add(format_args!(
+        "material {material:?}, node {node:?}: the definition {definition:?} {problem}"
+    ));
+}
+
 struct Reader<'a> {
     material: &'a Material,
     problems: &'a mut Problems,
@@ -435,11 +540,7 @@ impl<'a> Reader<'a> {
     }
 
     fn report(&mut self, node: &Node, problem: fmt::Arguments<'_>) {
-        let [material, node, definition] =
-            [&self.material.name, &node.name, &node.definition].map(|it| Short(it));
-        self.problems.add(format_args!(
-            "material {material:?}, node {node:?}: the definition {definition:?} {problem}"
-        ));
+        add_problem(&mut self.problems.unsupported, self.material, node, problem);
     }
 
     fn check_output(&mut self, output: &OutputRef, expected: &str) {
@@ -464,9 +565,17 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let target = find(&mut result, name);
+            let range = target.range();
+            let name = Short(name);
             if let Err(problem) = self.read_input(target, input) {
-                let name = Short(name);
                 self.report(node, format_args!("has the input {name:?}, {problem}"));
+            } else if let Err(problem) = range.check(input) {
+                let problem = format_args!("has the input {name:?}, {problem}");
+                let problems = match range {
+                    Range::AtLeastOne => &mut self.problems.unsupported_by_light,
+                    Range::Any | Range::Fraction | Range::Light => &mut self.problems.out_of_range,
+                };
+                add_problem(problems, self.material, node, problem);
             }
         }
         result
@@ -481,9 +590,9 @@ impl<'a> Reader<'a> {
 
         match (target, input) {
             (Target::Unsupported, _) => return Err("which is not supported"),
-            (Target::Number(number), Input::Value(Value::Float(value))) => *number = *value,
+            (Target::Number(number, _), Input::Value(Value::Float(value))) => *number = *value,
             (
-                Target::Color(color) | Target::BaseColor(BaseColor::Constant(color)),
+                Target::Color(color, _) | Target::BaseColor(BaseColor::Constant(color)),
                 Input::Value(Value::Color(value)),
             ) => *color = *value,
             (Target::Pair(pair), Input::Value(Value::Vec2(value))) => *pair = *value,
@@ -499,11 +608,11 @@ impl<'a> Reader<'a> {
                 }
             }
             (
-                Target::Number(_) | Target::Color(_) | Target::Pair(_) | Target::Fixed(_),
+                Target::Number(..) | Target::Color(..) | Target::Pair(_) | Target::Fixed(_),
                 Input::Connection(_),
             ) => return Err("which cannot be connected to another node"),
             (
-                Target::Number(_) | Target::Color(_) | Target::Pair(_) | Target::BaseColor(_),
+                Target::Number(..) | Target::Color(..) | Target::Pair(_) | Target::BaseColor(_),
                 Input::Value(_),
             ) => return Err(WRONG_TYPE),
         }
@@ -529,12 +638,14 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BaseColor, MAX_PROBLEMS, MaterialTable, OpenPbr, Problems, TextureInputs, check_materials,
-        translate,
+        BaseColor, Coefficients, MaterialTable, MaterialUse, OpenPbr, Problems, TextureInputs,
+        check_materials, grey, translate,
     };
     use crate::ErrorKind;
     use crate::math::{Rgb, Vec2, Vec3};
+    use crate::render::problems::MAX_PROBLEMS;
     use crate::render::testing::{at, camera, connection, material, node, scene, triangle};
+    use crate::render::{Kernel, PathTracingSettings, View};
     use crate::scene::{Input, Material, Value, Visibility};
 
     const RED: Rgb = Rgb {
@@ -569,10 +680,10 @@ mod tests {
     fn translated(material: &Material) -> Result<OpenPbr, Vec<String>> {
         let mut problems = Problems::default();
         let surface = translate(material, &mut problems);
-        if problems.listed.is_empty() {
+        if problems.unsupported.listed.is_empty() {
             Ok(surface)
         } else {
-            Err(problems.listed)
+            Err(problems.unsupported.listed)
         }
     }
 
@@ -593,7 +704,7 @@ mod tests {
         assert_eq!(preview.base_color, constant(0.18));
         assert_eq!(preview.specular_roughness.to_bits(), 0.5_f32.to_bits());
         assert_eq!(preview.specular_ior.to_bits(), 1.5_f32.to_bits());
-        let [red, ..] = preview.to_record()[3];
+        let [red, ..] = preview.to_record(Coefficients::default())[3];
         assert_eq!(red.to_bits(), 0.0_f32.to_bits());
     }
 
@@ -946,7 +1057,9 @@ mod tests {
         edit.add_material(material(&long, nodes, &long)).unwrap();
         edit.commit().unwrap();
 
-        let error = MaterialTable::new(&scene, &[1]).unwrap_err().to_string();
+        let error = MaterialTable::new(&scene, &[1], MaterialUse::Show)
+            .unwrap_err()
+            .to_string();
         assert!(error.len() < 400_000, "{}", error.len());
         assert_eq!(error.lines().count(), 1 + MAX_PROBLEMS + 1);
         assert!(error.contains("\u{e9}\"... (1048576 bytes)"));
@@ -994,7 +1107,7 @@ mod tests {
         }
         edit.commit().unwrap();
 
-        let error = MaterialTable::new(&scene, &[4, 0, 1, 3, 1]).unwrap_err();
+        let error = MaterialTable::new(&scene, &[4, 0, 1, 3, 1], MaterialUse::Show).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedMaterial);
         assert_eq!(
             error.to_string(),
@@ -1010,9 +1123,12 @@ mod tests {
   material "C", node "n": the definition "ND_standard_surface" is not supported"#
         );
 
-        let table = MaterialTable::new(&scene, &[2, 0, 2]).unwrap();
+        let table = MaterialTable::new(&scene, &[2, 0, 2], MaterialUse::Show).unwrap();
         assert_eq!(table.indices, [1, 0, 1]);
-        assert_eq!(table.records, [OpenPbr::default().to_record(); 2]);
+        assert_eq!(
+            table.records,
+            [OpenPbr::default().to_record(Coefficients::default()); 2]
+        );
     }
 
     #[test]
@@ -1025,13 +1141,13 @@ mod tests {
             .add_material(open_pbr(&[("coat_weight", number(0.5))]))
             .unwrap();
         edit.commit().unwrap();
-        check_materials(&scene).unwrap();
+        check_materials(&scene, PathTracingSettings::default().into()).unwrap();
 
         let mut edit = scene.edit();
         edit.set_object_materials(object, vec![Some(coated)])
             .unwrap();
         edit.commit().unwrap();
-        let error = check_materials(&scene).unwrap_err();
+        let error = check_materials(&scene, PathTracingSettings::default().into()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedMaterial);
         assert!(error.to_string().contains("coat_weight"), "{error}");
 
@@ -1039,14 +1155,257 @@ mod tests {
         edit.set_instance_visibility(instance, Visibility::Hidden)
             .unwrap();
         edit.commit().unwrap();
-        check_materials(&scene).unwrap();
+        check_materials(&scene, PathTracingSettings::default().into()).unwrap();
     }
 
     #[test]
     fn new_has_the_default_material_when_no_material_is_used() {
         let (scene, _) = scene(&[], camera());
-        let table = MaterialTable::new(&scene, &[]).unwrap();
+        let table = MaterialTable::new(&scene, &[], MaterialUse::Show).unwrap();
         assert_eq!(table.indices, []);
-        assert_eq!(table.records, [OpenPbr::default().to_record()]);
+        assert_eq!(
+            table.records,
+            [OpenPbr::default().to_record(Coefficients::default())]
+        );
+    }
+
+    fn tinted(tint: Rgb) -> Material {
+        let nodes = vec![
+            node(
+                "surface",
+                "ND_open_pbr_surface_surfaceshader",
+                &[
+                    ("base_color", connection(1, "out")),
+                    ("specular_color", color(tint)),
+                    ("emission_luminance", number(3.0)),
+                    ("emission_color", color(Rgb { r: 2.0, ..tint })),
+                ],
+            ),
+            node(
+                "checker",
+                "ND_checkerboard_color3",
+                &[("color1", color(tint)), ("color2", color(grey(0.18)))],
+            ),
+        ];
+        material("tinted", nodes, "out")
+    }
+
+    #[test]
+    fn new_rejects_a_surface_that_adds_light_unless_an_image_only_shows_it() {
+        let too_bright = Rgb { r: 1.5, ..RED };
+        let materials = [
+            tinted(too_bright),
+            open_pbr(&[
+                ("base_weight", number(1.01)),
+                ("emission_luminance", number(-1.0)),
+                ("emission_color", color(Rgb { g: -0.5, ..RED })),
+            ]),
+            preview(&[
+                ("diffuseColor", color(Rgb { b: -0.1, ..RED })),
+                ("emissiveColor", color(grey(1.0e38))),
+            ]),
+            preview(&[("emissiveColor", color(grey(3.0e38)))]),
+            open_pbr(&[
+                ("base_weight", number(0.0)),
+                ("base_color", color(too_bright)),
+                ("emission_color", color(grey(-1.0))),
+            ]),
+        ];
+        let (mut scene, _) = scene(&[], camera());
+        let mut edit = scene.edit();
+        for material in materials {
+            edit.add_material(material).unwrap();
+        }
+        edit.commit().unwrap();
+
+        MaterialTable::new(&scene, &[1, 2, 3, 4, 5], MaterialUse::Show).unwrap();
+        MaterialTable::new(&scene, &[0, 5], MaterialUse::Light).unwrap();
+        let error = MaterialTable::new(&scene, &[1, 2, 3, 4], MaterialUse::Light).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert_eq!(
+            error.to_string(),
+            r#"cannot translate the materials of the scene: a surface cannot reflect more light than it receives, or emit less than none or more than single precision holds
+  material "tinted", node "checker": the definition "ND_checkerboard_color3" has the input "color1", whose value is not from 0 to 1
+  material "tinted", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "specular_color", whose value is not from 0 to 1
+  material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "base_weight", whose value is not from 0 to 1
+  material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "emission_color", whose value is below 0 or too large for the renderer
+  material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "emission_luminance", whose value is below 0 or too large for the renderer
+  material "test", node "surface": the definition "UsdPreviewSurface" has the input "diffuseColor", whose value is not from 0 to 1
+  material "test", node "surface": the definition "UsdPreviewSurface" has the input "emissiveColor", whose value is below 0 or too large for the renderer"#
+        );
+    }
+
+    fn check(material: Material, kernel: Kernel) -> crate::Result<()> {
+        let (mut scene, _) = scene(&[(triangle(), at([0.0; 3]))], camera());
+        let (object, _) = scene.objects().next().unwrap();
+        let mut edit = scene.edit();
+        let id = edit.add_material(material).unwrap();
+        edit.set_object_materials(object, vec![Some(id)]).unwrap();
+        edit.commit().unwrap();
+        check_materials(&scene, kernel)
+    }
+
+    #[test]
+    fn check_materials_lists_what_no_kernel_and_what_the_path_tracer_does_not_support() {
+        let inputs = [
+            ("geometry_opacity", number(0.5)),
+            ("coat_weight", number(0.5)),
+        ];
+        let kernel = PathTracingSettings::default().into();
+        let error = check(open_pbr(&inputs), kernel).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedMaterial);
+        let error = error.to_string();
+        assert!(error.contains("coat_weight"), "{error}");
+        assert!(error.contains("geometry_opacity"), "{error}");
+    }
+
+    #[test]
+    fn new_finds_a_material_that_emits_light() {
+        let emission = |luminance, value| {
+            open_pbr(&[
+                ("emission_luminance", number(luminance)),
+                ("emission_color", color(value)),
+            ])
+        };
+        let materials = [
+            emission(0.0, grey(1.0)),
+            emission(1.0, grey(0.0)),
+            emission(1.0e-3, Rgb { r: 0.0, ..BLUE }),
+        ];
+        let (mut scene, _) = scene(&[], camera());
+        let mut edit = scene.edit();
+        for material in materials {
+            edit.add_material(material).unwrap();
+        }
+        edit.commit().unwrap();
+        for (used, emits_light) in [(&[0, 1, 2][..], false), (&[1, 3], true)] {
+            let table = MaterialTable::new(&scene, used, MaterialUse::Light).unwrap();
+            assert_eq!(table.emits_light, emits_light, "{used:?}");
+        }
+    }
+
+    #[test]
+    fn check_materials_has_rules_for_the_path_tracer_only() {
+        let emission = |luminance, value| {
+            open_pbr(&[
+                ("emission_luminance", number(luminance)),
+                ("emission_color", color(Rgb { r: value, ..RED })),
+            ])
+        };
+        let unsupported = ErrorKind::UnsupportedMaterial;
+        for (material, kind, part) in [
+            (
+                open_pbr(&[("base_color", color(grey(1.2)))]),
+                ErrorKind::InvalidValue,
+                "base_color",
+            ),
+            (
+                emission(1.0e20, 1.0e20),
+                ErrorKind::InvalidValue,
+                "the product of the brightness and the colour",
+            ),
+            (
+                open_pbr(&[("geometry_opacity", number(0.999))]),
+                unsupported,
+                "geometry_opacity",
+            ),
+            (
+                open_pbr(&[("specular_ior", number(0.5))]),
+                unsupported,
+                "specular_ior",
+            ),
+            (preview(&[("opacity", number(0.3))]), unsupported, "opacity"),
+            (preview(&[("ior", number(0.0))]), unsupported, "ior"),
+        ] {
+            check(material.clone(), View::default().into()).unwrap();
+            let error = check(material, PathTracingSettings::default().into()).unwrap_err();
+            assert_eq!(error.kind(), kind, "{error}");
+            assert!(error.to_string().contains(part), "{error}");
+        }
+        for material in [
+            emission(1.0e19, 1.0e19),
+            open_pbr(&[
+                ("geometry_opacity", number(1.0)),
+                ("specular_ior", number(1.0)),
+            ]),
+        ] {
+            check(material, PathTracingSettings::default().into()).unwrap();
+        }
+    }
+
+    mod gpu {
+        use slango::Buffer;
+
+        use super::super::{MaterialTable, MaterialUse, grey};
+        use super::{RED, tinted};
+        use crate::gpu::kernel::KernelSource;
+        use crate::math::Rgb;
+        use crate::render::MaterialOverride;
+        use crate::render::spectrum::SpectrumRecord;
+        use crate::render::testing::{at, camera, context, memory, scene, triangle};
+        use crate::render::upload::Geometry;
+
+        const PROBE: KernelSource = KernelSource {
+            file: "scene.slang",
+            body: r#"
+import soma.color;
+
+struct ProbeData
+{
+    RWStructuredBuffer<float4> spectra;
+}
+
+ParameterBlock<SceneData> scene;
+ParameterBlock<ProbeData> probe;
+
+void write(uint index, SpectrumRecord spectrum)
+{
+    probe.spectra[2 * index] = spectrum.coefficients;
+    probe.spectra[2 * index + 1] = spectrum.rgb;
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void readMaterial(uint3 thread : SV_DispatchThreadID)
+{
+    Material material = loadMaterial(scene, 0);
+    write(0, material.baseColor);
+    write(1, material.secondBaseColor);
+    write(2, material.emissionColor);
+}
+"#,
+            color: None,
+        };
+
+        #[test]
+        fn gpu_shader_reads_the_spectra_of_a_material() {
+            let context = context();
+            let (mut scene, _) = scene(&[(triangle(), at([0.0; 3]))], camera());
+            let (object, _) = scene.objects().next().unwrap();
+            let mut edit = scene.edit();
+            let id = edit.add_material(tinted(RED)).unwrap();
+            edit.set_object_materials(object, vec![Some(id)]).unwrap();
+            edit.commit().unwrap();
+
+            let geometry = Geometry::new(&scene, [0.0; 3], MaterialOverride::None).unwrap();
+            let ids = geometry.instance_materials();
+            let materials = MaterialTable::new(&scene, ids, MaterialUse::Light).unwrap();
+            let buffers = geometry.upload(&materials, &memory(&context)).unwrap();
+            let spectra = Buffer::<[f32; 4]>::zeroed(context.device(), 6).unwrap();
+            let module = context.load_kernel(&PROBE, None).unwrap();
+            let mut call = module.kernel("readMaterial").unwrap().call();
+            buffers.bind(&mut call);
+            call.bind("probe.spectra", &spectra)
+                .dispatch([1, 1, 1])
+                .unwrap();
+
+            let expected = [
+                SpectrumRecord::reflectance(RED).unwrap(),
+                SpectrumRecord::reflectance(grey(0.18)).unwrap(),
+                SpectrumRecord::emission(Rgb { r: 2.0, ..RED }, None).unwrap(),
+            ];
+            let expected = expected.map(|it| [it.coefficients, it.rgb]);
+            assert_eq!(spectra.read().unwrap(), expected.as_flattened());
+        }
     }
 }

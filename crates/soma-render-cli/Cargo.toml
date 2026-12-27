@@ -18,6 +18,9 @@ clap.workspace = true
 soma-render.workspace = true
 soma-render-usd.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true
+
 [dev-dependencies]
 exr.workspace = true
 image.workspace = true

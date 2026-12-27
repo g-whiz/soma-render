@@ -15,25 +15,11 @@ pub(in crate::render) struct SpectrumRecord {
 }
 
 impl SpectrumRecord {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel of a render has spectral colours, so only the tests convert one"
-        )
-    )]
     pub(in crate::render) fn reflectance(color: Rgb) -> Result<Self> {
         let shape = SigmoidSpectrum::from_reflectance(color)?;
         Ok(Self::new(shape, 1.0, color, NO_ILLUMINANT))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kernel of a render has spectral colours, so only the tests convert one"
-        )
-    )]
     pub(in crate::render) fn emission(color: Rgb, temperature_kelvin: Option<f32>) -> Result<Self> {
         let EmissionSpectrum { shape, scale } = EmissionSpectrum::from_color(color)?;
         let Some(temperature_kelvin) = temperature_kelvin else {

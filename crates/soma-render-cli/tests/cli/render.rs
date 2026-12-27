@@ -16,11 +16,13 @@ def Mesh "Triangle"
 }
 "#;
 
-const RENDER: [&str; 8] = [
+const RENDER: [&str; 10] = [
     "render",
     "scene.usda",
     "--output",
     "image.exr",
+    "--kernel",
+    "debug",
     "--view",
     "depth",
     "--aov",
@@ -56,6 +58,14 @@ fn render_rejects_an_unknown_view() {
 #[test]
 fn render_rejects_an_option_of_another_view_before_it_reads_the_scene() {
     let output = soma(&RENDER).args(["--samples", "4"]).output().unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_says_how_to_use_an_option_of_the_other_kernel() {
+    let arguments = ["render", "a.usda", "--output", "a.exr", "--view", "depth"];
+    insta::assert_snapshot!(transcript(&soma(&arguments).output().unwrap()));
+    let output = soma(&RENDER).args(["--max-depth", "4"]).output().unwrap();
     insta::assert_snapshot!(transcript(&output));
 }
 
@@ -212,6 +222,8 @@ fn render_without_gpu(directory: &Path, output: &str) -> std::process::Output {
     soma(&[
         "render",
         "scene.usda",
+        "--kernel",
+        "debug",
         "--view",
         "depth",
         "--output",
@@ -254,13 +266,16 @@ fn render_keeps_the_old_image_when_it_fails() {
 }
 
 mod gpu {
-    use std::io::Read as _;
+    use std::io::{BufRead as _, BufReader, Read as _};
     use std::path::Path;
     use std::process::Stdio;
 
     use exr::meta::attribute::AttributeValue;
     use exr::prelude::{FlatSamples, Text, read_first_flat_layer_from_file};
     use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
+
+    #[cfg(unix)]
+    use crate::common::{Running, interrupt};
 
     use super::{RENDER, SCENE, broken_meshes, render, soma, transcript};
 
@@ -308,7 +323,7 @@ mod gpu {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("scene.usda"), SCENE).unwrap();
         let output = soma(&["render", "scene.usda", "--output", "ids.exr"])
-            .args(["--view", "object", "--aov", "depth"])
+            .args(["--kernel", "debug", "--view", "object", "--aov", "depth"])
             .args(["--preview", "ids.png"])
             .args(["--resolution", "32x16", "--region", "2,1,20,12"])
             .args(["--adapter", context.adapter_name()])
@@ -370,9 +385,14 @@ def Material "Look"
 }
 "#;
 
-    fn render_checker(directory: &Path, coat: &str, more: &[&str]) -> std::process::Output {
+    fn render_checker(
+        directory: &Path,
+        coat: &str,
+        lamp: &str,
+        more: &[&str],
+    ) -> std::process::Output {
         let context = GpuContext::new(&GpuOptions::default()).unwrap();
-        let scene = format!("{SCENE}{}", CHECKER.replace("COAT", coat));
+        let scene = format!("{SCENE}{lamp}{}", CHECKER.replace("COAT", coat));
         std::fs::write(directory.join("scene.usda"), scene).unwrap();
         soma(&["render", "scene.usda", "--output", "image.exr"])
             .args(["--resolution", "32x16"])
@@ -384,10 +404,140 @@ def Material "Look"
     }
 
     #[test]
+    fn gpu_render_follows_light_with_the_colours_and_the_depth_of_the_user() {
+        let lamp = r#"def SphereLight "Lamp"
+{
+    float inputs:radius = 1
+    float inputs:intensity = 10
+    double3 xformOp:translate = (0, 0, 2)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+"#;
+        let directory = tempfile::tempdir().unwrap();
+        let mut centres = Vec::new();
+        for (more, depth, wavelengths) in [
+            (["--color", "rgb", "--max-depth", "2"], 2, None),
+            (["--wavelengths", "3", "--max-depth", "2"], 2, Some(3)),
+            (["--wavelengths", "3", "--max-depth", "0"], 0, Some(3)),
+        ] {
+            let more = [&more, &["--aov", "samples,variance", "--samples", "32"][..]].concat();
+            let output = render_checker(directory.path(), "", lamp, &more);
+            assert_eq!(output.stderr, b"");
+            assert_eq!(output.status.code(), Some(0));
+            let path = directory.path().join("image.exr");
+            let layer = read_first_flat_layer_from_file(path).unwrap().layer_data;
+            let attributes = &layer.attributes.other;
+            let number = |name| match attributes.get(&Text::from(name)) {
+                Some(AttributeValue::I32(value)) => Some(*value),
+                _ => None,
+            };
+            assert_eq!(number("soma.max-depth"), Some(depth));
+            assert_eq!(number("soma.wavelengths"), wavelengths);
+            let kernel = &attributes[&Text::from("soma.kernel")];
+            assert_eq!(kernel, &AttributeValue::Text("path".into()));
+
+            let channels = layer.channel_data.list;
+            let names: Vec<String> = channels.iter().map(|it| it.name.to_string()).collect();
+            assert_eq!(names, ["B", "G", "R", "samples.count", "variance.Y"]);
+            assert_eq!(channels[3].sample_data.value_by_flat_index(0).to_u32(), 32);
+            let values = |channel: usize| match &channels[channel].sample_data {
+                FlatSamples::F32(values) => f64::from(values.iter().sum::<f32>()),
+                other => panic!("the colours are not 32-bit numbers: {other:?}"),
+            };
+            centres.push([values(2), values(1), values(0)]);
+        }
+        let [rgb, spectral, dark] = [centres[0], centres[1], centres[2]];
+        for component in [0, 2] {
+            let ratio = spectral[component] / rgb[component];
+            assert!((0.9..1.1).contains(&ratio), "{rgb:?} and {spectral:?}");
+        }
+        assert!(rgb[0] > 1.0 && rgb[1] < 0.1 * rgb[0], "{rgb:?}");
+        assert_eq!(dark, [0.0; 3]);
+    }
+
+    #[test]
+    fn gpu_render_prints_its_warnings_and_writes_the_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let node = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang").replace(
+            "return C.evaluate(inputs.color1, domain);",
+            "return C.constant(asfloat(uint(0x7FC00000)));",
+        );
+        std::fs::write(directory.path().join("stripes.slang"), node).unwrap();
+        let sun = "def DistantLight \"Sun\"\n{\n}\n";
+        let more = ["--node", "ND_checkerboard_color3=stripes.slang:Stripes"];
+        for (lamp, more, warning) in [
+            (
+                sun,
+                &more[..],
+                "samples were infinite, not a number, or above 10^30",
+            ),
+            (
+                "",
+                &[],
+                "the scene has no light and no surface that emits light",
+            ),
+        ] {
+            let output = render_checker(directory.path(), "", lamp, more);
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(0), "{errors}");
+            assert!(errors.starts_with("warning: "), "{errors}");
+            assert!(errors.contains(warning), "{errors}");
+            assert_eq!(errors.contains("\nhint: `--kernel debug`"), lamp.is_empty());
+            std::fs::remove_file(directory.path().join("image.exr")).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gpu_render_writes_the_samples_so_far_when_it_is_interrupted() {
+        let context = GpuContext::new(&GpuOptions::default()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        std::fs::write(path("scene.usda"), SCENE).unwrap();
+        std::fs::create_dir(path("files")).unwrap();
+        let child = soma(&["render", "scene.usda", "--output", "image.exr"])
+            .args(["--resolution", "16x8", "--samples", "16777216"])
+            .args(["--preview", "image.png", "--color", "rgb"])
+            .args(["--adapter", context.adapter_name()])
+            .env("TMPDIR", path("files"))
+            .current_dir(directory.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut running = Running(child);
+        let child = &mut running.0;
+        let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+        let is_progress = |line: &str| line.contains(" of 16777216 samples, ");
+        assert!(errors.by_ref().any(|line| is_progress(&line.unwrap())));
+
+        interrupt(child, "INT");
+        let rest: Vec<String> = errors.map(Result::unwrap).collect();
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        let image = read_first_flat_layer_from_file(path("image.exr")).unwrap();
+        let attributes = image.layer_data.attributes.other;
+        let AttributeValue::I32(samples) = attributes[&Text::from("soma.samples")] else {
+            panic!("the number of samples is not a whole number");
+        };
+        assert!(samples > 0);
+        let expected = format!("interrupted, writing the image with {samples} of 16777216 samples");
+        assert_eq!(rest.last(), Some(&expected));
+        assert!(path("image.png").exists());
+        assert_eq!(path("files").read_dir().unwrap().count(), 0);
+        assert_eq!(directory.path().read_dir().unwrap().count(), 4);
+    }
+
+    #[test]
     fn gpu_render_shows_a_texture_in_the_solid_view_and_its_preview() {
         let directory = tempfile::tempdir().unwrap();
-        let more = ["--solid-color", "texture", "--preview", "image.png"];
-        let output = render_checker(directory.path(), "", &more);
+        let more = [
+            "--kernel",
+            "debug",
+            "--solid-color",
+            "texture",
+            "--preview",
+            "image.png",
+        ];
+        let output = render_checker(directory.path(), "", "", &more);
         assert_eq!(output.stderr, b"");
         assert_eq!(output.status.code(), Some(0));
 
@@ -411,8 +561,8 @@ def Material "Look"
             let sampling = ["--samples", samples, "--seed", seed];
             let preview = ["--preview", "image.png", "--exposure", exposure];
             let view = ["--view", "wireframe", "--solid-color", "object"];
-            let more = [sampling, preview, view].concat();
-            let output = render_checker(directory.path(), "", &more);
+            let more = [&["--kernel", "debug"], &sampling[..], &preview, &view].concat();
+            let output = render_checker(directory.path(), "", "", &more);
             assert_eq!(output.stderr, b"");
             assert_eq!(output.status.code(), Some(0));
 
@@ -451,6 +601,8 @@ def Material "Look"
         let stripes = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang");
         std::fs::write(directory.path().join("stripes.slang"), stripes).unwrap();
         let more = [
+            "--kernel",
+            "debug",
             "--solid-color",
             "texture",
             "--preview",
@@ -458,7 +610,7 @@ def Material "Look"
             "--node",
             "ND_checkerboard_color3=stripes.slang:Stripes",
         ];
-        let output = render_checker(directory.path(), "", &more);
+        let output = render_checker(directory.path(), "", "", &more);
         assert_eq!(output.stderr, b"");
         assert_eq!(output.status.code(), Some(0));
 
@@ -482,7 +634,7 @@ def Material "Look"
         let broken = stripes.replace("inputs.tiling", "inputs.scale");
         std::fs::write(directory.path().join("stripes.slang"), broken).unwrap();
         let node = "ND_checkerboard_color3=stripes.slang:Stripes";
-        let output = render_checker(directory.path(), "", &["--node", node]);
+        let output = render_checker(directory.path(), "", "", &["--node", node]);
         assert_eq!(output.status.code(), Some(1));
         let message = String::from_utf8(output.stderr).unwrap();
         assert!(message.contains("stripes.slang:7:46"), "{message}");
@@ -493,13 +645,20 @@ def Material "Look"
     fn gpu_render_lists_what_a_material_needs_unless_it_is_replaced() {
         let directory = tempfile::tempdir().unwrap();
         let coat = "float inputs:coat_weight = 0.5";
-        let more = ["--view", "wireframe", "--solid-color", "texture"];
-        let output = render_checker(directory.path(), coat, &more);
+        let more = [
+            "--kernel",
+            "debug",
+            "--view",
+            "wireframe",
+            "--solid-color",
+            "texture",
+        ];
+        let output = render_checker(directory.path(), coat, "", &more);
         insta::assert_snapshot!(transcript(&output));
         assert!(!directory.path().join("image.exr").exists());
 
         let more = [more.as_slice(), &["--default-material"]].concat();
-        let output = render_checker(directory.path(), coat, &more);
+        let output = render_checker(directory.path(), coat, "", &more);
         assert_eq!(output.stderr, b"");
         assert_eq!(output.status.code(), Some(0));
     }

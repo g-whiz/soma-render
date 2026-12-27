@@ -39,13 +39,22 @@ pub(super) struct Demand {
 
 impl Memory<'_> {
     pub(super) fn film<T: Element>(&self, count: u32) -> Result<Buffer<T>> {
-        Buffer::zeroed(self.device, to_index(count)).map_err(|error| {
-            let oversized = (ErrorKind::InvalidRenderTarget, self.film.oversized());
+        self.film_of(count, 1)
+    }
+
+    pub(super) fn film_of<T: Element>(&self, count: u32, elements: u32) -> Result<Buffer<T>> {
+        let length = to_index(count).saturating_mul(to_index(elements));
+        Buffer::zeroed(self.device, length).map_err(|error| {
+            let mut detail = self.film.oversized();
+            if elements > 1 {
+                detail.push_str(" with this number of wavelengths");
+            }
+            let oversized = (ErrorKind::InvalidRenderTarget, detail);
             self.failure(&error, oversized)
         })
     }
 
-    fn geometry<T: Element + Default>(&self, elements: &[T]) -> Result<Buffer<T>> {
+    pub(super) fn geometry<T: Element + Default>(&self, elements: &[T]) -> Result<Buffer<T>> {
         self.geometry_from(elements, |elements| {
             Buffer::from_slice(self.device, elements)
         })
@@ -905,27 +914,25 @@ mod tests {
     mod gpu {
         use slango::Buffer;
 
-        use super::super::{Demand, Memory};
         use crate::ErrorKind;
-        use crate::gpu::{GpuContext, GpuOptions};
-        use crate::render::FilmSettings;
+        use crate::render::testing::{context, memory};
 
         #[test]
         fn gpu_memory_tells_an_oversized_film_from_an_oversized_scene() {
-            let context = GpuContext::new(&GpuOptions::default()).unwrap();
-            let memory = Memory {
-                device: context.device(),
-                film: FilmSettings::default(),
-                demand: Demand {
-                    geometry_bytes: 0,
-                    film_bytes: 0,
-                },
-            };
+            let context = context();
+            let memory = memory(&context);
             let film = memory.film::<[u32; 4]>(u32::MAX).unwrap_err();
             assert_eq!(film.kind(), ErrorKind::InvalidRenderTarget);
             assert_eq!(
                 film.to_string(),
                 "cannot allocate GPU memory: the GPU cannot hold an image of 1280 by 720 pixels"
+            );
+            let colors = memory.film_of::<[f32; 4]>(u32::MAX, 2).unwrap_err();
+            assert_eq!(colors.kind(), ErrorKind::InvalidRenderTarget);
+            assert!(
+                colors
+                    .to_string()
+                    .ends_with("1280 by 720 pixels with this number of wavelengths")
             );
 
             let oversized = |_: &[u32]| Buffer::zeroed(context.device(), usize::MAX);

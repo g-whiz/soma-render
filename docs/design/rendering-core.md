@@ -44,14 +44,17 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | Module | Visibility | Contents |
 | --- | --- | --- |
 | `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
-| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `ColorMode`, `WavelengthCount`, `CancelToken`, `Warning`, `check_materials` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `ColorMode`, `WavelengthCount`, `CancelToken`, `Warning`, `check_materials`, `check_lights` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
 | `output` | public | `RenderedImage`, `PreviewSource`, `ImagerSettings`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
 | `gpu::kernel::check` | private | Checking a node file and compiling the kernels on the CPU (COR-61) |
 | `output::preview` | private | Mapping the image or a channel to the colours of the preview (COR-63) |
 | `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, and `Channel`, which `render` exports, and their checks |
-| `render::view` | private | `Kernel`, `DebugSettings`, `View`, `SolidColoring`, and `WireframeBackground`, which `render` exports, and the studio lights |
+| `render::view` | private | `Kernel`, `DebugSettings`, `PathTracingSettings`, `View`, `SolidColoring`, and `WireframeBackground`, which `render` exports, and the studio lights |
+| `render::path` | private | The wrapper of the path tracing kernel, its buffers, and the dispatches of a pass (COR-38) |
+| `render::progress` | private | `CancelToken`, `PassStatus`, and `Warning`, which `render` exports |
+| `render::problems` | private | The limited list of problems in an error (COR-43) |
 | `render::color` | private | `ColorMode` and `WavelengthCount`, which `render` exports |
 | `render::identifier` | private | The colours of identifiers (COR-24), for the views and for `output::preview` |
 | `render::camera` | private | The film of the camera in the space of COR-15 |
@@ -61,6 +64,7 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, the records of COR-32, and the constants of the film, also as Slang source (COR-2) |
 | `render::albedo` | private | The tables of COR-74 |
 | `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
+| `temporary` | private | The list of temporary files, and `remove_temporary_files`, which the root of the crate exports (COR-64) |
 
 Every call to `slango` or `slang-rhi` is in `gpu` or `render`, which limits the effect of `RSK-2`. No public signature names a type of either crate.
 
@@ -74,15 +78,16 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `random.slang` | The random number generator |
 | `scene.slang` | `SceneData`, and the functions that build a `SurfacePoint` from a hit |
 | `camera.slang`, `tracer.slang`, `light.slang`, `bsdf.slang` | The interfaces and types of the stages |
-| `offset.slang` | The offset of rays that leave a surface, and the check of their hits (COR-55) |
+| `direction.slang` | Local frames, and sampling of directions in a cone or a hemisphere |
+| `offset.slang` | The offset of rays that leave a surface, the shift of hits away from edges, and the check of hits (COR-55) |
 | `texture.slang` | `ITexture`, `Checker` |
 | `material.slang` | The base colour and the emission of a material |
 | `channel.slang` | The one definition of each debug channel |
 | `view.slang` | The views of the debug kernel (COR-24) |
-| `film.slang` | The compensated sums of COR-19 |
-| `debug.slang`, `path_tracing.slang` | The two kernels |
+| `film.slang` | `Film`, the check of each sample (COR-56), and the compensated sums of COR-19 |
+| `debug.slang`, `path.slang` | The two kernels |
 
-These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, such as the D65 table, the terms of the colour matching functions, the matrix of COR-30, and the illuminant codes of COR-32. Each value therefore has one definition, in Rust.
+These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, `render::light`, and `render::path`, such as the D65 table, the terms of the colour matching functions, the matrix of COR-30, the illuminant codes of COR-32, and the codes of the light shapes. Each value therefore has one definition, in Rust.
 
 COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
 
@@ -92,7 +97,8 @@ COR-3. The renderer and the command-line tool have these dependencies. Their ver
 | `exr`, without its default features | EXR files, for output and dome images | BSD-3-Clause |
 | `image`, with the feature `png` only | PNG files, for output | MIT OR Apache-2.0 |
 | `tempfile` | The directory of the Slang files, and the temporary files of COR-64 | MIT OR Apache-2.0 |
-| `clap`, `ctrlc` | The command-line tool only | MIT OR Apache-2.0 |
+| `clap` | The command-line tool only | MIT OR Apache-2.0 |
+| `signal-hook`, with the feature `iterator` only | The signals of COR-66, in the command-line tool on Unix only | MIT OR Apache-2.0 |
 
 `slango` is used with `default-features = false` and the feature `rhi`. Its default feature is `wgpu`, and the two exclude each other.
 
@@ -138,24 +144,24 @@ COR-6. The library embeds its Slang files with `include_str!`. `slango` 1.0.0 ha
 COR-7. The renderer generates one wrapper for each kernel and combination of colour type and node file. It loads the wrapper with `Device::load_module_from_source`. This illustration shows the parts of a wrapper:
 
 ```slang
-import "/tmp/soma-example/soma/path_tracing.slang";
+import "/tmp/soma-example/soma/path.slang";
 import "/tmp/soma-example/soma/color.slang";
 export struct SceneColor : IColor = Spectral<4>;
 import "/tmp/soma-example/soma/texture.slang";
 import "/tmp/nodes/stripes.slang";
 export struct SceneTexture : ITexture = Stripes;
+export struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 
 ParameterBlock<SceneData> scene;
-ParameterBlock<PathData> paths;
-ParameterBlock<StageSettings> settings;
+ParameterBlock<PathSettings> settings;
+ParameterBlock<PathData> path;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void intersect(uint3 thread : SV_DispatchThreadID)
+void shadow(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    if (thread.x >= settings.width)
-        return;
-    intersectStage(scene, paths, thread.y * settings.width + thread.x, settings.depth);
+    RayQueryTracer tracer = { scene };
+    shadowStage(tracer, path, settings.threadIndex(group.xy, thread));
 }
 ```
 
@@ -163,7 +169,13 @@ An entry point has no `uniform` parameters, so such values go into a `ParameterB
 
 One function in `gpu::kernel` writes the lines that choose the node, so that little else has to change if link sessions of slang-rust replace the generated wrapper. That needs a release that has them (`DEC-20`).
 
-The path tracing kernel declares `extern struct SceneColor : IColor`, and both kernels declare `extern struct SceneTexture : ITexture = Checker`. The debug kernel always uses `Rgb`, so its wrapper exports no `SceneColor`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
+The path tracing kernel declares `extern struct SceneColor : IColor`, and both kernels declare `extern struct SceneTexture : ITexture = Checker`. The debug kernel always uses `Rgb`, so its wrapper exports no `SceneColor`.
+
+The path tracing kernel also declares `extern struct SceneBsdf : ISceneBsdf = DefaultBsdf` for its surfaces (COR-36). `ISceneBsdf` is an alias of `ISurfaceBsdf<SceneColor>`, and `DefaultBsdf` is one of `Diffuse<SceneColor>`.
+
+The wrapper of this kernel always exports `SceneBsdf`, because otherwise an export of that name in a node file would replace the BSDF without a message. The export uses the two aliases, so that a node file can have public helpers named `SceneColor`, `Diffuse`, or `ISurfaceBsdf`. A test can export another type.
+
+With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
 A `ParameterBlock` of the wrapper can have a type that an imported module declares. That type can hold an acceleration structure, as `SceneData` does.
 
@@ -186,7 +198,11 @@ With a relative import in the wrapper, a file in the working directory could the
 
 The files of the renderer import each other as `soma.name`, such as `soma.texture`, and the wrapper imports the kernel first. Only the two together load these names before Slang reads the node file. A file `soma/texture.slang` beside a node file then cannot replace the one of the renderer, and a node file can import a neighbour that has the same name as a file of the renderer.
 
-A kernel file is an exception, because the wrapper imports it by path and not as `soma.name`. A node file that imports `soma.debug` gets a file `soma/debug.slang` beside it, if one exists.
+This order does not protect a name that the kernel does not load as `soma.name`, such as `soma.debug`, which the wrapper imports by path. A file `soma/debug.slang` beside the node file would replace such a module without a message.
+
+All module names that start with `soma/` therefore belong to the renderer. Slang names the module of `import soma.debug;` `soma/debug`, and that of an import in quotes by the text between the quotes. When a module has such a name and its file is outside the directory of COR-6, the renderer returns an `InvalidNode` error that names the file.
+
+The rule does not cover an import whose text starts in another way, such as `import "./soma/debug.slang";`, or an `#include`, for which Slang reports only the path of the file.
 
 COR-8. A context keeps each loaded module, because `slango` compiles every import again on each load. Without a node file, it uses the kept module whenever the text of the wrapper is the same. With one, each `Render::new` takes these steps:
 
@@ -208,7 +224,7 @@ COR-9. Kernels read and write storage buffers of the element types `f32`, `u32`,
 
 ### 4.4. Submission and Waiting
 
-COR-10. Each `Call::dispatch` of `slango` is one submission and returns before the GPU finishes. A pass ends with a `Buffer::read` of a small buffer, such as the counters of the path tracer, which waits for the GPU. The queued work is then at most one pass, and the renderer can report errors and cancel at that point.
+COR-10. Each `Call::dispatch` of `slango` is one submission and returns before the GPU finishes. A pass ends with a `Buffer::read` of a small buffer, such as the number of invalid samples (COR-56), which waits for the GPU. The queued work is then at most one pass, and the renderer can report errors and cancel at that point.
 
 ### 4.5. Failures
 
@@ -243,12 +259,13 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `instanceTransforms` | `[f32; 4]` | Three rows of object to world |
 | `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
 | `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
-| `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one |
+| `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 10 elements, and the last four hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
 | `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
-| `lights` | `[f32; 4]` | Shape, frame, density constants, and emission |
 | `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
 
-An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element, and a table that a shader loops over, such as `lights`, also has a count. Meshes that share their arrays are uploaded once.
+Only the path tracer binds the lights, so they are in a block of their own, `LightTable`. It holds the number of lights and the buffer `records`, which has six `[f32; 4]` elements for the shape, position, orientation, and emission of each light.
+
+An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element. Meshes that share their arrays are uploaded once.
 
 COR-14. Each distinct mesh has one opaque `Blas`, and each visible instance is one entry of the `Tlas`, whose ID is the index of the instance. Its two elements in `instances` start at twice that index. A hidden instance and an instance of a mesh without triangles are left out. `slango` rejects a `Tlas` without an instance, so a scene with nothing to show gets one placeholder triangle whose instance mask is 0, which no ray meets.
 
@@ -306,6 +323,9 @@ impl RenderTarget {
 
 #[non_exhaustive]
 pub enum Kernel { Debug(DebugSettings), PathTracing(PathTracingSettings) }
+impl Kernel {
+    pub fn name(self) -> &'static str;
+}
 
 #[non_exhaustive]
 pub struct FilmSettings { pub resolution: [NonZeroU32; 2], pub region: Option<Region> }
@@ -337,6 +357,9 @@ pub enum WireframeBackground { None, Solid(SolidColoring) }
 
 #[non_exhaustive]
 pub struct PathTracingSettings { pub color: ColorMode, pub max_depth: u32 }
+impl PathTracingSettings {
+    pub fn check(self) -> Result<()>;
+}
 pub enum ColorMode { Rgb, Spectral { wavelengths: WavelengthCount } }
 pub struct WavelengthCount { /* private */ }
 impl WavelengthCount {
@@ -345,7 +368,7 @@ impl WavelengthCount {
 }
 ```
 
-`RenderTarget::new` sets the default of every field but the camera.
+`RenderTarget::new` sets the default of every field but the camera. The default kernel is the debug kernel with the solid view, which differs from the default of `soma render` (COR-65).
 
 COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each with one name and one default (PRP-2). The defaults are 1280 by 720 pixels, the whole image, 64 samples, seed 0, and no override.
 
@@ -353,7 +376,13 @@ COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each w
 
 A region that is not completely inside the image is an `InvalidRenderTarget` error. So is an image with a side of more than 65,535 thread groups of 8 pixels, whatever its region. The buffer of a channel holds only the region, or the whole image without one, and a buffer of more than `u32::MAX` bytes gives the same error.
 
-`FilmSettings::check` and `SamplingSettings::check` find these errors without a GPU, and `View::check` finds a wrong distance of the occlusion view (COR-24). `soma render` uses all three before it reads the scene.
+`max_depth` is at most 1,024, because each depth costs four dispatches even when no path is left (COR-39). A larger value is an `InvalidRenderTarget` error. With 0, the image shows only lights and emitting surfaces.
+
+These methods find the errors without a GPU, and `soma render` calls them before it reads the scene:
+
+- `FilmSettings::check` and `SamplingSettings::check` check the values above.
+- `PathTracingSettings::check` checks the depth.
+- `View::check` checks the distance of the occlusion view (COR-24).
 
 `aovs` is empty by default, and a channel that it names twice is rendered once.
 
@@ -369,6 +398,7 @@ impl<'gpu> Render<'gpu> {
         target: &RenderTarget,
         nodes: &NodeLibrary,
     ) -> Result<Self>;
+    pub fn pass_count(&self) -> NonZeroU32;
     pub fn render_pass(&mut self, cancel: &CancelToken) -> Result<PassStatus>;
     pub fn read_pass(&self) -> Result<Vec<[f32; 4]>>;
     pub fn read_image(&self) -> Result<RenderedImage>;
@@ -381,6 +411,7 @@ pub enum PassStatus { Added { samples: u32 }, Finished, Cancelled }
 #[derive(Clone, Default)]
 pub struct CancelToken { /* Arc<AtomicBool> */ }
 impl CancelToken {
+    pub fn new() -> Self;
     pub fn cancel(&self);
     pub fn is_cancelled(&self) -> bool;
 }
@@ -389,20 +420,25 @@ impl CancelToken {
 pub enum Warning {
     NegativeDomeValues { count: u64 },
     InvalidSamples { count: u64 },
+    NoLight,
 }
 ```
 
-`Warning` reports a problem that does not stop the render. COR-49 and COR-56 give the conditions, and its `Display` text is what the tool prints.
+`Warning` reports a problem that does not stop the render, and its `Display` text is what the tool prints. COR-49 and COR-56 give the conditions of the first two.
 
-COR-20. A render has two pass buffers, one for the pass in progress and one for the last complete pass. The last dispatch of a pass adds the samples in progress to the accumulation buffer (PRP-7), and the two pass buffers are then exchanged.
+`NoLight` means that the path tracer renders a scene that has no light and no visible instance with an emissive material, so the image is black. It is known before the first pass. A light with a brightness of 0 still counts as a light.
 
-`render_pass` checks the token before each dispatch. A cancelled pass skips the last dispatch and the exchange, so it changes nothing that a caller can read. The next call of `render_pass` renders the same sample again from its start.
+COR-20. A render has one pass buffer (PRP-7). Only the last dispatch of a pass writes to it and adds the samples to the sums, so until then it holds the last complete pass.
 
-`read_pass` returns the last complete pass, and `read_image` returns the mean of all complete passes. Before the first complete pass, both return an error of the kind `NoCompletePass`.
+`render_pass` checks the token before each dispatch. A cancelled pass skips the last dispatch, so it changes nothing that a caller can read. The next call of `render_pass` renders the same sample again from its start.
 
-COR-21. The debug kernel needs one pass for all channels. Each channel has one dispatch, which writes the buffer that `read_image` reads, without accumulation. A view averages `samples` passes, with the ray at a random position in the pixel.
+`read_pass` returns the last complete pass. A pixel holds its RGB value and 1, or four zeros when its sample was invalid (COR-56). A render of channels only has no samples, so the call gives an `InvalidRenderTarget` error.
 
-`Finished` means that the requested samples exist and that the call did no work.
+`read_image` returns the mean of all complete passes. Before the first complete pass, both methods return an error of the kind `NoCompletePass`.
+
+COR-21. The first pass renders all channels of the debug kernel. Each channel has one dispatch, which writes the buffer that `read_image` reads, without accumulation. A view averages `samples` passes, with the ray at a random position in the pixel.
+
+`pass_count` returns the number of passes of the finished image, which is `samples`, or 1 for a render of channels only. `Finished` means that these passes exist and that the call did no work.
 
 `Render::new` loads the kernel, and every pass uses that module, so a later change in a node file has no effect on the render.
 
@@ -461,13 +497,13 @@ Of the studio lights and the MatCap of PRP-9, `M1` has only the lights, because 
 
 COR-25. The renderer translates materials only for a channel, view, or kernel that reads their parameters, and only those of visible instances. The channel `material` and the colouring `Material` read only the identifier. A scene with a material that `M1` cannot render therefore still shows its geometry.
 
-`check_materials` translates the materials of all visible instances without a GPU, so it reports the problems of COR-43 whatever an image would show.
+`check_materials` translates the materials of all visible instances without a GPU. It applies the rules of COR-43 for the kernel that the caller names, whatever an image would show. It can therefore reject a scene whose geometry the debug kernel can still show.
 
 ## 8. Colour
 
 ### 8.1. Compile-Time Choice
 
-COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`, whose default is `Spectral` (`COQ-3`). No GPU code branches on the choice.
+COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`. Its default is `Spectral` until the owner answers `COQ-3`. No GPU code branches on the choice.
 
 `DEC-7` says that the choice is made at compile time. This design reads that as the compile time of Slang, with one binary, and the owner has not confirmed this reading (`COQ-6`).
 
@@ -495,11 +531,13 @@ public interface IColor
     This keepHero();
     float hero();
     float mean();
-    float4 pack(int index);
+    float largest();
+    static This load(RWStructuredBuffer<float4> buffer, uint slot);
+    void store(RWStructuredBuffer<float4> buffer, uint slot);
 }
 ```
 
-For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. Kernels, BSDFs, lights, and textures use only this interface.
+For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. `load` and `store` read and write the colour of a slot in the buffers of COR-40. Kernels, BSDFs, lights, and textures use only this interface.
 
 ### 8.2. Working Space
 
@@ -574,7 +612,7 @@ $$x = (a \, t + b) \, t + c, \quad t = \frac{\lambda - \lambda_a}{\lambda_b - \l
 
 The scaled variable keeps the evaluation in `f32` accurate. `SigmoidSpectrum` in the kernel has to use the same variable and the same order of $a$, $b$, and $c$, or the coefficients give a different spectrum. It clamps the result to the range 0 to 1, because rounding in `f32` can leave that range.
 
-`render::spectrum` computes the coefficients on the CPU when a scene is uploaded. A colour with a component outside the range 0 to 1 is an `InvalidValue` error.
+`render::spectrum` computes the coefficients on the CPU when a scene is uploaded for the path tracer. A colour with a component outside the range 0 to 1 has no such spectrum, and COR-43 rejects it.
 
 Equal components give a constant reflectance. Reflectances of exactly 0 and 1 have no finite constant coefficient, so the magnitude of that coefficient is limited to $10^6$, at which the evaluation in `f32` gives 0 and 1.
 
@@ -613,13 +651,18 @@ public interface ICamera { Ray generate(float2 filmPosition); }
 public interface ITracer
 {
     Hit closest(Ray ray);
-    bool occluded(Ray ray);
+    Hit closestAfterLeaving(Ray ray);
+    bool isOccludedAfterLeaving(Ray ray);
 }
 public interface IBsdf<C : IColor>
 {
     C evaluate(float3 outgoing, float3 incoming);
     C pdf(float3 outgoing, float3 incoming);
     BsdfSample<C> sample(float3 outgoing, float4 random);
+}
+public interface ISurfaceBsdf<C : IColor> : IBsdf<C>
+{
+    static This fromBaseColor(C baseColor);
 }
 public struct BsdfSample<C : IColor>
 {
@@ -646,9 +689,13 @@ public interface ILightSampler<C : IColor>
 }
 ```
 
-The debug kernel calls the functions `cameraRay` of `camera.slang` and `closestHit` of `tracer.slang`.
+`PinholeCamera`, `RayQueryTracer`, `UniformLights`, and `Diffuse` implement these interfaces. The debug kernel calls the functions `cameraRay` of `camera.slang` and `closestHit` of `tracer.slang` directly.
 
-`IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
+The path tracing kernel builds the BSDF of a surface with `fromBaseColor` of the link-time type `SceneBsdf` (COR-7).
+
+The two methods of `ITracer` whose names end in `AfterLeaving` are for rays that start on a surface, and they check each hit as COR-55 requires.
+
+The directions of `IBsdf` are in the frame of the shading normal, which is the +Z axis there. `IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
 
 `choose` selects a light, and `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. `LightSample::value` is the radiance that arrives. For a light of a single direction, `isDelta` is set, `value` is the irradiance instead, and `pdf` is 1. For a distant light and a dome light, `distance` is the largest finite `f32`.
 
@@ -660,20 +707,24 @@ Tracing stays a stage of its own, so a ray tracing pipeline can replace it when 
 
 ### 9.2. Schedule
 
-COR-38. A pass runs these compute shaders. The sequence from `reset` to `shadow` repeats for each surface interaction, up to `max_depth`:
+COR-38. A pass runs these compute shaders. It starts with `reset` and `generate`, and the sequence `reset`, `intersect`, `shade`, and `shadow` then repeats for each surface interaction, up to `max_depth`:
 
 | Shader | Work |
 | --- | --- |
-| `generate` | Draws the film position and wavelengths, writes the camera ray, and fills the path queue |
-| `reset` | Sets the counters of the queues that this depth fills to zero |
-| `intersect` | Traces the ray, writes the hit, and adds the emission of each light that the ray meets before the nearest surface |
-| `shade` | Adds the emission of the surface, chooses one light and samples it, applies Russian roulette, samples the BSDF, and fills the shadow queue and the next path queue |
+| `reset` | Sets the counters of the queues that the next shaders fill to zero |
+| `generate` | Draws the wavelengths, sets the initial values of each path, and fills the path queue |
+| `intersect` | Traces the ray, and adds the emission of the nearest surface and of each light that the ray meets before it. Moves the hit away from the edges of its triangle and writes it with its position and offset (COR-55) |
+| `shade` | Chooses one light and samples it, applies Russian roulette, samples the BSDF, and fills the shadow queue and the next path queue |
 | `shadow` | Traces the shadow rays and adds the light that arrives |
 | `accumulate` | Converts the radiance to the working space, checks it, and adds it to the film |
 
-One more `intersect` follows the last depth, so that the last ray can reach a light. No `shade` follows it, so it also adds the emission of the surface that the ray hits. An emissive mesh and a light of the same shape then give the same image at every `max_depth`. A pass has $4D + 3$ dispatches for a depth of $D$.
+One more `intersect` follows the last depth, so that the last ray can reach a light or an emitting surface, and `accumulate` ends the pass. Because `intersect` adds both kinds of emission at every depth, an emissive mesh and a light of the same shape give the same image at every `max_depth`. A pass has $4D + 4$ dispatches for a depth of $D$, without those of the channels.
 
-COR-39. A queue is a buffer of slot indices with an atomic counter. `slango` has no indirect dispatch, so each shader is dispatched at the size of the film, and a thread whose index is not below the counter returns at once. Live paths then share thread groups. The CPU does not know how many paths are live, so it always runs every depth.
+At depth 0, `intersect` computes the camera ray from the random numbers of the pixel, so no buffer holds the limits of that ray (COR-18).
+
+COR-39. A queue is a buffer of slot indices with an atomic counter. `slango` has no indirect dispatch, so each shader is dispatched at the size of the film, and a thread whose index is not below the counter returns at once. The CPU does not know how many paths are live, so it always runs every depth.
+
+The dispatch has two dimensions, because a film in one dimension could need more than the 65,535 thread groups that Vulkan guarantees. The shaders that read a queue number their threads group by group, so live paths share thread groups.
 
 The order of the entries in a queue varies between runs, and the image does not, because each slot writes only its own data and a random number depends only on its indices.
 
@@ -681,17 +732,27 @@ COR-40. `PathData` holds these buffers. The buffers of the colour type, written 
 
 | Buffer | Element | Contents |
 | --- | --- | --- |
-| `origin`, `direction` | `[f32; 4]` | The ray, and the number $\xi$ of COR-28 |
+| `origin`, `direction` | `[f32; 4]` | The ray, and after `intersect` the position of the hit in place of its origin. The fourth components hold the number $\xi$ of COR-28 and the offset $\delta$ of COR-55 |
 | `hit` | `[u32; 4]` | Instance index, triangle, and barycentrics as bits |
 | `throughput`, `ratio`, `lightRatio`, `radiance` | $C$ | $\beta$, $r$, the ratio $s$ of COR-46, and the sum so far |
 | `shadowOrigin`, `shadowDirection` | `[f32; 4]` | The shadow ray and its length |
 | `shadowLight` | $C$ | What to add when the light is visible |
-| `pathQueue` (two), `shadowQueue`, `counters` | `u32` | The queues |
-| `passSamples` (two) | `[f32; 4]` | The pass buffers of COR-20 |
-| `accumulation` | Two `[f32; 4]` | The sum of the samples, its compensation (COR-19), and the two compensations of COR-56 |
-| `moments` | `[f32; 4]` | The number of samples, the number of invalid samples, and the two values of COR-56 for the variance |
+| `pathQueue`, `nextPathQueue`, `shadowQueue` | `u32` | The queues. The first two are exchanged at each depth |
+| `counters` | `u32` | The lengths of the three queues |
 
-This is 252 bytes for each pixel with up to four wavelengths, or 332 bytes with more, so a large film can exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
+`Film` holds the results of the path tracer and of the views of the debug kernel:
+
+| Buffer | Element | Contents |
+| --- | --- | --- |
+| `pass` | `[f32; 4]` | The pass buffer of COR-20 |
+| `sums` | `[f32; 4]` | The sum of the samples, and the mean luminance $a$ of COR-56 |
+| `compensations` | `[f32; 4]` | The compensation of each value in `sums` (COR-19) |
+| `moments` | `[f32; 4]` | The number of samples, the number of invalid samples, and $Q$ of COR-56 with its compensation |
+| `invalidSamples` | `u32` | The number of invalid samples of the whole render, in one element |
+
+Without `moments`, the two blocks take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. `moments` adds 16 bytes when the image has a diagnostic (COR-56), and has only one element otherwise. Each channel of COR-23 adds 16 bytes.
+
+A large film can therefore exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
 
 COR-41. The surface data of the first hit is available through the debug channels, and the `shadow` shader is the only place that adds sampled light. A shading stage that receives the total light at a point (PRP-28) can be inserted after `shadow`, with a buffer in place of the direct addition to `radiance`. `M1` has no such stage.
 
@@ -758,7 +819,18 @@ Each of these inputs gives the same error, unless the table of ignored inputs na
 
 The error lists the first 100 problems, each with its material, its node, and the input or output concerned, and gives the number of the others. A quoted name is cut after 1,024 bytes. Without these limits, a scene could fill the memory with one error.
 
-Without the error, an ignored input that has an effect would give a wrong image without a message. The path tracer also returns the error for an opacity below 1 and for a `specular_ior` below 1.
+Without the error, an ignored input that has an effect would give a wrong image without a message. The path tracer also returns the error for an opacity or an index of refraction below 1, from either surface definition.
+
+The path tracer returns an `InvalidValue` error that names the material and the input for these values, unless the table of ignored inputs names the input:
+
+- A `base_weight`, or a component of a reflectance colour, outside the range 0 to 1. The reflectance colours are `base_color`, `specular_color`, `diffuseColor`, and both colours of the checkerboard.
+- An `emission_luminance` that is negative or above half of the largest finite `f32`.
+- An emission colour that COR-34 rejects.
+- A product of `emission_luminance` and the largest component of the emission colour above the same limit, because COR-34 doubles it. For this product, the error names the emission of the material instead of an input.
+
+A surface that reflects more light than it receives adds light at every reflection, so the image has no meaning. The rules are the same in both colour builds, so a scene does not render in one and fail in the other. A material that also has unsupported parts gives the `UnsupportedMaterial` error first.
+
+The debug kernel accepts all these values and shows them, because its channels are where a user looks for such a mistake.
 
 `MaterialOverride::Default` replaces every material, so a user can still render the shapes and the lights of such a scene.
 
@@ -833,17 +905,23 @@ COR-45. The renderer supports the light shapes of the scene model:
 | Distant | Uniform over a cone with half the angle of the light | See below |
 | Dome | Section 9.6 | 1 |
 
-For a distant light with the half angle $\theta$, UsdLux gives the factor $\pi \sin^2 \theta$ up to $\pi / 2$, and $\pi (2 - \sin^2 \theta)$ above it [USDLUX]. A distant light of angle 0 has the factor 1, and its emission is the irradiance on a surface that faces it. Only light sampling reaches such a light.
+For a distant light with the half angle $\theta$, UsdLux gives the factor $\pi \sin^2 \theta$ up to $\pi / 2$, and $\pi (2 - \sin^2 \theta)$ above it [USDLUX]. A distant light of angle 0 has the factor 1, and its emission is the irradiance on a surface that faces it. Only light sampling reaches such a light. A distant light shines along $M (0, 0, -1)$, where $M$ is the linear part of its transform.
 
-A sphere light whose transform scales its axes differently gives an `UnsupportedLight` error, because the shape is then an ellipsoid. A sphere light emits outward only. For a point inside it, `sample` returns the value and the density zero, and a ray that starts there collects nothing from it.
+A sphere light whose transform makes it an ellipsoid gives an `UnsupportedLight` error. The squared lengths of the transformed axes can differ from their mean by at most $10^{-4}$ of that mean, and the same limit holds for the dot product of two axes. A rotation written with four decimals is within the limit.
 
-A rectangle emits on the side to which $M^{-T} (0, 0, -1)$ points, where $M$ is the linear part of its transform. This is the side of the local -Z axis under a mirrored transform too, for the reason in COR-16. For a point behind the rectangle or in its plane, `sample` returns the density zero. The world-space area is $|M_x \times M_y| \, w \, h$ for the first two columns of $M$, the width $w$, and the height $h$.
+A sphere light emits outward only. For a point inside it, `sample` returns the value and the density zero, and a ray that starts there collects nothing from it.
+
+A rectangle emits on the side to which $M^{-T} (0, 0, -1)$ points. This is the side of the local -Z axis under a mirrored transform too, for the reason in COR-16. For a point behind the rectangle or in its plane, `sample` returns the density zero. The world-space area is $|M_x \times M_y| \, w \, h$ for the first two columns of $M$, the width $w$, and the height $h$.
 
 Lights are visible to every ray, and they neither block nor scatter light. A ray passes through a sphere or a rectangle in front of the nearest surface and collects its emission on the side that emits. Shadow rays ignore the shapes for the same reason, so both techniques of COR-46 estimate the same image.
 
 `intersect` tests every light for each ray, so the cost grows with the number of lights, and more than 1,024 lights give `SceneTooLarge`. `M5` covers many lights.
 
-COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. The density $p_l$ is the product of `choicePdf` and `pdf` for the light. The balance heuristic combines light sampling with BSDF sampling and with the wavelengths of COR-29. A light sample in the direction $\omega$ adds this, where $\beta$ and $r$ are the values before the scattering, $f_j$ includes the cosine, and $p_k$ is the density of the BSDF for $\lambda_k$:
+A light whose size, position, or emission does not fit in `f32` gives an `InvalidValue` error that names the light. `check_lights` finds the errors of the lights without a GPU. It has no camera, and the positions on the GPU are relative to the camera (COR-15), so only `Render::new` finds a light that is too far from it.
+
+COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. `choose` multiplies the upper 22 bits of a random number by the number of lights, and with the limit of COR-45 the product fits in 32 bits.
+
+The density $p_l$ is the product of `choicePdf` and `pdf` for the light. The balance heuristic combines light sampling with BSDF sampling and with the wavelengths of COR-29. A light sample in the direction $\omega$ adds this, where $\beta$ and $r$ are the values before the scattering, $f_j$ includes the cosine, and $p_k$ is the density of the BSDF for $\lambda_k$:
 
 $$\frac{\beta_j \, f_j(\omega) \, L_j / p_l(\omega)}{\mathrm{mean}_k \left( r_k \, (p_l(\omega) + p_k(\omega)) / p_l(\omega) \right)}$$
 
@@ -908,7 +986,7 @@ A file in 16-bit floating point cannot hold more than 65,504, so the sun of such
 
 ### 9.7. Numerical Care
 
-COR-55. The position of a hit is interpolated from the points of the triangle, because the error of a position computed from the length of the ray grows with the distance. A shadow ray to a sphere or a rectangle ends slightly before the light.
+COR-55. The position of a hit is interpolated from the points of the triangle, because the error of a position computed from the length of the ray grows with the distance. A shadow ray to a sphere or a rectangle ends $10^{-4}$ of its length before the light. `intersect` uses the same margin for a light that a path meets, so both techniques of COR-46 agree on which surfaces hide a light.
 
 Rounding can make a ray hit the surface that it starts from. Every ray that leaves a surface, such as a shadow ray, a ray after a BSDF sample, or a ray of the occlusion view, therefore needs both an offset of its origin and a check of its hit. A camera ray needs neither, because it does not start on a surface.
 
@@ -956,13 +1034,28 @@ $$\delta = (1 + 32 u) \, \frac{\varepsilon_1 + \varepsilon_2 + \varepsilon_3 + \
 
 $\delta$ is 0 when the denominator is not positive or the result is not finite. This includes a triangle whose computed normal is zero (COR-16).
 
+In the path tracer, `intersect` computes $\delta$ and stores it for `shade` (COR-40). The formula needs the transform that the ray query reports, and storing one value for each path takes less memory than storing the transform.
+
+`intersect` also moves a hit that is close to an edge of its triangle into the triangle, because the offset alone does not keep a path inside a closed room. Beside the edge where two walls meet, the new origin can lie behind the other wall. It can also lie so close in front of that wall that the check of hits rejects the real hit. In both cases the ray leaves the room, and light from outside enters it.
+
+For each vertex $k$, let $l_k$ be the length of the opposite edge, and let $a$ be the area of the triangle, both in the world. The shader raises each barycentric weight to at least this value and then divides the three weights by their sum:
+
+$$\min\left(\frac{4 \delta \, l_k}{2 a}, \frac{1}{3}\right)$$
+
+The hit then lies about four offsets or more from each edge, and it stays in the plane of the triangle. In a triangle that is too small for this distance, it moves towards the centroid. The shader computes the stored $\delta$ for the moved hit. The occlusion view does not move its hits.
+
+Light can still leak in two places:
+
+- In a sharp wedge between two walls. At the distance $d$ from the edge, the new origin has the height $d \sin\theta - \delta \cos\theta$ above the other wall for the angle $\theta$ between the walls, which is small or negative when $\theta$ is small.
+- Where two separate meshes intersect, because the line of intersection is not an edge of either mesh.
+
 The check of a hit uses the values of the triangle that the ray hits. With the height $h = n^T (B o + b - v_0)$ of the origin $o$ and its change $v = n^T B d$ along the direction $d$ of the ray, the bounds $\varepsilon_h$ and $\varepsilon_v$ of their errors are:
 
 $$\varepsilon_h = \lvert n^T e_1 \rvert + \lvert n^T e_2 \rvert + 8 u \, (\tilde{n}^T \tilde{B} \tilde{o} + \tilde{n}^T \tilde{b}) + 4 u \, \tilde{n}^T (\tilde{v}_0 + \tilde{e}_1 + \tilde{e}_2), \quad \varepsilon_v = 8 u \, \tilde{n}^T \tilde{B} \tilde{d}$$
 
 The hit counts only when the ray starts on one side of the plane and moves towards it, both by more than the errors, which means $h > \varepsilon_h$ and $v < -\varepsilon_v$, or $h < -\varepsilon_h$ and $v > \varepsilon_v$.
 
-A hit on a triangle whose computed normal is zero never counts, because its area is zero up to rounding, and the ray can start on it without an offset. A point whose shading normal is zero counts as open in the occlusion view, because no direction is defined for its rays.
+A hit on a triangle whose computed normal is zero never counts, because its area is zero up to rounding, and the ray can start on it without an offset. A point whose shading normal is zero counts as open in the occlusion view, and a path ends there, because no direction is defined for its rays.
 
 When the check rejects a hit, the search goes through the hits in the order of distance, and it continues from the next `f32` after the distance of each one that the check rejects. After eight rejected hits in that order, the ray counts as one without a hit.
 
@@ -976,15 +1069,19 @@ For a triangle whose width is the fraction $r$ of its length, the limit rises by
 
 A scattered direction that lies on different sides of the shading and the geometric normal has the value zero. The solid angle of a small cone is computed as $4 \pi \sin^2(\theta / 2)$, because $1 - \cos\theta$ loses its digits.
 
-COR-56. `accumulate` replaces a sample that is not finite with zero and counts it (PRP-11). The image stays usable, but the lost samples bias it. Every render counts its invalid samples and gives a `Warning` with their number, whether or not the caller asks for the channel `invalid` of COR-22.
+COR-56. `accumulate` replaces an invalid sample with zero and counts it (PRP-11). A sample is invalid when a component is not finite or has a magnitude above $10^{30}$. The sum of $2^{24}$ samples (COR-19) within this limit stays finite in `f32`.
 
-`accumulate` also updates the mean $a$ of the luminance $y$ and the sum $Q$ of its squared deviations with the update of Welford, for the sample number $i$:
+The shader compares the bits of the magnitude with those of the limit, because the driver of NVIDIA was observed to remove tests of the bit pattern for an infinity or a NaN from this kernel. It keeps `isfinite` and comparisons with a limit.
+
+The image stays usable, but the lost samples bias it. Every render counts its invalid samples and gives a `Warning` with their number, whether or not the caller asks for the channel `invalid` of COR-22.
+
+When the image has a diagnostic, which is the channel `invalid`, `samples`, or `variance`, `accumulate` also counts the samples of each pixel in `moments`. It then updates the mean $a$ of the luminance $y$ and the sum $Q$ of its squared deviations with the update of Welford, for the sample number $i$:
 
 $$a_i = a_{i-1} + \frac{y_i - a_{i-1}}{i}, \quad Q_i = Q_{i-1} + (y_i - a_{i-1}) \, (y_i - a_i)$$
 
-Both additions are compensated as in COR-19. The compensation corrects each next addition, and is not collected and added at the end, because every update reads the current mean. The two unused components of `accumulation` hold it.
+Both additions are compensated as in COR-19. The compensation corrects each next addition, and is not collected and added at the end, because every update reads the current mean.
 
-The channel `variance` is $Q_i / (i (i - 1))$, and positive infinity for one sample. The difference between a mean of squares and a squared mean would lose its digits in `f32` and could be negative.
+The channel `variance` is $Q_i / (i (i - 1))$, and positive infinity for one sample or when $Q_i$ is not finite. The difference between a mean of squares and a squared mean would lose its digits in `f32` and could be negative.
 
 ### 9.8. Bias
 
@@ -993,7 +1090,8 @@ COR-57. This table lists every choice of the path tracer that changes the expect
 | Choice | Effect |
 | --- | --- |
 | `max_depth`, 8 by default | Light from longer paths is missing |
-| Ray offsets, the check of hits, and shortened shadow rays | Light can leak or be lost between surfaces that are closer than the limit of COR-55, and light can leak after eight rejected hits or through a triangle whose computed normal is zero |
+| Ray offsets, the check of hits, and shortened shadow rays | Light can leak or be lost between surfaces that are closer than the limit of COR-55, and light can leak after eight rejected hits, through a triangle whose computed normal is zero, or in the two places that COR-55 names |
+| Moving hits away from edges (COR-55) | The light is computed for a slightly different point of the same triangle |
 | Shading normals | Light is lost where the shading and geometric normals disagree |
 | Replacing invalid samples | Light is lost, and the count is reported |
 | `f32` sums | Rounding, within the bound of COR-19 for any number of samples |
@@ -1041,7 +1139,7 @@ public struct Stripes : ITexture
 
 The interface is generic over the colour type, so one node file can work in both colour builds. A file that asserts that `C` is `Rgb` compiles in the RGB build only.
 
-A node file imports the interface as `import soma.texture;`. This import also provides `IColor`, `ISpectrum`, and the spectra of COR-32, so a node file can bring its own spectrum (COR-35). The quoted form `import "soma/texture.slang";` takes a file of that name beside the node file instead, if one exists.
+A node file imports the interface as `import soma.texture;`. This import also provides `IColor`, `ISpectrum`, and the spectra of COR-32, so a node file can bring its own spectrum (COR-35). COR-7 limits the names under which it can import other files of the user.
 
 COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`, with the squares of COR-43. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
 
@@ -1055,7 +1153,7 @@ pub struct NodeLibrary { /* private */ }
 impl NodeLibrary {
     pub fn new() -> Self;
     pub fn replace(&mut self, definition: &str, file: NodeFile) -> Result<()>;
-    pub fn check(&self, color: ColorMode) -> Result<()>;
+    pub fn check(&self, kernel: Kernel) -> Result<()>;
 }
 ```
 
@@ -1069,23 +1167,25 @@ COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII lett
 
 The file name needs the extension `.slang`, because Slang adds it to any other name and would open another file.
 
-`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. An alias of `SceneTexture` has the same effect, and COR-61 finds it. The name `SceneColor` is also rejected, because the wrapper of the path tracing kernel declares a type of that name.
+`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. An alias of `SceneTexture` has the same effect, and COR-61 finds it. The names `SceneColor` and `SceneBsdf` are also rejected, whatever the kernel, because the wrapper of the path tracing kernel exports types of those names (COR-7).
+
+In the path tracer, the export of the wrapper was observed to win over an export of `SceneBsdf`, `SceneColor`, or `SceneTexture` in a node file.
 
 The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, such as `scene`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
 
-No other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
+Apart from the helpers that COR-7 names, no other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
 
-COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper.
+COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. It always checks the debug kernel, because an image of the path tracer can have channels that the debug kernel fills (COR-22). It also checks the path tracing kernel when `kernel` selects it.
 
 The check has these steps:
 
 1. It reads the node file, and rejects one that is not UTF-8 or contains a zero byte.
-2. It loads the wrapper of each kernel without the node file, and rejects a type name that is already in use (COR-60). This also loads the modules of the renderer before the node file, as COR-7 requires.
+2. It loads the wrapper of each of these kernels without the node file, and rejects a type name that is already in use (COR-60). This also loads the modules of the renderer before the node file, as COR-7 requires.
 3. It compiles the node file in the same session. The error gives the text of Slang with its file, line, and column.
 4. It rejects each shader parameter that the file or its imports declare, such as a global `uniform` value or a buffer, because the renderer sets none of them. The error gives their names. The step also rejects a specialization constant, even one with a default value. Functions and `static const` values are allowed.
 5. It looks up the type through a small generated module that imports the node file as the wrapper does, so a private type of the same name in an import does no harm. It rejects a type that is missing, and one that stands for `SceneTexture`: as an alias, through an import, or with `SceneTexture` as a type argument. When the file also passes on another type of the same name with `__exported import`, the type counts as missing, and the message names this cause too.
 6. It compiles another generated module, which exports the named type as `ITexture`. An error here, or in step 5 for a type that exists, means that the type is not public, has type parameters, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message.
-7. It compiles the debug kernel with the node, and then the path tracing kernel with the node for the colour build that `color` selects. An error in the path tracing kernel names the colour build.
+7. It compiles the debug kernel with the node, and then the path tracing kernel, if selected, for the colour build in its settings. An error in the path tracing kernel names the colour build.
 
 Without a node file, `NodeLibrary::check` runs only step 7, with the built-in texture.
 
@@ -1095,7 +1195,7 @@ The check compiles with the settings that `slang-rhi` uses on Vulkan: SPIR-V wit
 
 The check also assumes `spvRayQueryKHR`, the capability of the ray queries that COR-4 requires. `slang-rhi` passes every capability that the GPU reports to Slang, and the check does not know the others. It can therefore accept a file with a `__target_switch` on one of those that the device rejects, or reject one that the device accepts.
 
-Slang loads a compiled module `name.slang-module` in place of `name.slang`, even when it is out of date, and gives no message. `slango` 1.0.0 has no option against this. In steps 3, 5, and 6, and whenever a context lists the files (COR-8), the renderer therefore asks Slang which modules it loaded, and rejects a compiled one with an error that names it. This covers the node file and every module that it imports, so a node file cannot use a library that exists only as a compiled module.
+Slang loads a compiled module `name.slang-module` in place of `name.slang`, even when it is out of date, and gives no message. `slango` 1.0.0 has no option against this. In steps 3, 5, and 6, and whenever a context lists the files (COR-8), the renderer therefore asks Slang which modules it loaded, and rejects a compiled one with an error that names it. This covers the node file and every module that it imports, so a node file cannot use a library that exists only as a compiled module. At the same points, the renderer checks the names of the modules (COR-7).
 
 A compile error in step 7, or in the load on the device, shows the errors in the node file and in the files that it imports. Slang returns diagnostics as text only, so the renderer keeps each error whose place is neither in the wrapper nor in a file of the renderer. When there is none, the error shows the whole text, and if that text reports an ambiguous name, it advises the user to rename the type or the function.
 
@@ -1105,7 +1205,7 @@ A problem with the node file is an `InvalidNode` error, and so is a shader that 
 
 ## 11. Image Output
 
-COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers. The data window is the rendered region, and the display window is the whole image.
+COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers and counts are 32-bit unsigned integers. The data window is the rendered region, and the display window is the whole image.
 
 A render whose view is a channel has no image, so its file holds only channels.
 
@@ -1115,9 +1215,9 @@ In a file with an image, the attribute `soma.samples` holds the number of comple
 
 `soma.color` holds the colour build, `rgb` or `spectral`, and is always `rgb` for a view. The option `--color` accepts the same names, which `ColorMode::name` returns. `soma.wavelengths` holds the number of wavelengths as an integer, and only a spectral image has it.
 
-A file that holds only channels has none of these four attributes.
+`soma.kernel` names the kernel, `path` or `debug` (PRP-36). `soma.max-depth` holds `max_depth` as an integer, and only an image of the path tracer has it.
 
-The attributes for the kernel and the biased features, which PRP-36 proposes, come with the path tracer in step 7 of COR-72.
+A file that holds only channels has none of the attributes whose names start with `soma.`.
 
 COR-63. `write_png` writes an 8-bit preview of the rendered region and takes a `PreviewSource`, which says what to show:
 
@@ -1160,6 +1260,10 @@ On Unix, the new file has the read, write, and execute permissions of the regula
 
 Until these permissions are set, only the user can read the temporary file. Access control lists are not copied, so a restriction that only such a list sets is lost.
 
+A process that ends at once runs no destructors, so it would leave the directory of COR-6 and an unfinished output file behind. The library therefore keeps a list of its temporary files, and a caller that is about to end the process calls `remove_temporary_files`, which removes everything on the list. The function ignores failures, and a finished output file is not on the list.
+
+The list closes when the removal starts, so that no other thread leaves a new file behind. Every later call that needs a temporary file fails, such as `GpuContext::new` or `write_exr`. The function waits for a file that another thread is creating, without a limit when a file system does not answer.
+
 ## 12. Command-Line Tool
 
 ### 12.1. Commands
@@ -1174,10 +1278,10 @@ soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view in
 ```
 
 - `devices` prints one adapter name on each line of standard output, followed by ` (software renderer)` for an adapter of the kind `Software`. This mark is not part of the name, so `--adapter` does not accept it.
-- `check` reads the scene, translates the materials of its visible instances and its lights, decodes a dome image, and compiles the kernels with the node file (COR-61). It needs no GPU and writes no image.
+- `check` reads the scene, translates the materials of its visible instances and its lights, decodes a dome image, and compiles the kernels with the node file (COR-61), all for the kernel that `--kernel` selects. It needs no GPU and writes no image.
 - `render` renders one image.
 
-`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. The line for the shaders names the colour build. With `--default-material`, it prints that it did not check the materials. It never checks the cameras or whether a GPU accepts the shaders. The lights and the dome image come with steps 7 and 9 of COR-72.
+`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. The line for the shaders names the colour build. With `--default-material`, it prints that it did not check the materials. With `--kernel debug`, it prints that it did not check the lights, which that kernel does not use. It never checks the cameras or whether a GPU accepts the shaders.
 
 These options apply to `check` and `render`:
 
@@ -1188,7 +1292,8 @@ These options apply to `check` and `render`:
 | `--asset-root DIR` | None | Another asset root. It can be repeated |
 | `--node NAME=FILE:TYPE` | None | Replace a built-in node (COR-59). The name ends at the first `=`, and the type starts after the last `:` |
 | `--default-material` | Off | Replace every material with the default one |
-| `--color rgb\|spectral` | `spectral` | The colour build |
+| `--kernel path\|debug` | `path` | The kernel |
+| `--color rgb\|spectral` | `spectral` (COR-26) | The colour build of the path tracer |
 | `--wavelengths N` | 4 | Wavelengths of a path in the spectral build |
 
 These options apply to `render` only:
@@ -1201,15 +1306,14 @@ These options apply to `render` only:
 | `--camera NAME` | The only camera | The prim path of a camera. It is required when the scene has several |
 | `--resolution WxH` | `1280x720` | The size of the image |
 | `--region X,Y,W,H` | The whole image | The part to render |
-| `--kernel path\|debug` | `path` | The kernel |
-| `--view NAME` | `solid` | What the debug kernel shows: `solid`, `wireframe`, `occlusion`, or a channel |
+| `--view NAME` | `solid` | What the debug kernel shows: `solid`, `wireframe`, `occlusion`, or a channel that is not a diagnostic |
 | `--solid-color NAME` | `material` | The colouring of the solid view, also behind a wireframe: `material`, `object`, `random`, or `texture` |
 | `--wireframe-over solid\|none` | `solid` | Whether the wireframe lies over the solid view or stands alone |
 | `--occlusion-distance X` | The default of COR-24 | The length of the rays of `occlusion`, in scene units |
 | `--aov NAMES` | None | Channels of COR-22 to add, separated by commas |
 | `--samples N` | 64 | Samples for each pixel |
 | `--seed N` | 0 | Seed of the random numbers |
-| `--max-depth N` | 8 | Surface interactions of a path |
+| `--max-depth N` | 8 | Surface interactions of a path (COR-19) |
 | `--adapter TEXT` | The default adapter | Part of an adapter name |
 
 `render` uses a software renderer only when `--adapter` is given. Without the option, it stops with an error when the default adapter is a software renderer, because a slow render would otherwise be the only sign that the driver of the GPU did not load.
@@ -1218,7 +1322,8 @@ When the scene has no camera with the name that `--camera` gives, or has several
 
 Each of these is a usage error, because the tool would otherwise ignore an option silently:
 
-- An option of another kernel or view.
+- An option of another kernel or view, such as `--color` with `--kernel debug`, or `--view` without it.
+- A diagnostic in `--aov` with `--kernel debug`.
 - `--solid-color` with `--wireframe-over none`.
 - `--samples`, `--seed`, or `--exposure` when `--view` names a channel.
 - `--exposure` without `--preview`.
@@ -1230,11 +1335,20 @@ It is also a usage error when `--output` and `--preview` name the same file, dir
 
 ### 12.2. Output and Exit Status
 
-COR-66. Results go to standard output, and progress, warnings, and errors go to standard error. On a terminal, one line shows the samples, the time, and the estimate of the time left. Otherwise a line appears at most every ten seconds.
+COR-66. Results go to standard output, and progress, warnings, and errors go to standard error. On a terminal, one line shows the samples, the time, and the estimate of the time left. Otherwise a line appears at most every ten seconds, and none in the first ten.
 
 An error prints its message, its sources, and each diagnostic with its file and position.
 
-The first interrupt from the keyboard cancels the pass, writes the image of the samples so far, and exits. A second one ends the process at once.
+On Unix, `check` and `render` handle the signals `SIGINT`, which an interrupt from the keyboard sends, and `SIGTERM` in the same way:
+
+- Once the passes have started, the first signal cancels the render. The tool writes the image of the complete passes and exits. When no pass is complete, it writes no image.
+- A second signal, or one before the passes or during `check`, ends the process at once. The tool first calls `remove_temporary_files` (COR-64) and waits at most two seconds for it, so files stay behind when the removal takes longer.
+
+When the tool ends the process at once, it skips the exit handlers, because the process was observed to crash in them with the driver of NVIDIA while another thread used the GPU.
+
+When the tool cannot watch for a signal, as on every system other than Unix, it gives a warning and continues, and the signal keeps its default action.
+
+The tool prints the warnings that are known before the first pass at once, and the others after the last pass. To `NoLight`, it adds a hint to use `--kernel debug`.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -1244,7 +1358,7 @@ The first interrupt from the keyboard cancels the pass, writes the image of the 
 | 3 | No suitable GPU, a software renderer without `--adapter`, not enough GPU memory, or a failure of the GPU |
 | 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written. When only the preview cannot be written, the error says that the image was written |
 | 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
-| 130 | Interrupted. The image exists if at least one pass was complete |
+| 130 | Interrupted by `SIGINT` or `SIGTERM` |
 
 ## 13. Errors
 
@@ -1256,15 +1370,15 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `GpuUnsupported` | The adapter lacks a feature that the renderer needs |
 | `OutOfGpuMemory` | An allocation failed (COR-11) |
 | `GpuFailure` | Any other failure of the GPU layer, such as a failed listing of the adapters, a listed adapter that does not open, a pipeline that the driver refuses, or a failed pass (COR-12) |
-| `TemporaryFiles` | The files of COR-6 cannot be written, or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
+| `TemporaryFiles` | The files of COR-6 cannot be written, also after `remove_temporary_files` (COR-64), or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
 | `SceneTooLarge` | A limit of COR-11, COR-14, or COR-45 |
-| `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image or a region that COR-11 or COR-19 rejects, another setting outside its range, or a diagnostic with the debug kernel |
+| `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image or a region that COR-11 or COR-19 rejects, another setting outside its range, a diagnostic with the debug kernel, or `read_pass` on a render of channels only (COR-20) |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
 | `UnsupportedMaterial` | COR-43 |
 | `UnsupportedLight` | COR-45 and COR-48 |
 | `InvalidImage` | COR-49 |
 | `UnknownNode`, `NodeAlreadyReplaced` | COR-59 |
-| `InvalidNode` | COR-8, COR-60, and COR-61 |
+| `InvalidNode` | COR-7, COR-8, COR-60, and COR-61 |
 | `Shader` | COR-61 |
 | `Output` | An image file cannot be written, or the image lacks what the preview shows (COR-63) |
 
@@ -1304,6 +1418,7 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | Views | The same ray caster, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
 | Node files | The colours that the node gives for the UVs of the same image | A node that is ignored, that receives wrong inputs, or that changes during a render |
 | Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
+| Closed rooms | The inside of a closed box with lights outside, which is black | An offset that lets a path leave through a wall beside an edge |
 | `sample` against `pdf` | A chi-squared test of the histogram of directions, with a bin of its own for the rejected samples of the microfacet lobe, which point below the surface. The integral of the density and the share of that bin add up to 1 | A mismatch in a BSDF, a light, or the dome |
 | Furnace | The known radiance of a constant environment | Energy that a BSDF creates, and wrong weights |
 | Analytic scenes | The irradiance of a sphere, rectangle, and distant light on a diffuse plane | A wrong unit, area, or density |
@@ -1337,7 +1452,6 @@ COR-71. The dome light has these tests:
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
-| `COQ-9` | How does the offset of COR-55 reach the shader `shade`? It needs the transform that the ray query reports, and the buffer `hit` of COR-40 does not hold it. The proposal is that `intersect` computes $\delta$ and stores it, because that needs one value for each path. The other choice is a buffer for the whole transform. | The path tracer |
 | `COQ-11` | Which term does the triangle test need in COR-55 for a driver that computes the edge functions in single precision? A narrow triangle can need more than $8u$ there. | GPU tests on a newer version of lavapipe |
 
 ## 16. Order of Implementation
@@ -1350,7 +1464,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 4. Add the translation of materials with the override, `Checker`, the material channels, and the views with their samples.
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
-7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace. Its kernel replaces `texture_check.slang`, which `NodeLibrary::check` compiles in its place until this step.
+7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace.
 8. Add the specular and metal lobes, which read the tables of COR-74.
 9. Add the dome light.
 10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.

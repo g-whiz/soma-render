@@ -3,7 +3,7 @@ mod gpu {
 
     use crate::ErrorKind;
     use crate::gpu::GpuContext;
-    use crate::math::{Affine3, Vec3, dot};
+    use crate::math::{Affine3, Vec3, dot, unit};
     use crate::node::NodeLibrary;
     use crate::output::RenderedImage;
     use crate::render::channel_tests::gpu::{
@@ -16,8 +16,8 @@ mod gpu {
         at, camera, context, layer, material, mesh, node, render_on, scene,
     };
     use crate::render::{
-        Channel, IDENTIFIER_COLORS, MaterialOverride, PassStatus, Region, Render, RenderTarget,
-        SolidColoring, View, WireframeBackground,
+        CancelToken, Channel, IDENTIFIER_COLORS, MaterialOverride, PassStatus, Region, Render,
+        RenderTarget, SolidColoring, View, WireframeBackground,
     };
     use crate::scene::{Camera, CameraId, Interpolation, Mesh, Scene, Transform};
 
@@ -105,11 +105,6 @@ mod gpu {
             f64::from(column) + fraction(v[0]),
             f64::from(row) + fraction(v[1]),
         ]
-    }
-
-    fn unit(vector: [f64; 3]) -> [f64; 3] {
-        let length = length(vector);
-        vector.map(|component| component / length)
     }
 
     fn light_on(normal: [f64; 3], camera: &Camera) -> f64 {
@@ -663,7 +658,7 @@ mod gpu {
     ) -> RenderedImage {
         let mut render = Render::new(context, scene, target, &NodeLibrary::new()).unwrap();
         for samples in 1..=passes {
-            let status = render.render_pass().unwrap();
+            let status = render.render_pass(&CancelToken::new()).unwrap();
             assert_eq!(status, PassStatus::Added { samples });
         }
         render.read_image().unwrap()
@@ -693,6 +688,26 @@ mod gpu {
                 .all(|it| [0.0, 1.0].map(f64::to_bits).contains(&it.to_bits()))
         );
         assert_ne!(colors(&image), single);
+    }
+
+    #[test]
+    fn gpu_cancelled_view_keeps_its_image() {
+        let context = context();
+        let (scene, id) = scene(&[(square(1.0), at([0.0, 0.0, -2.0]))], camera());
+        let target = target(id, View::default(), 2);
+        let mut render = Render::new(&context, &scene, &target, &NodeLibrary::new()).unwrap();
+        let token = CancelToken::new();
+        let added = |render: &mut Render<'_>, samples| {
+            let status = render.render_pass(&CancelToken::new()).unwrap();
+            assert_eq!(status, PassStatus::Added { samples });
+        };
+        added(&mut render, 1);
+        let image = render.read_image().unwrap();
+        token.cancel();
+        assert_eq!(render.render_pass(&token).unwrap(), PassStatus::Cancelled);
+        assert_eq!(render.read_image().unwrap(), image);
+        added(&mut render, 2);
+        assert_ne!(render.read_image().unwrap(), image);
     }
 
     #[test]

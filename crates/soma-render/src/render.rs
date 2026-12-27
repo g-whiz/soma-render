@@ -16,7 +16,7 @@ use crate::gpu::GpuContext;
 use crate::gpu::kernel::KernelSource;
 use crate::node::NodeLibrary;
 use crate::output::{Colors, Layer, RenderedImage};
-use crate::scene::Scene;
+use crate::scene::{Camera, Scene};
 use crate::{Error, ErrorKind, Result};
 
 mod albedo;
@@ -28,13 +28,21 @@ mod color;
 mod color_tests;
 mod grid;
 mod identifier;
+mod light;
 mod material;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]
 mod offset_tests;
+mod path;
+#[cfg(test)]
+mod path_tests;
+mod problems;
+mod progress;
 #[cfg(test)]
 mod ray_caster;
+#[cfg(test)]
+mod sampling_tests;
 mod spectrum;
 mod target;
 #[cfg(test)]
@@ -46,22 +54,30 @@ mod view_tests;
 
 pub use color::{ColorMode, WavelengthCount};
 pub(crate) use identifier::IDENTIFIER_COLORS;
+pub use light::check_lights;
 pub use material::check_materials;
-pub(crate) use spectrum::shader_constants;
+pub(crate) use path::path;
+pub use progress::{CancelToken, PassStatus, Warning};
 pub(crate) use target::Values;
 pub use target::{Channel, FilmSettings, MaterialOverride, Region, RenderTarget, SamplingSettings};
-pub use view::{DebugSettings, Kernel, SolidColoring, View, WireframeBackground};
+pub use view::{
+    DebugSettings, Kernel, PathTracingSettings, SolidColoring, View, WireframeBackground,
+};
 
 use camera::CameraFrame;
 use grid::round;
+use light::LightTable;
 use material::MaterialTable;
+use path::PathTracer;
+use progress::{Progress, Stop};
 use upload::{Demand, Geometry, Memory, SceneBuffers};
 use view::{ShaderView, studio_lights};
 
 const PASS: &str = "render a pass";
 const READ: &str = "read the image";
+const READ_PASS: &str = "read the pass";
 
-const ACCUMULATION_BUFFERS: u64 = 2;
+const ACCUMULATION_BUFFERS: u64 = 3;
 const DEFAULT_OCCLUSION_FRACTION: f64 = 0.1;
 
 pub(crate) const DEBUG: KernelSource = KernelSource {
@@ -90,6 +106,7 @@ void showView(uint3 thread : SV_DispatchThreadID)
     color: None,
 };
 
+#[cfg(test)]
 pub(crate) const fn texture_check(color: ColorMode) -> KernelSource {
     KernelSource {
         file: "texture_check.slang",
@@ -108,10 +125,20 @@ void checkTexture(uint3 thread : SV_DispatchThreadID)
     }
 }
 
+pub(crate) fn shader_constants() -> String {
+    [
+        spectrum::shader_constants(),
+        light::shader_constants(),
+        path::shader_constants(),
+    ]
+    .concat()
+}
+
 /// One image that a GPU renders, from a copy of the scene in its memory.
 ///
-/// Call [`Render::render_pass`] until it returns [`PassStatus::Finished`], and
-/// then [`Render::read_image`]. A render does not follow later edits of the
+/// Call [`Render::render_pass`] as long as it returns [`PassStatus::Added`], and
+/// then [`Render::read_image`]. It returns [`PassStatus::Finished`] after the last
+/// pass, and [`PassStatus::Cancelled`] once its token is cancelled. A render does not follow later edits of the
 /// scene, so create a new one after an edit.
 ///
 /// A render is neither [`Send`] nor [`Sync`], because it uses the
@@ -140,7 +167,7 @@ void checkTexture(uint3 thread : SV_DispatchThreadID)
 /// use soma_render::gpu::{GpuContext, GpuOptions};
 /// use soma_render::node::NodeLibrary;
 /// use soma_render::output::write_exr;
-/// use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
+/// use soma_render::render::{CancelToken, Channel, PassStatus, Render, RenderTarget};
 /// # use soma_render::scene::{Scene, SceneMetadata, UpAxis};
 /// # let scene = Scene::new(SceneMetadata {
 /// #     up_axis: UpAxis::Y,
@@ -156,7 +183,8 @@ void checkTexture(uint3 thread : SV_DispatchThreadID)
 ///     target.sampling.samples = std::num::NonZeroU32::MIN;
 ///
 ///     let mut render = Render::new(&context, &scene, &target, &NodeLibrary::new())?;
-///     while render.render_pass()? != PassStatus::Finished {}
+///     let cancel = CancelToken::new();
+///     while let PassStatus::Added { .. } = render.render_pass(&cancel)? {}
 ///     write_exr("/tmp/image.exr", &render.read_image()?)?;
 /// }
 /// # Ok::<(), soma_render::Error>(())
@@ -167,64 +195,62 @@ pub struct Render<'gpu> {
     camera: CameraFrame,
     camera_position: [f64; 3],
     scene: SceneBuffers,
-    layers: Vec<(Channel, Buffer<[u32; 4]>)>,
+    layers: Option<DebugLayers>,
+    diagnostics: Vec<Channel>,
     accumulation: Option<Accumulation>,
-    module: Module,
-    fence: Buffer<u32>,
+    invalid_samples: Buffer<u32>,
+    counted_invalid_samples: u32,
+    warnings: Vec<Warning>,
     progress: Progress,
     thread_bound: PhantomData<*const ()>,
 }
 
+struct DebugLayers {
+    module: Module,
+    layers: Vec<DebugLayer>,
+}
+
+struct DebugLayer {
+    channel: Channel,
+    shader_value: u32,
+    pixels: Buffer<[u32; 4]>,
+}
+
 struct Accumulation {
+    source: Source,
+    sampling: SamplingSettings,
+    pass: Buffer<[f32; 4]>,
+    sums: Buffer<[f32; 4]>,
+    compensations: Buffer<[f32; 4]>,
+    has_moments: bool,
+    moments: Buffer<[f32; 4]>,
+}
+
+enum Source {
+    View {
+        module: Module,
+        view: ViewSource,
+    },
+    Paths {
+        module: Module,
+        tracer: Box<PathTracer>,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct ViewSource {
     view: ShaderView,
     occlusion_distance: f32,
     lights: [[f32; 3]; 3],
-    sampling: SamplingSettings,
-    sums: Buffer<[f32; 4]>,
-    compensations: Buffer<[f32; 4]>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Progress {
-    Complete { passes: u32 },
-    Failed(ErrorKind),
-}
-
-impl Progress {
-    fn advance(
-        &mut self,
-        pass_count: NonZeroU32,
-        run_pass: impl FnOnce(u32) -> Result<()>,
-    ) -> Result<PassStatus> {
-        let complete = match *self {
-            Self::Complete { passes } => passes,
-            Self::Failed(kind) => return Err(earlier_failure(kind, PASS)),
-        };
-        if complete >= pass_count.get() {
-            return Ok(PassStatus::Finished);
-        }
-        if let Err(error) = run_pass(complete) {
-            *self = Self::Failed(error.kind());
-            return Err(error);
-        }
-        let samples = complete + 1;
-        *self = Self::Complete { passes: samples };
-        Ok(PassStatus::Added { samples })
-    }
-}
-
-/// What a call of [`Render::render_pass`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PassStatus {
-    /// The call rendered one more pass.
-    Added {
-        /// The number of samples of each pixel, which is the number of rays
-        /// from the camera, in all passes so far.
-        samples: u32,
-    },
-    /// The image was complete before the call, which did nothing.
-    Finished,
+struct Pass<'a> {
+    film: FilmSettings,
+    camera: &'a CameraFrame,
+    scene: &'a SceneBuffers,
+    invalid_samples: &'a Buffer<u32>,
+    sample: u32,
+    is_cancelled: &'a dyn Fn() -> bool,
 }
 
 impl<'gpu> Render<'gpu> {
@@ -237,9 +263,10 @@ impl<'gpu> Render<'gpu> {
     ///
     /// The call also compiles the shaders, which can take seconds the first
     /// time on a context. When `nodes` replaces a node, it checks the file first,
-    /// as [`NodeLibrary::check`] does. The views use [`ColorMode::Rgb`], so the
-    /// call does not find a mistake that only another type of colours shows. A
-    /// later change of the file has no effect on this render.
+    /// as [`NodeLibrary::check`] does, but only for the colours that the image
+    /// uses. The views use [`ColorMode::Rgb`], and [`PathTracingSettings::color`]
+    /// selects the colours of the path tracer. A later change of the file has no
+    /// effect on this render.
     ///
     /// # Examples
     ///
@@ -252,13 +279,18 @@ impl<'gpu> Render<'gpu> {
     /// - [`ErrorKind::InvalidRenderTarget`] when the scene does not have the
     ///   camera, [`FilmSettings::check`] rejects the film,
     ///   [`SamplingSettings::check`] rejects the number of samples,
-    ///   [`View::check`] rejects the view, or the field of view of the camera is
-    ///   too wide.
-    /// - [`ErrorKind::UnsupportedMaterial`] when the image shows a parameter of a
-    ///   material, such as [`Channel::BaseColor`] or [`SolidColoring::Texture`],
-    ///   and a visible instance has a material that the renderer does not
-    ///   support. The text of the error lists the first 100 parts that are not
-    ///   supported and the number of the others.
+    ///   [`View::check`] rejects the view, [`PathTracingSettings::check`] rejects
+    ///   the settings, the field of view of the camera is too wide, or the
+    ///   debug kernel is asked for a channel that only the path tracer has, such
+    ///   as [`Channel::Variance`].
+    /// - [`ErrorKind::UnsupportedMaterial`] when a visible instance has a material
+    ///   that the renderer does not support. This applies to the path tracer, and
+    ///   to an image that shows a parameter of a material, such as
+    ///   [`Channel::BaseColor`] or [`SolidColoring::Texture`]. The text of the
+    ///   error lists the first 100 parts that are not supported and the number of
+    ///   the others.
+    /// - Every kind that [`check_lights`] returns, when the path tracer renders the
+    ///   image. A light that is far from the camera can also fail only here.
     /// - [`ErrorKind::InvalidNode`] when [`NodeLibrary::check`] rejects a file
     ///   in `nodes`, or when the file or one that it imports changes during this
     ///   call.
@@ -273,7 +305,8 @@ impl<'gpu> Render<'gpu> {
     ///   the GPU can hold.
     /// - [`ErrorKind::InvalidValue`] when the placement of an instance relative
     ///   to the camera overflows an [`f32`] or has no inverse in single
-    ///   precision.
+    ///   precision, or when a material that the path tracer uses has a value
+    ///   outside its range, such as a reflectance above 1.
     /// - [`ErrorKind::OutOfGpuMemory`] when the GPU does not provide the
     ///   memory. The text of the error says how much the scene and the image
     ///   need.
@@ -287,43 +320,70 @@ impl<'gpu> Render<'gpu> {
         let camera = target.camera_in(scene)?;
         let pixel_count = target.film.pixel_count()?;
         target.sampling.check()?;
-        target.view().check()?;
+        target.kernel.check()?;
+        target.check_channels()?;
         let frame = CameraFrame::new(camera, target.film.resolution)?;
         let camera_position = camera.transform.matrix().translation;
         let geometry = Geometry::new(scene, camera_position, target.material_override)?;
-        let materials = if target.reads_materials() {
-            MaterialTable::new(scene, geometry.instance_materials())?
-        } else {
-            MaterialTable::default()
+        let materials = target
+            .material_use()
+            .map(|purpose| MaterialTable::new(scene, geometry.instance_materials(), purpose))
+            .transpose()?
+            .unwrap_or_default();
+        let (shown, diagnostics) = target.split_channels();
+        let source = Plan::new(target, scene, camera, &geometry)?;
+        let warnings = match &source {
+            Some(Plan::Paths(_, lights)) if lights.is_empty() && !materials.emits_light => {
+                vec![Warning::NoLight]
+            }
+            _ => Vec::new(),
         };
-        let module = context.load_kernel(&DEBUG, nodes.texture())?;
+        let load = |kernel: &KernelSource| context.load_kernel(kernel, nodes.texture());
+        let shows_view = matches!(source, Some(Plan::View(_)));
+        let debug_module = (shows_view || !shown.is_empty())
+            .then(|| load(&DEBUG))
+            .transpose()?;
+        let source_module = match &source {
+            Some(Plan::Paths(settings, _)) => Some(load(&path(settings.color))?),
+            Some(Plan::View(_)) | None => debug_module.clone(),
+        };
+        let has_moments = !diagnostics.is_empty();
 
-        let channels = target.channels();
-        let shader_view = target.view().shader_view();
-        let accumulation_buffers = shader_view.map_or(0, |_| ACCUMULATION_BUFFERS);
         let layer_bytes = u64::from(pixel_count) * target::PIXEL_BYTES;
-        let layer_total: u64 = channels.iter().map(|_| layer_bytes).sum();
+        let layer_total: u64 = shown.iter().map(|_| layer_bytes).sum();
         let memory = Memory {
             device: context.device(),
             film: target.film,
             demand: Demand {
-                geometry_bytes: geometry.byte_count(&materials),
-                film_bytes: layer_total + accumulation_buffers * layer_bytes,
+                geometry_bytes: geometry.byte_count(&materials)
+                    + source.as_ref().map_or(0, Plan::geometry_bytes),
+                film_bytes: layer_total
+                    + source
+                        .as_ref()
+                        .map_or(0, |plan| plan.film_bytes(pixel_count, has_moments)),
             },
         };
-        let layers = channels
+        let layers: Vec<_> = shown
             .into_iter()
-            .map(|channel| Ok((channel, memory.film(pixel_count)?)))
+            .map(|(channel, shader_value)| {
+                Ok(DebugLayer {
+                    channel,
+                    shader_value,
+                    pixels: memory.film(pixel_count)?,
+                })
+            })
             .collect::<Result<_>>()?;
-        let accumulation = shader_view
-            .map(|view| {
+        let accumulation = source
+            .zip(source_module)
+            .map(|(plan, module)| {
                 Ok(Accumulation {
-                    view,
-                    occlusion_distance: occlusion_distance(target.view(), &geometry),
-                    lights: studio_lights(camera),
+                    source: plan.allocate(module, pixel_count, &memory)?,
                     sampling: target.sampling,
+                    pass: memory.film(pixel_count)?,
                     sums: memory.film(pixel_count)?,
                     compensations: memory.film(pixel_count)?,
+                    has_moments,
+                    moments: memory.film(if has_moments { pixel_count } else { 1 })?,
                 })
             })
             .transpose()?;
@@ -333,10 +393,12 @@ impl<'gpu> Render<'gpu> {
             camera: frame,
             camera_position,
             scene: geometry.upload(&materials, &memory)?,
-            layers,
+            layers: debug_module.map(|module| DebugLayers { module, layers }),
+            diagnostics,
             accumulation,
-            module,
-            fence: memory.film(1)?,
+            invalid_samples: memory.film(1)?,
+            counted_invalid_samples: 0,
+            warnings,
             progress: Progress::Complete { passes: 0 },
             thread_bound: PhantomData,
         })
@@ -344,9 +406,14 @@ impl<'gpu> Render<'gpu> {
 
     /// Renders the next pass and waits until the GPU has finished it.
     ///
-    /// Each pass adds one sample to each pixel of a view, and there are as many
-    /// passes as [`SamplingSettings::samples`] says. A render that shows only
-    /// channels has one pass.
+    /// Each pass adds one sample to each pixel of the image, and there are as many
+    /// passes as [`Render::pass_count`] says.
+    ///
+    /// The call looks at `cancel` before each step of the pass. When the token is
+    /// cancelled by then, the call returns [`PassStatus::Cancelled`] and leaves
+    /// the image as it was. A later call with another token renders the pass
+    /// again with the same random numbers, so the final image does not change.
+    /// The GPU still finishes the step that it has started.
     ///
     /// After a failure, every later call on this render fails with the same kind,
     /// so create a new [`GpuContext`] to try again.
@@ -359,14 +426,25 @@ impl<'gpu> Render<'gpu> {
     ///
     /// Returns an [`Error`] of the kind [`ErrorKind::GpuFailure`] when the GPU or
     /// its driver fails.
-    pub fn render_pass(&mut self) -> Result<PassStatus> {
+    pub fn render_pass(&mut self, cancel: &CancelToken) -> Result<PassStatus> {
+        self.render_pass_unless(&|| cancel.is_cancelled())
+    }
+
+    fn render_pass_unless(&mut self, is_cancelled: &dyn Fn() -> bool) -> Result<PassStatus> {
         let mut progress = self.progress;
-        let status = progress.advance(self.pass_count(), |sample| self.run_pass(sample));
+        let status = progress.advance(self.pass_count(), |sample| {
+            self.run_pass(sample, is_cancelled)
+        });
         self.progress = progress;
         status
     }
 
-    fn pass_count(&self) -> NonZeroU32 {
+    /// Returns how many passes the finished image has.
+    ///
+    /// This is [`SamplingSettings::samples`], or 1 when the image has only
+    /// channels.
+    #[must_use]
+    pub fn pass_count(&self) -> NonZeroU32 {
         self.accumulation
             .as_ref()
             .map_or(NonZeroU32::MIN, |accumulation| {
@@ -374,55 +452,128 @@ impl<'gpu> Render<'gpu> {
             })
     }
 
-    fn run_pass(&self, sample: u32) -> Result<()> {
-        let failed = |error: slango::Error| gpu_failure(PASS, &error);
-        let [width, height] = self.film.rendered_region().size.map(NonZeroU32::get);
-        if sample == 0 {
-            let kernel = self.module.kernel("showChannel").map_err(failed)?;
-            for (channel, pixels) in &self.layers {
-                let mut call = kernel.call();
-                self.bind_scene(&mut call);
-                call.set("debug.channel", channel.shader_value())
-                    .bind("debug.pixels", pixels)
-                    .dispatch([width, height, 1])
-                    .map_err(failed)?;
-            }
+    fn pass<'a>(&'a self, sample: u32, is_cancelled: &'a dyn Fn() -> bool) -> Pass<'a> {
+        Pass {
+            film: self.film,
+            camera: &self.camera,
+            scene: &self.scene,
+            invalid_samples: &self.invalid_samples,
+            sample,
+            is_cancelled,
+        }
+    }
+
+    fn run_pass(
+        &mut self,
+        sample: u32,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), Stop> {
+        let pass = self.pass(sample, is_cancelled);
+        if let Some(DebugLayers { module, layers }) = &self.layers
+            && sample == 0
+        {
+            pass.show_channels(module, layers)?;
         }
         if let Some(accumulation) = &self.accumulation {
-            let mut call = self.module.kernel("showView").map_err(failed)?.call();
-            self.bind_scene(&mut call);
-            call.set("view.view", accumulation.view.view)
-                .set("view.coloring", accumulation.view.coloring)
-                .set("view.occlusionDistance", accumulation.occlusion_distance)
-                .set("view.sample", sample)
-                .set("view.seed", accumulation.sampling.seed)
-                .set("view.lights", accumulation.lights)
-                .set("view.identifierSteps", IDENTIFIER_COLORS.shader_steps())
-                .set("view.identifierRanges", IDENTIFIER_COLORS.shader_ranges())
-                .bind("film.sums", &accumulation.sums)
-                .bind("film.compensations", &accumulation.compensations)
-                .dispatch([width, height, 1])
-                .map_err(failed)?;
+            match &accumulation.source {
+                Source::View { module, view } => pass.show_view(module, view, accumulation)?,
+                Source::Paths { module, tracer } => tracer.run(module, &pass, accumulation)?,
+            }
         }
-        self.fence.read().map_err(failed)?;
+        let invalid = self.invalid_samples.read();
+        let invalid = invalid.map_err(|error| gpu_failure(PASS, &error))?;
+        self.count_invalid_samples(invalid[0]);
         Ok(())
     }
 
-    fn bind_scene<'a>(&'a self, call: &mut Call<'a>) {
-        let region = self.film.rendered_region();
-        self.scene.bind(call);
-        call.set("frame.camera.corner", self.camera.corner)
-            .set("frame.camera.right", self.camera.right)
-            .set("frame.camera.down", self.camera.down)
-            .set("frame.camera.clippingRange", self.camera.clipping_range)
-            .set("frame.regionOffset", region.offset)
-            .set("frame.regionSize", region.size.map(NonZeroU32::get))
-            .set("frame.imageWidth", self.film.resolution[0].get());
+    fn count_invalid_samples(&mut self, counted: u32) {
+        let added = u64::from(counted.wrapping_sub(self.counted_invalid_samples));
+        self.counted_invalid_samples = counted;
+        if added == 0 {
+            return;
+        }
+        for warning in &mut self.warnings {
+            if let Warning::InvalidSamples { count } = warning {
+                *count += added;
+                return;
+            }
+        }
+        self.warnings.push(Warning::InvalidSamples { count: added });
+    }
+
+    /// Returns the problems that did not stop the render, at most one of each
+    /// kind.
+    ///
+    /// The numbers in them cover the complete passes so far. [`Warning::NoLight`]
+    /// is known before the first pass. A new warning comes after the earlier ones.
+    ///
+    /// # Examples
+    ///
+    /// This example prints every warning of a render:
+    ///
+    /// ```
+    /// # fn example(render: &soma_render::render::Render<'_>) {
+    /// for warning in render.warnings() {
+    ///     eprintln!("warning: {warning}");
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+
+    /// Copies the colours of the last complete pass from the GPU, without those
+    /// of the passes before it.
+    ///
+    /// The pixels are in rows from the top left corner of the rendered
+    /// [`Region`]. The first three numbers of a pixel are the red, green, and
+    /// blue value of its one sample. The fourth is 1, or 0 when the sample was
+    /// infinite, not a number, or above 10^30, and then the colour is black.
+    ///
+    /// The mean of these colours over all passes is the image, apart from
+    /// rounding, so a program can combine the samples in a way of its own.
+    ///
+    /// # Examples
+    ///
+    /// This example needs a GPU driver, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use soma_render::render::{CancelToken, PassStatus, Render};
+    ///
+    /// /// Returns the largest red value of any sample.
+    /// fn brightest_red(render: &mut Render<'_>, cancel: &CancelToken) -> soma_render::Result<f32> {
+    ///     let mut brightest = 0.0_f32;
+    ///     while let PassStatus::Added { .. } = render.render_pass(cancel)? {
+    ///         for [red, _, _, _] in render.read_pass()? {
+    ///             brightest = brightest.max(red);
+    ///         }
+    ///     }
+    ///     Ok(brightest)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of one of these kinds:
+    ///
+    /// - [`ErrorKind::InvalidRenderTarget`] when the render shows only channels,
+    ///   which have no samples.
+    /// - Every kind that [`Render::read_image`] returns, in the same cases.
+    pub fn read_pass(&self) -> Result<Vec<[f32; 4]>> {
+        let Some(accumulation) = &self.accumulation else {
+            let problem = "the render shows only channels, which have no samples";
+            let kind = ErrorKind::InvalidRenderTarget;
+            return Err(Error::new(kind, READ_PASS, problem));
+        };
+        self.progress.complete_passes(READ_PASS)?;
+        let pixels = accumulation.pass.read();
+        pixels.map_err(|error| gpu_failure(READ_PASS, &error))
     }
 
     /// Copies the image of the complete passes from the GPU.
     ///
-    /// The colours of a view are the mean of the samples so far, so an image
+    /// The colours of the image are the mean of the samples so far, so an image
     /// before the last pass has more noise than the finished one.
     ///
     /// # Examples
@@ -439,25 +590,26 @@ impl<'gpu> Render<'gpu> {
     /// - The kind of the error of [`Render::render_pass`] after that method
     ///   failed.
     pub fn read_image(&self) -> Result<RenderedImage> {
-        let samples = match self.progress {
-            Progress::Complete { passes: 0 } => {
-                let problem = "no pass is complete";
-                return Err(Error::new(ErrorKind::NoCompletePass, READ, problem));
-            }
-            Progress::Complete { passes } => passes,
-            Progress::Failed(kind) => return Err(earlier_failure(kind, READ)),
-        };
-        let layers = self
+        let samples = self.progress.complete_passes(READ)?;
+        let mut layers = self
             .layers
             .iter()
-            .map(|&(channel, ref pixels)| {
-                let mut pixels = pixels.read().map_err(|error| gpu_failure(READ, &error))?;
+            .flat_map(|debug| &debug.layers)
+            .map(|layer| {
+                let channel = layer.channel;
+                let mut pixels = layer
+                    .pixels
+                    .read()
+                    .map_err(|error| gpu_failure(READ, &error))?;
                 if channel == Channel::Position {
                     move_to_world(&mut pixels, self.camera_position);
                 }
                 Ok(Layer { channel, pixels })
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(accumulation) = &self.accumulation {
+            layers.extend(accumulation.read_diagnostics(&self.diagnostics)?);
+        }
         let colors = self
             .accumulation
             .as_ref()
@@ -472,7 +624,165 @@ impl<'gpu> Render<'gpu> {
     }
 }
 
+enum Plan {
+    View(ViewSource),
+    Paths(PathTracingSettings, LightTable),
+}
+
+impl Plan {
+    fn new(
+        target: &RenderTarget,
+        scene: &Scene,
+        camera: &Camera,
+        geometry: &Geometry<'_>,
+    ) -> Result<Option<Self>> {
+        match target.kernel {
+            Kernel::Debug(DebugSettings { view }) => Ok(view.shader_view().map(|shader_view| {
+                Self::View(ViewSource {
+                    view: shader_view,
+                    occlusion_distance: occlusion_distance(view, geometry),
+                    lights: studio_lights(camera),
+                })
+            })),
+            Kernel::PathTracing(settings) => {
+                let lights = LightTable::new(scene, camera.transform.matrix().translation)?;
+                Ok(Some(Self::Paths(settings, lights)))
+            }
+        }
+    }
+
+    fn geometry_bytes(&self) -> u64 {
+        match self {
+            Self::View(_) => 0,
+            Self::Paths(_, lights) => lights.byte_count(),
+        }
+    }
+
+    fn film_bytes(&self, pixel_count: u32, has_moments: bool) -> u64 {
+        let buffers = ACCUMULATION_BUFFERS + u64::from(has_moments);
+        let sums = buffers * u64::from(pixel_count) * target::PIXEL_BYTES;
+        match self {
+            Self::View(_) => sums,
+            Self::Paths(settings, _) => sums + PathTracer::byte_count(settings.color, pixel_count),
+        }
+    }
+
+    fn allocate(self, module: Module, pixel_count: u32, memory: &Memory<'_>) -> Result<Source> {
+        Ok(match self {
+            Self::View(view) => Source::View { module, view },
+            Self::Paths(settings, lights) => Source::Paths {
+                module,
+                tracer: Box::new(PathTracer::new(settings, &lights, pixel_count, memory)?),
+            },
+        })
+    }
+}
+
+impl<'a> Pass<'a> {
+    fn size(&self) -> [u32; 2] {
+        self.film.rendered_region().size.map(NonZeroU32::get)
+    }
+
+    fn show_channels(
+        &self,
+        module: &Module,
+        layers: &[DebugLayer],
+    ) -> std::result::Result<(), Stop> {
+        let failed = |error: slango::Error| gpu_failure(PASS, &error);
+        let [width, height] = self.size();
+        let kernel = module.kernel("showChannel").map_err(failed)?;
+        for layer in layers {
+            self.check_cancelled()?;
+            let mut call = kernel.call();
+            self.bind_scene(&mut call);
+            call.set("debug.channel", layer.shader_value)
+                .bind("debug.pixels", &layer.pixels)
+                .dispatch([width, height, 1])
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    fn show_view(
+        &self,
+        module: &Module,
+        source: &ViewSource,
+        accumulation: &'a Accumulation,
+    ) -> std::result::Result<(), Stop> {
+        self.check_cancelled()?;
+        let failed = |error: slango::Error| gpu_failure(PASS, &error);
+        let [width, height] = self.size();
+        let mut call = module.kernel("showView").map_err(failed)?.call();
+        self.bind_scene(&mut call);
+        self.bind_film(&mut call, accumulation);
+        call.set("view.view", source.view.view)
+            .set("view.coloring", source.view.coloring)
+            .set("view.occlusionDistance", source.occlusion_distance)
+            .set("view.sample", self.sample)
+            .set("view.seed", accumulation.sampling.seed)
+            .set("view.lights", source.lights)
+            .set("view.identifierSteps", IDENTIFIER_COLORS.shader_steps())
+            .set("view.identifierRanges", IDENTIFIER_COLORS.shader_ranges())
+            .dispatch([width, height, 1])
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn bind_scene(&self, call: &mut Call<'a>) {
+        self.scene.bind(call);
+        self.set_frame(call);
+    }
+
+    fn check_cancelled(&self) -> std::result::Result<(), Stop> {
+        if (self.is_cancelled)() {
+            Err(Stop::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn bind_film(&self, call: &mut Call<'a>, accumulation: &'a Accumulation) {
+        accumulation.bind(call);
+        call.bind("film.invalidSamples", self.invalid_samples);
+    }
+
+    fn set_frame(&self, call: &mut Call<'_>) {
+        let region = self.film.rendered_region();
+        call.set("frame.camera.corner", self.camera.corner)
+            .set("frame.camera.right", self.camera.right)
+            .set("frame.camera.down", self.camera.down)
+            .set("frame.camera.clippingRange", self.camera.clipping_range)
+            .set("frame.regionOffset", region.offset)
+            .set("frame.regionSize", region.size.map(NonZeroU32::get))
+            .set("frame.imageWidth", self.film.resolution[0].get());
+    }
+}
+
 impl Accumulation {
+    fn bind<'a>(&'a self, call: &mut Call<'a>) {
+        call.bind("film.pass", &self.pass)
+            .bind("film.sums", &self.sums)
+            .bind("film.compensations", &self.compensations)
+            .bind("film.moments", &self.moments)
+            .set("film.hasMoments", u32::from(self.has_moments));
+    }
+
+    fn read_diagnostics(&self, channels: &[Channel]) -> Result<Vec<Layer>> {
+        if channels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let moments = self.moments.read();
+        let moments = moments.map_err(|error| gpu_failure(READ, &error))?;
+        let layer = |&channel| Layer {
+            channel,
+            pixels: moments
+                .iter()
+                .map(|moments| [diagnostic(channel, moments), 0, 0, 0])
+                .collect(),
+        };
+        Ok(channels.iter().map(layer).collect())
+    }
+
     fn read(&self, samples: u32) -> Result<Colors> {
         let read =
             |buffer: &Buffer<[f32; 4]>| buffer.read().map_err(|error| gpu_failure(READ, &error));
@@ -480,18 +790,47 @@ impl Accumulation {
             .into_iter()
             .zip(read(&self.compensations)?);
         let mean = |(sum, compensation): ([f32; 4], [f32; 4])| {
-            [0, 1, 2, 3].map(|component| {
-                let total = f64::from(sum[component]) - f64::from(compensation[component]);
+            let component = |index: usize| {
+                let total = f64::from(sum[index]) - f64::from(compensation[index]);
                 round(total / f64::from(samples)).to_bits()
-            })
+            };
+            [component(0), component(1), component(2), 0]
         };
         Ok(Colors {
             pixels: pixels.map(mean).collect(),
             samples,
             seed: self.sampling.seed,
-            mode: ColorMode::Rgb,
+            path_tracing: match &self.source {
+                Source::View { .. } => None,
+                Source::Paths { tracer, .. } => Some(tracer.settings()),
+            },
         })
     }
+}
+
+fn diagnostic(channel: Channel, &[samples, invalid, squares, compensation]: &[f32; 4]) -> u32 {
+    match channel {
+        Channel::Invalid => whole(invalid),
+        Channel::Variance if samples < 2.0 => f32::INFINITY.to_bits(),
+        Channel::Variance => {
+            let samples = f64::from(samples);
+            let squares = f64::from(squares) - f64::from(compensation);
+            if !squares.is_finite() {
+                return f32::INFINITY.to_bits();
+            }
+            round(squares.max(0.0) / (samples * (samples - 1.0))).to_bits()
+        }
+        _ => whole(samples),
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the shader counts from 0 up to 2^24 in steps of 1"
+)]
+fn whole(count: f32) -> u32 {
+    count as u32
 }
 
 fn occlusion_distance(view: View, geometry: &Geometry<'_>) -> f32 {
@@ -512,9 +851,11 @@ impl fmt::Debug for Render<'_> {
             camera_position: _,
             scene: _,
             layers: _,
+            diagnostics: _,
             accumulation: _,
-            module: _,
-            fence: _,
+            invalid_samples: _,
+            counted_invalid_samples: _,
+            warnings,
             progress,
             thread_bound: _,
         } = self;
@@ -522,6 +863,7 @@ impl fmt::Debug for Render<'_> {
             .field("context", context)
             .field("film", film)
             .field("progress", progress)
+            .field("warnings", warnings)
             .finish_non_exhaustive()
     }
 }
@@ -541,56 +883,40 @@ fn gpu_failure(operation: &'static str, error: &slango::Error) -> Error {
     Error::new(ErrorKind::GpuFailure, operation, "the GPU failed").caused_by(error)
 }
 
-fn earlier_failure(kind: ErrorKind, operation: &'static str) -> Error {
-    Error::new(kind, operation, "an earlier pass of this render failed")
-}
-
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use super::target::THREAD_GROUP_SIDE;
-    use super::{DEBUG, PassStatus, Progress};
-    use crate::{Error, ErrorKind};
+    use super::{Channel, ColorMode, DEBUG, diagnostic, path};
+
+    #[test]
+    fn variance_is_infinite_when_its_sum_is_not_finite_and_never_negative() {
+        let variance = |sum: f32, compensation: f32| {
+            f32::from_bits(diagnostic(
+                Channel::Variance,
+                &[3.0, 0.0, sum, compensation],
+            ))
+        };
+        assert_eq!(variance(12.0, 0.0), 2.0);
+        assert_eq!(variance(0.0, 1.0e-9), 0.0);
+        let (infinity, nan) = (f32::INFINITY, f32::NAN);
+        for (sum, compensation) in [
+            (infinity, 0.0),
+            (infinity, infinity),
+            (nan, nan),
+            (0.0, nan),
+        ] {
+            assert_eq!(variance(sum, compensation), infinity);
+        }
+    }
 
     #[test]
     fn thread_groups_have_the_side_that_limits_the_image() {
         let attribute = format!("[numthreads({THREAD_GROUP_SIDE}, {THREAD_GROUP_SIDE}, 1)]");
-        assert_eq!(DEBUG.body.matches(&attribute).count(), 2, "{attribute}");
-        assert_eq!(DEBUG.body.matches("[numthreads(").count(), 2);
-    }
-
-    #[test]
-    fn advance_repeats_the_kind_of_a_failure_without_another_pass() {
-        let mut progress = Progress::Complete { passes: 0 };
-        let failed = Error::new(ErrorKind::Shader, "test", "it failed");
-        let error = progress
-            .advance(NonZeroU32::MIN, |_| Err(failed))
-            .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Shader);
-        let error = progress
-            .advance(NonZeroU32::MIN, |_| panic!("a pass ran"))
-            .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Shader);
-    }
-
-    #[test]
-    fn advance_numbers_the_passes_and_is_finished_after_the_last_one() {
-        let count = NonZeroU32::new(3).unwrap();
-        let mut progress = Progress::Complete { passes: 0 };
-        for sample in 0..3 {
-            let mut seen = None;
-            let run = |sample| {
-                seen = Some(sample);
-                Ok(())
-            };
-            let status = progress.advance(count, run).unwrap();
-            let samples = sample + 1;
-            assert_eq!(status, PassStatus::Added { samples });
-            assert_eq!(seen, Some(sample));
+        for (kernel, count, others) in [(DEBUG, 2, 0), (path(ColorMode::Rgb), 5, 1)] {
+            let found = kernel.body.matches(&attribute).count();
+            assert_eq!(found, count, "{attribute} in {}", kernel.file);
+            assert_eq!(kernel.body.matches("[numthreads(").count(), count + others);
         }
-        let status = progress.advance(count, |_| panic!("a pass ran")).unwrap();
-        assert_eq!(status, PassStatus::Finished);
     }
 
     mod gpu {
@@ -601,11 +927,12 @@ mod tests {
         use crate::math::Affine3;
         use crate::node::NodeLibrary;
         use crate::output::RenderedImage;
+        use crate::render::progress::Progress;
         use crate::render::ray_caster::{
             Expected, HEIGHT, Surface, WIDTH, cast, film_ray, length, minus,
         };
         use crate::render::testing::{at, camera, layer, mesh, render, scene, triangle};
-        use crate::render::{Channel, PassStatus, Progress, Render, RenderTarget, View};
+        use crate::render::{CancelToken, Channel, PassStatus, Render, RenderTarget, View};
         use crate::scene::{Camera, CameraId, Mesh, Transform};
 
         const DEPTH_TOLERANCE: f64 = 2.0e-5;
@@ -810,11 +1137,24 @@ mod tests {
             assert_eq!(error.kind(), ErrorKind::NoCompletePass);
 
             assert_eq!(
-                render.render_pass().unwrap(),
+                render.render_pass(&CancelToken::new()).unwrap(),
                 PassStatus::Added { samples: 1 }
             );
-            assert_eq!(render.render_pass().unwrap(), PassStatus::Finished);
+            assert_eq!(
+                render.render_pass(&CancelToken::new()).unwrap(),
+                PassStatus::Finished
+            );
             assert!(render.read_image().is_ok());
+            let error = render.read_pass().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget);
+
+            let mut target = target(id);
+            target.kernel = View::default().into();
+            let mut render = Render::new(&context, &scene, &target, &NodeLibrary::new()).unwrap();
+            let error = render.read_pass().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::NoCompletePass);
+            render.render_pass(&CancelToken::new()).unwrap();
+            assert_eq!(render.read_pass().unwrap().len(), 6144);
         }
 
         #[test]
@@ -824,7 +1164,10 @@ mod tests {
             let mut render =
                 Render::new(&context, &scene, &target(id), &NodeLibrary::new()).unwrap();
             render.progress = Progress::Failed(ErrorKind::Shader);
-            assert_eq!(render.render_pass().unwrap_err().kind(), ErrorKind::Shader);
+            assert_eq!(
+                render.render_pass(&CancelToken::new()).unwrap_err().kind(),
+                ErrorKind::Shader
+            );
             assert_eq!(render.read_image().unwrap_err().kind(), ErrorKind::Shader);
         }
 
@@ -838,7 +1181,7 @@ mod tests {
                 render.camera.corner = [corner; 3];
                 render.camera.right = [0.0; 3];
                 render.camera.down = [0.0; 3];
-                render.render_pass().unwrap();
+                render.render_pass(&CancelToken::new()).unwrap();
                 let counts = compare(&render.read_image().unwrap(), |_, _| Expected::Nothing);
                 assert_eq!(counts, [0, 6144, 0], "{corner}");
             }

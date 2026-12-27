@@ -1,17 +1,23 @@
+use std::io::{self, IsTerminal as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::Args;
 use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
 use soma_render::output::{ImagerSettings, PreviewSource, check_output_path, write_exr, write_png};
 use soma_render::render::{
-    Channel, FilmSettings, MaterialOverride, PassStatus, Region, Render, RenderTarget,
-    SamplingSettings, SolidColoring, View, WireframeBackground,
+    Channel, DebugSettings, FilmSettings, Kernel, MaterialOverride, PassStatus, Region, Render,
+    RenderTarget, SamplingSettings, SolidColoring, View, Warning, WireframeBackground,
 };
 use soma_render::scene::{CameraId, Scene};
 
+use crate::interrupt::{INTERRUPTED, Interrupts};
+use crate::kernel::{KernelArguments, needs_path_tracer};
+use crate::progress::ProgressOutput;
 use crate::scene::SceneArguments;
-use crate::{Failure, named};
+use crate::{Failure, ignore_failure, named, note};
 
 #[derive(Args)]
 pub(crate) struct RenderArguments {
@@ -20,7 +26,7 @@ pub(crate) struct RenderArguments {
     /// The EXR file to write, which replaces an existing file
     #[arg(long, value_name = "FILE")]
     output: PathBuf,
-    /// An additional PNG file, which shows what `--view` names as a picture
+    /// An additional PNG file, which shows the colours of the image, or the channel that `--view` names
     #[arg(long, value_name = "FILE")]
     preview: Option<PathBuf>,
     /// The brightness of the preview in stops, where each stop doubles it [default: 0]
@@ -32,14 +38,14 @@ pub(crate) struct RenderArguments {
         value_parser = parse_exposure
     )]
     exposure: Option<f32>,
-    /// What to show, which is a colour image or one channel
-    #[arg(
-        long,
-        value_name = "NAME",
-        default_value = "solid",
-        value_parser = named(view_names())
-    )]
-    view: ViewName,
+    #[command(flatten)]
+    kernel: KernelArguments,
+    /// The largest number of surfaces that scatter the light on its way to the camera. The light of longer paths is missing, so the image is darker than it should be [default: 8]
+    #[arg(long, value_name = "N")]
+    max_depth: Option<u32>,
+    /// What the debug kernel shows, which is a colour image or one channel [default: solid]
+    #[arg(long, value_name = "NAME", value_parser = named(view_names()))]
+    view: Option<ViewName>,
     /// What gives each surface its colour in the solid view, also behind a wireframe [default: material]
     #[arg(long, value_name = "NAME", value_parser = named(SOLID_COLORS))]
     solid_color: Option<SolidColoring>,
@@ -49,7 +55,7 @@ pub(crate) struct RenderArguments {
     /// The length of the rays of the occlusion view in scene units [default: a tenth of the diagonal of the scene]
     #[arg(long, value_name = "X", value_parser = parse_distance)]
     occlusion_distance: Option<f32>,
-    /// The channels to write in addition to the view, separated by commas
+    /// The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance`
     #[arg(
         long,
         value_name = "NAMES",
@@ -115,7 +121,9 @@ fn view_names() -> impl Iterator<Item = (&'static str, ViewName)> {
         ("wireframe", ViewName::Wireframe),
         ("occlusion", ViewName::Occlusion),
     ];
-    let channels = channel_names().map(|(name, channel)| (name, ViewName::Channel(channel)));
+    let channels = channel_names()
+        .filter(|(_, channel)| !channel.needs_path_tracer())
+        .map(|(name, channel)| (name, ViewName::Channel(channel)));
     images.into_iter().chain(channels)
 }
 
@@ -158,12 +166,15 @@ fn parse_region(text: &str) -> Result<Region, &'static str> {
     )
 }
 
-pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
+pub(crate) fn render(
+    arguments: RenderArguments,
+    interrupts: &Interrupts,
+) -> Result<ExitCode, Failure> {
     let film = film_settings(&arguments);
     film.check().map_err(Failure::Renderer)?;
     let sampling = sampling_settings(&arguments);
     sampling.check().map_err(Failure::Renderer)?;
-    let view = view(&arguments)?;
+    let kernel = kernel(&arguments)?;
     check_outputs(&arguments.output, arguments.preview.as_deref())?;
     let nodes = arguments.scene.nodes()?;
     let scene = arguments.scene.read()?;
@@ -172,7 +183,7 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     imager.exposure = arguments.exposure.unwrap_or(imager.exposure);
     let mut target = RenderTarget::new(find_camera(&scene, arguments.camera.as_deref())?);
     target.film = film;
-    target.kernel = view.into();
+    target.kernel = kernel;
     target.sampling = sampling;
     target.aovs = arguments.aov;
     if arguments.scene.replaces_materials() {
@@ -181,17 +192,72 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
 
     let context = open_gpu(arguments.adapter)?;
     let mut render = Render::new(&context, &scene, &target, &nodes).map_err(Failure::Renderer)?;
-    while render.render_pass().map_err(Failure::Renderer)? != PassStatus::Finished {}
+    let known = render.warnings().len();
+    render.warnings().iter().for_each(show_warning);
+    let samples = render_passes(&mut render, interrupts)?;
+    render.warnings().iter().skip(known).for_each(show_warning);
+    let status = if interrupts.token().is_cancelled() {
+        ExitCode::from(INTERRUPTED)
+    } else {
+        ExitCode::SUCCESS
+    };
+    if samples == 0 {
+        note("interrupted before the first pass was complete, so no image was written");
+        return Ok(status);
+    }
     let image = render.read_image().map_err(Failure::Renderer)?;
     write_exr(&arguments.output, &image).map_err(Failure::Renderer)?;
     if let Some(path) = arguments.preview {
-        let source = preview_source(view, imager);
+        let source = preview_source(kernel, imager);
         write_png(path, &image, source).map_err(|error| Failure::Preview {
             output: arguments.output,
             error,
         })?;
     }
-    Ok(())
+    Ok(status)
+}
+
+fn show_warning(warning: &Warning) {
+    note(&format!("warning: {warning}"));
+    if *warning == Warning::NoLight {
+        note("hint: `--kernel debug` shows the surfaces of a scene without light");
+    }
+}
+
+fn render_passes(render: &mut Render<'_>, interrupts: &Interrupts) -> Result<u32, Failure> {
+    let total = render.pass_count().get();
+    let stderr = io::stderr();
+    let progress = ProgressOutput::new(&stderr, stderr.is_terminal(), total);
+    interrupts.start_render();
+    let complete = follow_passes(progress, || render.render_pass(interrupts.token()))
+        .map_err(Failure::Renderer)?;
+    if complete > 0 && complete < total {
+        note(&format!(
+            "interrupted, writing the image with {complete} of {total} samples"
+        ));
+    }
+    Ok(complete)
+}
+
+fn follow_passes<W: io::Write, E>(
+    mut progress: ProgressOutput<W>,
+    mut render_pass: impl FnMut() -> Result<PassStatus, E>,
+) -> Result<u32, E> {
+    let start = Instant::now();
+    let mut complete = 0;
+    ignore_failure(progress.start());
+    let result = loop {
+        match render_pass() {
+            Ok(PassStatus::Added { samples }) => {
+                complete = samples;
+                ignore_failure(progress.update(samples, start.elapsed()));
+            }
+            Ok(_) => break Ok(()),
+            Err(error) => break Err(error),
+        }
+    };
+    ignore_failure(progress.finish(complete, start.elapsed()));
+    result.map(|()| complete)
 }
 
 fn film_settings(arguments: &RenderArguments) -> FilmSettings {
@@ -208,78 +274,132 @@ fn sampling_settings(arguments: &RenderArguments) -> SamplingSettings {
     sampling
 }
 
-fn view(arguments: &RenderArguments) -> Result<View, Failure> {
-    let coloring = arguments.solid_color.unwrap_or_default();
-    let (view, used): (View, &[&str]) = match arguments.view {
-        ViewName::Solid => (
-            View::Solid { coloring },
-            &["--solid-color", "--samples", "--seed", "--exposure"],
-        ),
-        ViewName::Wireframe => match arguments.wireframe_over {
-            None | Some(LineBackground::Solid) => (
-                View::Wireframe {
-                    background: WireframeBackground::Solid(coloring),
-                },
-                &[
-                    "--solid-color",
-                    "--wireframe-over",
-                    "--samples",
-                    "--seed",
-                    "--exposure",
-                ],
-            ),
-            Some(LineBackground::None) => (
-                View::Wireframe {
-                    background: WireframeBackground::None,
-                },
-                &["--wireframe-over", "--samples", "--seed", "--exposure"],
-            ),
-        },
-        ViewName::Occlusion => (
-            View::Occlusion {
-                distance: arguments.occlusion_distance,
-            },
-            &["--occlusion-distance", "--samples", "--seed", "--exposure"],
-        ),
-        ViewName::Channel(channel) => (View::Channel(channel), &[]),
+fn kernel(arguments: &RenderArguments) -> Result<Kernel, Failure> {
+    let Kernel::PathTracing(mut settings) = arguments.kernel.kernel()? else {
+        if arguments.max_depth.is_some() {
+            return Err(needs_path_tracer("--max-depth"));
+        }
+        let mut channels = arguments.aov.iter();
+        return match channels.find(|channel| channel.needs_path_tracer()) {
+            Some(channel) => Err(needs_path_tracer(&format!("--aov {channel}"))),
+            None => Ok(view(arguments)?.into()),
+        };
     };
-    check_options(arguments, used)?;
-    Ok(view)
+    let mut options = given_options(arguments);
+    let option = options.find(|option| !SAMPLING_OPTIONS.contains(option));
+    let view = arguments.view.map(|_| "--view");
+    if let Some(name) = view.or_else(|| option.map(ViewOption::name)) {
+        return Err(Failure::Usage(format!(
+            "{name} belongs to the debug kernel, so add `--kernel debug` to use it"
+        )));
+    }
+    settings.max_depth = arguments.max_depth.unwrap_or(settings.max_depth);
+    settings.check().map_err(Failure::Renderer)?;
+    Ok(settings.into())
 }
 
-fn check_options(arguments: &RenderArguments, used: &[&str]) -> Result<(), Failure> {
-    const NEEDS_COLORS: &str = "has no effect on a channel, so --view has to name a colour image";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewOption {
+    SolidColor,
+    WireframeOver,
+    OcclusionDistance,
+    Samples,
+    Seed,
+    Exposure,
+}
 
-    let options = [
-        (
-            "--solid-color",
-            arguments.solid_color.is_some(),
-            "needs `--view solid`, or `--view wireframe` over the solid view",
-        ),
-        (
-            "--wireframe-over",
-            arguments.wireframe_over.is_some(),
-            "needs `--view wireframe`",
-        ),
-        (
-            "--occlusion-distance",
-            arguments.occlusion_distance.is_some(),
-            "needs `--view occlusion`",
-        ),
-        ("--samples", arguments.samples.is_some(), NEEDS_COLORS),
-        ("--seed", arguments.seed.is_some(), NEEDS_COLORS),
-        ("--exposure", arguments.exposure.is_some(), NEEDS_COLORS),
-    ];
-    let is_ignored = |(name, is_given, _): &(&str, bool, &str)| *is_given && !used.contains(name);
-    match options.into_iter().find(is_ignored) {
-        Some((name, _, problem)) => Err(Failure::Usage(format!("{name} {problem}"))),
-        None => Ok(()),
+const SAMPLING_OPTIONS: [ViewOption; 3] =
+    [ViewOption::Samples, ViewOption::Seed, ViewOption::Exposure];
+
+impl ViewOption {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SolidColor => "--solid-color",
+            Self::WireframeOver => "--wireframe-over",
+            Self::OcclusionDistance => "--occlusion-distance",
+            Self::Samples => "--samples",
+            Self::Seed => "--seed",
+            Self::Exposure => "--exposure",
+        }
+    }
+
+    fn is_used_by(self, view: View) -> bool {
+        match self {
+            Self::SolidColor => matches!(
+                view,
+                View::Solid { .. }
+                    | View::Wireframe {
+                        background: WireframeBackground::Solid(_)
+                    }
+            ),
+            Self::WireframeOver => matches!(view, View::Wireframe { .. }),
+            Self::OcclusionDistance => matches!(view, View::Occlusion { .. }),
+            Self::Samples | Self::Seed | Self::Exposure => !matches!(view, View::Channel(_)),
+        }
+    }
+
+    fn need(self) -> &'static str {
+        match self {
+            Self::SolidColor => "needs `--view solid`, or `--view wireframe` over the solid view",
+            Self::WireframeOver => "needs `--view wireframe`",
+            Self::OcclusionDistance => "needs `--view occlusion`",
+            Self::Samples | Self::Seed | Self::Exposure => {
+                "has no effect on a channel, so --view has to name a colour image"
+            }
+        }
     }
 }
 
-fn preview_source(view: View, imager: ImagerSettings) -> PreviewSource {
-    match view {
-        View::Channel(channel) => PreviewSource::Channel(channel),
+fn given_options(arguments: &RenderArguments) -> impl Iterator<Item = ViewOption> {
+    [
+        (ViewOption::SolidColor, arguments.solid_color.is_some()),
+        (
+            ViewOption::WireframeOver,
+            arguments.wireframe_over.is_some(),
+        ),
+        (
+            ViewOption::OcclusionDistance,
+            arguments.occlusion_distance.is_some(),
+        ),
+        (ViewOption::Samples, arguments.samples.is_some()),
+        (ViewOption::Seed, arguments.seed.is_some()),
+        (ViewOption::Exposure, arguments.exposure.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(option, is_given)| is_given.then_some(option))
+}
+
+fn view(arguments: &RenderArguments) -> Result<View, Failure> {
+    let coloring = arguments.solid_color.unwrap_or_default();
+    let view = match arguments.view.unwrap_or(ViewName::Solid) {
+        ViewName::Solid => View::Solid { coloring },
+        ViewName::Wireframe => View::Wireframe {
+            background: match arguments.wireframe_over {
+                None | Some(LineBackground::Solid) => WireframeBackground::Solid(coloring),
+                Some(LineBackground::None) => WireframeBackground::None,
+            },
+        },
+        ViewName::Occlusion => View::Occlusion {
+            distance: arguments.occlusion_distance,
+        },
+        ViewName::Channel(channel) => View::Channel(channel),
+    };
+    match given_options(arguments).find(|option| !option.is_used_by(view)) {
+        Some(option) => Err(Failure::Usage(format!(
+            "{} {}",
+            option.name(),
+            option.need()
+        ))),
+        None => Ok(view),
+    }
+}
+
+fn preview_source(kernel: Kernel, imager: ImagerSettings) -> PreviewSource {
+    match kernel {
+        Kernel::Debug(DebugSettings {
+            view: View::Channel(channel),
+            ..
+        }) => PreviewSource::Channel(channel),
         _ => PreviewSource::Image(imager),
     }
 }
@@ -362,13 +482,16 @@ mod tests {
 
     use soma_render::output::{ImagerSettings, PreviewSource};
     use soma_render::render::{
-        Channel, SamplingSettings, SolidColoring, View, WireframeBackground,
+        Channel, ColorMode, Kernel, PassStatus, PathTracingSettings, SamplingSettings,
+        SolidColoring, View, WavelengthCount, WireframeBackground,
     };
 
     use super::{
-        RenderArguments, check_adapter, check_outputs, find_camera, parse_distance, parse_exposure,
-        parse_region, parse_resolution, preview_source, sampling_settings, view,
+        RenderArguments, check_adapter, check_outputs, find_camera, follow_passes, kernel,
+        parse_distance, parse_exposure, parse_region, parse_resolution, preview_source,
+        sampling_settings, view,
     };
+    use crate::progress::ProgressOutput;
     use crate::{Arguments, Command, Failure};
 
     fn scene(cameras: &[&str]) -> Scene {
@@ -488,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn view_rejects_every_option_that_it_would_ignore() {
+    fn kernel_rejects_every_option_that_it_would_ignore() {
         for more in [
             ["--solid-color", "object", "--view", "occlusion"].as_slice(),
             &["--solid-color", "object", "--view", "depth"],
@@ -505,8 +628,12 @@ mod tests {
             &["--samples", "64", "--view", "depth"],
             &["--seed", "0", "--view", "depth"],
             &["--exposure", "0", "--preview", "a.png", "--view", "depth"],
+            &["--color", "rgb"],
+            &["--wavelengths", "4", "--view", "depth"],
+            &["--max-depth", "8", "--view", "occlusion"],
         ] {
-            let Err(Failure::Usage(problem)) = view(&arguments(more)) else {
+            let more = [more, &["--kernel", "debug"]].concat();
+            let Err(Failure::Usage(problem)) = kernel(&arguments(&more)) else {
                 panic!("{more:?} is accepted");
             };
             assert!(problem.starts_with(more[0]), "{problem}");
@@ -516,8 +643,79 @@ mod tests {
             &["--samples", "2", "--seed", "3", "--view", "occlusion"],
             &["--exposure", "-1.5", "--preview", "a.png"],
         ] {
-            assert!(view(&arguments(more)).is_ok(), "{more:?}");
+            let more = [more, &["--kernel", "debug"]].concat();
+            assert!(kernel(&arguments(&more)).is_ok(), "{more:?}");
         }
+    }
+
+    #[test]
+    fn kernel_follows_the_arguments() {
+        let settings = |color, max_depth| {
+            let mut settings = PathTracingSettings::default();
+            settings.color = color;
+            settings.max_depth = max_depth;
+            Kernel::PathTracing(settings)
+        };
+        let spectral = |count| ColorMode::Spectral {
+            wavelengths: WavelengthCount::new(count).unwrap(),
+        };
+        for (more, expected) in [
+            ([].as_slice(), settings(spectral(4), 8)),
+            (&["--kernel", "path"], PathTracingSettings::default().into()),
+            (&["--color", "rgb"], settings(ColorMode::Rgb, 8)),
+            (
+                &[
+                    "--wavelengths",
+                    "7",
+                    "--max-depth",
+                    "0",
+                    "--aov",
+                    "variance",
+                ],
+                settings(spectral(7), 0),
+            ),
+            (&["--kernel", "debug"], View::default().into()),
+            (
+                &["--kernel", "debug", "--view", "uv", "--aov", "depth"],
+                View::Channel(Channel::Uv).into(),
+            ),
+        ] {
+            assert_eq!(kernel(&arguments(more)).unwrap(), expected, "{more:?}");
+        }
+    }
+
+    #[test]
+    fn kernel_rejects_the_options_of_the_other_kernel() {
+        for more in [
+            ["--view", "solid"].as_slice(),
+            &["--view", "depth", "--kernel", "path"],
+            &["--solid-color", "object"],
+            &["--wireframe-over", "none"],
+            &["--occlusion-distance", "1"],
+        ] {
+            let Err(Failure::Usage(problem)) = kernel(&arguments(more)) else {
+                panic!("{more:?} is accepted");
+            };
+            assert!(problem.starts_with(more[0]), "{problem}");
+            assert!(problem.contains("add `--kernel debug`"), "{problem}");
+        }
+        for more in [
+            ["--max-depth", "8"].as_slice(),
+            &["--color", "spectral"],
+            &["--wavelengths", "4"],
+            &["--aov", "depth,variance"],
+        ] {
+            let given = [more, &["--kernel", "debug"]].concat();
+            let Err(Failure::Usage(problem)) = kernel(&arguments(&given)) else {
+                panic!("{more:?} is accepted");
+            };
+            assert!(problem.starts_with(more[0]), "{problem}");
+            assert!(problem.contains("leave out `--kernel debug`"), "{problem}");
+        }
+        let failure = kernel(&arguments(&["--color", "rgb", "--wavelengths", "4"])).unwrap_err();
+        assert!(matches!(failure, Failure::Usage(_)), "{failure}");
+        let failure = kernel(&arguments(&["--max-depth", "1025"])).unwrap_err();
+        assert_eq!(failure.exit_status(), 2, "{failure}");
     }
 
     #[test]
@@ -533,11 +731,15 @@ mod tests {
         let mut imager = ImagerSettings::default();
         imager.exposure = -1.5;
         assert_eq!(
-            preview_source(View::default(), imager),
+            preview_source(View::default().into(), imager),
             PreviewSource::Image(imager)
         );
         assert_eq!(
-            preview_source(View::Channel(Channel::Uv), imager),
+            preview_source(PathTracingSettings::default().into(), imager),
+            PreviewSource::Image(imager)
+        );
+        assert_eq!(
+            preview_source(View::Channel(Channel::Uv).into(), imager),
             PreviewSource::Channel(Channel::Uv)
         );
     }
@@ -607,6 +809,60 @@ mod tests {
             std::os::unix::fs::symlink("image", &other).unwrap();
             let failure = check_outputs(&image, Some(&other)).unwrap_err();
             assert!(matches!(failure, Failure::Usage(_)), "{failure}");
+        }
+    }
+
+    #[test]
+    fn follow_passes_ends_the_line_of_a_terminal_after_a_failure() {
+        for last in [Ok(PassStatus::Cancelled), Err("it failed")] {
+            let mut bytes = Vec::new();
+            let mut results = [Ok(PassStatus::Added { samples: 1 }), last].into_iter();
+            let progress = ProgressOutput::new(&mut bytes, true, 3);
+            let complete = follow_passes(progress, || results.next().unwrap());
+            assert_eq!(complete, last.map(|_| 1));
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(
+                text.ends_with("1 of 3 samples, 0 s, about 0 s left\n"),
+                "{text:?}"
+            );
+        }
+    }
+
+    mod gpu {
+        use std::process::ExitCode;
+
+        use clap::Parser as _;
+        use soma_render::gpu::{GpuContext, GpuOptions};
+
+        use super::super::render;
+        use crate::interrupt::{INTERRUPTED, Interrupts};
+        use crate::{Arguments, Command};
+
+        #[test]
+        fn gpu_render_writes_no_image_when_it_is_interrupted_before_the_first_pass() {
+            let context = GpuContext::new(&GpuOptions::default()).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let scene = directory.path().join("scene.usda");
+            let output = directory.path().join("image.exr");
+            std::fs::write(&scene, "#usda 1.0\ndef Camera \"Camera\"\n{\n}\n").unwrap();
+            let given = [
+                "soma",
+                "render",
+                scene.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+                "--adapter",
+                context.adapter_name(),
+            ];
+            let Command::Render(arguments) = Arguments::parse_from(given).command else {
+                panic!("the command is not render");
+            };
+
+            let interrupts = Interrupts::default();
+            interrupts.token().cancel();
+            let status = render(*arguments, &interrupts).unwrap();
+            assert_eq!(status, ExitCode::from(INTERRUPTED));
+            assert!(!output.exists());
         }
     }
 }

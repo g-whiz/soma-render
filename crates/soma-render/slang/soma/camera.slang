@@ -1,11 +1,21 @@
 import soma.tracer;
 
-public struct PinholeCamera
+public interface ICamera
+{
+    Ray generate(float2 filmPosition);
+}
+
+public struct PinholeCamera : ICamera
 {
     public float3 corner;
     public float3 right;
     public float3 down;
     public float2 clippingRange;
+
+    public Ray generate(float2 filmPosition)
+    {
+        return cameraRay(this, filmPosition);
+    }
 }
 
 public Ray cameraRay(PinholeCamera camera, float2 filmPosition)

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::{Channel, PassStatus, Render, RenderTarget};
+use super::upload::{Demand, Memory};
+use super::{CancelToken, Channel, FilmSettings, PassStatus, Render, RenderTarget};
 use crate::gpu::{GpuContext, GpuOptions};
 use crate::math::{Affine3, Vec3};
 use crate::node::NodeLibrary;
@@ -35,6 +36,24 @@ pub(super) fn mesh(points: &[[f32; 3]], triangles: &[[u32; 3]]) -> Mesh {
     Mesh::builder(points, counts, triangles.as_flattened().to_vec())
         .build()
         .unwrap()
+}
+
+pub(super) fn cube(place: impl Fn([f64; 3]) -> [f32; 3]) -> Mesh {
+    let corner = |index: u32| place([1, 2, 4].map(|bit| if index & bit == 0 { -0.5 } else { 0.5 }));
+    let points: Vec<_> = (0..8).map(corner).collect();
+    let walls = [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+    ];
+    let triangles: Vec<_> = walls
+        .iter()
+        .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+        .collect();
+    mesh(&points, &triangles)
 }
 
 pub(super) fn triangle() -> Mesh {
@@ -79,6 +98,17 @@ pub(super) fn context() -> GpuContext {
     GpuContext::new(&GpuOptions::default()).unwrap()
 }
 
+pub(super) fn memory(context: &GpuContext) -> Memory<'_> {
+    Memory {
+        device: context.device(),
+        film: FilmSettings::default(),
+        demand: Demand {
+            geometry_bytes: 0,
+            film_bytes: 0,
+        },
+    }
+}
+
 pub(super) fn render(scene: &Scene, target: &RenderTarget) -> RenderedImage {
     render_on(&context(), scene, target)
 }
@@ -89,7 +119,7 @@ pub(super) fn render_on(
     target: &RenderTarget,
 ) -> RenderedImage {
     let mut render = Render::new(context, scene, target, &NodeLibrary::new()).unwrap();
-    while render.render_pass().unwrap() != PassStatus::Finished {}
+    while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
     render.read_image().unwrap()
 }
 

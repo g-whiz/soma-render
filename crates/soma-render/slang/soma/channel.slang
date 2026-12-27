@@ -61,9 +61,9 @@ public uint4 channelValue<T : ITexture>(Channel channel, SceneData scene, Surfac
     case Channel.Primitive:
         return uint4(point.sourceFace + 1, 0, 0, 0);
     case Channel.BaseColor:
-        return uint4(asuint(baseColor<T>(loadMaterial(scene, point.materialSlot), point)), 0);
+        return uint4(asuint(baseColorAsRgb<T>(loadMaterial(scene, point.materialSlot), point)), 0);
     case Channel.Emission:
-        return uint4(asuint(emission(loadMaterial(scene, point.materialSlot))), 0);
+        return uint4(asuint(emissionAsRgb(loadMaterial(scene, point.materialSlot))), 0);
     case Channel.Roughness:
         return uint4(asuint(loadMaterial(scene, point.materialSlot).roughness), 0, 0, 0);
     case Channel.Metallic:

@@ -27,8 +27,9 @@ use image::{ExtendedColorType, ImageEncoder as _, ImageResult};
 use tempfile::NamedTempFile;
 
 use crate::error::require;
-use crate::render::{Channel, ColorMode, Region, Values};
+use crate::render::{Channel, ColorMode, Kernel, PathTracingSettings, Region, Values};
 use crate::scene::check::to_index;
+use crate::temporary::Listing;
 use crate::{Error, ErrorKind, Result, VERSION};
 
 mod preview;
@@ -36,6 +37,8 @@ mod preview;
 const WRITE: &str = "write the image";
 const SAMPLES_ATTRIBUTE: &str = "soma.samples";
 const SEED_ATTRIBUTE: &str = "soma.seed";
+const KERNEL_ATTRIBUTE: &str = "soma.kernel";
+const MAX_DEPTH_ATTRIBUTE: &str = "soma.max-depth";
 const COLOR_ATTRIBUTE: &str = "soma.color";
 const WAVELENGTHS_ATTRIBUTE: &str = "soma.wavelengths";
 
@@ -57,7 +60,7 @@ pub(crate) struct Colors {
     pub(crate) pixels: Vec<[u32; 4]>,
     pub(crate) samples: u32,
     pub(crate) seed: u32,
-    pub(crate) mode: ColorMode,
+    pub(crate) path_tracing: Option<PathTracingSettings>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -103,18 +106,24 @@ impl fmt::Debug for RenderedImage {
 /// Rec. 709 values. Linear means that the numbers are proportional to light, and
 /// Rec. 709 is the standard that defines the red, green, and blue of sRGB.
 ///
-/// An identifier, such as `object.id`, is a 32-bit unsigned integer, and every
-/// other value is a 32-bit floating-point number. When only a [`Region`] was
-/// rendered, the data window of the file is that region, and the display window
-/// is the whole image.
+/// An identifier, such as `object.id`, and a number of samples, such as
+/// `samples.count`, are 32-bit unsigned integers, and every other value is a
+/// 32-bit floating-point number. When only a [`Region`] was rendered, the data
+/// window of the file is that region, and the display window is the whole
+/// image.
 ///
-/// A file with the colours of a view also has these attributes, from which
+/// A file with colours also has these attributes, from which
 /// another render can repeat the image:
 ///
 /// - `soma.samples` is the number of samples of each pixel as a whole number.
 ///   When the render was stopped early, only the complete passes count.
 /// - `soma.seed` is the seed as text, because the whole numbers of the format
 ///   cannot hold every seed.
+/// - `soma.kernel` is the [`Kernel`] that made the
+///   colours, which is `path` for the path tracer or `debug` for a view.
+/// - `soma.max-depth` is
+///   [`PathTracingSettings::max_depth`](crate::render::PathTracingSettings::max_depth)
+///   as a whole number. Only a file from the path tracer has it.
 /// - `soma.color` is the type that carried light in the shaders, which is `rgb`
 ///   or `spectral`. The colours of every [`View`](crate::render::View) are
 ///   `rgb`.
@@ -210,7 +219,7 @@ pub struct ImagerSettings {
 /// ```no_run
 /// use soma_render::node::NodeLibrary;
 /// use soma_render::output::{ImagerSettings, PreviewSource, write_png};
-/// use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
+/// use soma_render::render::{CancelToken, Channel, PassStatus, Render, RenderTarget};
 /// # fn example(
 /// #     context: &soma_render::gpu::GpuContext,
 /// #     scene: &soma_render::scene::Scene,
@@ -220,7 +229,8 @@ pub struct ImagerSettings {
 /// let mut target = RenderTarget::new(camera);
 /// target.aovs = vec![Channel::Instance];
 /// let mut render = Render::new(context, scene, &target, &NodeLibrary::new())?;
-/// while render.render_pass()? != PassStatus::Finished {}
+/// let cancel = CancelToken::new();
+/// while let PassStatus::Added { .. } = render.render_pass(&cancel)? {}
 /// let image = render.read_image()?;
 /// let colors = PreviewSource::Image(ImagerSettings::default());
 /// write_png("/tmp/solid.png", &image, colors)?;
@@ -370,22 +380,31 @@ fn write_layers(file: &File, image: &RenderedImage) -> exr::error::UnitResult {
 fn sampling_attributes(colors: &Colors) -> Vec<(Text, AttributeValue)> {
     let text = |value: &str| AttributeValue::Text(value.into());
     let number = |value| AttributeValue::I32(checked_i32(value));
-    let wavelengths = match colors.mode {
+    let kernel = colors
+        .path_tracing
+        .map_or_else(Kernel::default, Kernel::from);
+    let mode = colors
+        .path_tracing
+        .map_or(ColorMode::Rgb, |settings| settings.color);
+    let wavelengths = match mode {
         ColorMode::Rgb => None,
         ColorMode::Spectral { wavelengths } => Some(wavelengths.get()),
     };
+    let max_depth = colors.path_tracing.map(|settings| settings.max_depth);
     let mut attributes = vec![
         (SAMPLES_ATTRIBUTE.into(), number(colors.samples)),
         (SEED_ATTRIBUTE.into(), text(&colors.seed.to_string())),
-        (COLOR_ATTRIBUTE.into(), text(colors.mode.name())),
+        (KERNEL_ATTRIBUTE.into(), text(kernel.name())),
+        (COLOR_ATTRIBUTE.into(), text(mode.name())),
     ];
+    attributes.extend(max_depth.map(|depth| (MAX_DEPTH_ATTRIBUTE.into(), number(depth))));
     attributes.extend(wavelengths.map(|count| (WAVELENGTHS_ATTRIBUTE.into(), number(count))));
     attributes
 }
 
 #[expect(
     clippy::expect_used,
-    reason = "the limits of the film, the samples, and the wavelengths are far below the largest i32"
+    reason = "the limits of the film, the samples, the depth, and the wavelengths are far below the largest i32"
 )]
 fn checked_i32(value: u32) -> i32 {
     i32::try_from(value).expect("internal error: the target was checked before the render")
@@ -404,7 +423,7 @@ impl<'image> WritableSamples<'_> for Component<'image> {
 
     fn sample_type(&self) -> SampleType {
         match self.values {
-            Values::Identifier => SampleType::U32,
+            Values::Identifier | Values::Count => SampleType::U32,
             Values::Color | Values::Direction | Values::Measurement => SampleType::F32,
         }
     }
@@ -424,7 +443,7 @@ impl SamplesWriter for Component<'_> {
         let pixels = &self.pixels[start..start + line.location.sample_count];
         let bits = |column: usize| pixels[column][self.index];
         let written = match self.values {
-            Values::Identifier => line.write_samples(bits),
+            Values::Identifier | Values::Count => line.write_samples(bits),
             Values::Color | Values::Direction | Values::Measurement => {
                 line.write_samples(|column| f32::from_bits(bits(column)))
             }
@@ -456,6 +475,7 @@ fn failure(path: &Path, error: &(dyn std::error::Error + 'static)) -> Error {
 struct Replacement {
     destination: Destination,
     temporary: NamedTempFile,
+    _listing: Listing,
 }
 
 impl Replacement {
@@ -465,10 +485,12 @@ impl Replacement {
             Some(parent) if parent != Path::new("") => parent,
             _ => Path::new("."),
         };
-        let temporary = temporary_file(directory, destination.replaced.is_some())?;
+        let create = || temporary_file(directory, destination.replaced.is_some());
+        let (temporary, listing) = Listing::create(create, NamedTempFile::path)?;
         Ok(Self {
             destination,
             temporary,
+            _listing: listing,
         })
     }
 
@@ -606,13 +628,30 @@ mod tests {
     use exr::prelude::{FlatSamples, Text, read_first_flat_layer_from_file};
 
     use super::{
-        Colors, ImagerSettings, Layer, PreviewSource, RenderedImage, check_output_path, write_exr,
-        write_png, write_whole,
+        Colors, ImagerSettings, Layer, PreviewSource, RenderedImage, Replacement,
+        check_output_path, write_exr, write_png, write_whole,
     };
     #[cfg(unix)]
     use super::{change_permissions, kept_mode};
     use crate::ErrorKind;
-    use crate::render::{Channel, ColorMode, Region, WavelengthCount};
+    use crate::render::{Channel, ColorMode, PathTracingSettings, Region, WavelengthCount};
+    use crate::temporary::remove_listed_in;
+
+    #[test]
+    fn the_temporary_file_of_an_image_is_listed_until_the_image_is_complete() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.exr");
+        let files = || directory.path().read_dir().unwrap().count();
+        let replacement = Replacement::new(&path).unwrap();
+        assert_eq!(files(), 1);
+        remove_listed_in(directory.path());
+        assert_eq!(files(), 0);
+        assert!(replacement.finish().is_err());
+
+        Replacement::new(&path).unwrap().finish().unwrap();
+        remove_listed_in(directory.path());
+        assert!(path.exists());
+    }
 
     fn sides(width: u32, height: u32) -> [NonZeroU32; 2] {
         [width, height].map(|side| NonZeroU32::new(side).unwrap())
@@ -718,6 +757,9 @@ mod tests {
             ("primitive.id", whole),
             ("uv.U", number),
             ("uv.V", number),
+            ("invalid.count", whole),
+            ("samples.count", whole),
+            ("variance.Y", number),
         ];
         let vectors = [
             [
@@ -758,7 +800,8 @@ mod tests {
             };
             assert_eq!((channel.name.to_string().as_str(), found), (*name, *kind));
             let component = match name.rsplit_once('.').unwrap().1 {
-                "Y" | "G" => 1,
+                "Y" if *name != "variance.Y" => 1,
+                "G" => 1,
                 "V" if ["uv.V", "barycentrics.V"].contains(name) => 1,
                 "B" => 2,
                 "Z" if *name != "depth.Z" => 2,
@@ -829,7 +872,7 @@ mod tests {
                 pixels: vec![color(0.5, 0.25, 2.0), color(-1.0, 0.002, 1.0e-40)],
                 samples: 1 << 24,
                 seed: u32::MAX,
-                mode: ColorMode::Rgb,
+                path_tracing: None,
             }),
             ..image()
         }
@@ -843,7 +886,11 @@ mod tests {
 
         let read = read_first_flat_layer_from_file(&path).unwrap();
         let attributes = &read.layer_data.attributes.other;
-        assert_eq!(attributes.len(), 3);
+        assert_eq!(attributes.len(), 4);
+        assert_eq!(
+            attributes[&Text::from("soma.kernel")],
+            AttributeValue::Text("debug".into())
+        );
         assert_eq!(
             attributes[&Text::from("soma.color")],
             AttributeValue::Text("rgb".into())
@@ -874,18 +921,25 @@ mod tests {
     }
 
     #[test]
-    fn write_exr_records_the_number_of_wavelengths() {
+    fn write_exr_records_the_settings_of_the_path_tracer() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("image.exr");
         let mut image = image_of_colors();
-        let wavelengths = WavelengthCount::new(7).unwrap();
-        image.colors.as_mut().unwrap().mode = ColorMode::Spectral { wavelengths };
+        let settings = PathTracingSettings {
+            color: ColorMode::Spectral {
+                wavelengths: WavelengthCount::new(7).unwrap(),
+            },
+            max_depth: 1024,
+        };
+        image.colors.as_mut().unwrap().path_tracing = Some(settings);
         write_exr(&path, &image).unwrap();
 
         let read = read_first_flat_layer_from_file(&path).unwrap();
         let attributes = &read.layer_data.attributes.other;
-        assert_eq!(attributes.len(), 4);
+        assert_eq!(attributes.len(), 6);
         for (name, value) in [
+            ("soma.kernel", AttributeValue::Text("path".into())),
+            ("soma.max-depth", AttributeValue::I32(1024)),
             ("soma.color", AttributeValue::Text("spectral".into())),
             ("soma.wavelengths", AttributeValue::I32(7)),
         ] {

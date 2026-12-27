@@ -6,6 +6,7 @@ status: 0
 --- stdout
 the scene can be read
 the materials were not checked, because --default-material replaces them
+the renderer supports the lights
 the shaders compile for spectral colours with 4 wavelengths
 --- stderr
 --- end

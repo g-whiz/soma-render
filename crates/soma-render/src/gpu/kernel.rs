@@ -10,6 +10,7 @@ use crate::node::{
     LINK_TIME_COLOR, LINK_TIME_TYPE, NodeFile, UNIMPORTABLE, importable_path, invalid,
 };
 use crate::render::{ColorMode, shader_constants};
+use crate::temporary::Listing;
 use crate::{Error, ErrorKind, Result};
 
 mod check;
@@ -31,7 +32,8 @@ const STARTS: [&str; 3] = ["error", "fatal error", "warning"];
 
 const CONSTANTS: &str = "constants.slang";
 
-const SOURCES: [(&str, &str); 15] = [
+const SOURCES: &[(&str, &str)] = &[
+    ("bsdf.slang", include_str!("../../slang/soma/bsdf.slang")),
     (
         "camera.slang",
         include_str!("../../slang/soma/camera.slang"),
@@ -46,7 +48,12 @@ const SOURCES: [(&str, &str); 15] = [
         include_str!("../../slang/soma/color_matching.slang"),
     ),
     ("debug.slang", include_str!("../../slang/soma/debug.slang")),
+    (
+        "direction.slang",
+        include_str!("../../slang/soma/direction.slang"),
+    ),
     ("film.slang", include_str!("../../slang/soma/film.slang")),
+    ("light.slang", include_str!("../../slang/soma/light.slang")),
     (
         "material.slang",
         include_str!("../../slang/soma/material.slang"),
@@ -55,6 +62,7 @@ const SOURCES: [(&str, &str); 15] = [
         "offset.slang",
         include_str!("../../slang/soma/offset.slang"),
     ),
+    ("path.slang", include_str!("../../slang/soma/path.slang")),
     (
         "random.slang",
         include_str!("../../slang/soma/random.slang"),
@@ -68,6 +76,7 @@ const SOURCES: [(&str, &str); 15] = [
         "texture.slang",
         include_str!("../../slang/soma/texture.slang"),
     ),
+    #[cfg(test)]
     (
         "texture_check.slang",
         include_str!("../../slang/soma/texture_check.slang"),
@@ -82,6 +91,7 @@ const SOURCES: [(&str, &str); 15] = [
 #[derive(Debug)]
 pub(crate) struct ShaderFiles {
     directory: TempDir,
+    _listing: Listing,
 }
 
 impl ShaderFiles {
@@ -103,19 +113,29 @@ impl ShaderFiles {
                 format!("the path {shown:?} {UNIMPORTABLE}"),
             ));
         }
-        let directory = private_directory(&parent).map_err(failed)?;
-        let package = directory.path().join(PACKAGE);
-        std::fs::create_dir(&package).map_err(failed)?;
-        for (name, text) in SOURCES {
-            std::fs::write(package.join(name), text).map_err(failed)?;
-        }
-        std::fs::write(package.join(CONSTANTS), shader_constants()).map_err(failed)?;
-        Ok(Self { directory })
+        let create = || {
+            let directory = private_directory(&parent)?;
+            write_sources(&directory.path().join(PACKAGE))?;
+            Ok(directory)
+        };
+        let (directory, listing) = Listing::create(create, TempDir::path).map_err(failed)?;
+        Ok(Self {
+            directory,
+            _listing: listing,
+        })
     }
 
     pub(crate) fn directory(&self) -> &Path {
         self.directory.path()
     }
+}
+
+fn write_sources(package: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(package)?;
+    for &(name, text) in SOURCES {
+        std::fs::write(package.join(name), text)?;
+    }
+    std::fs::write(package.join(CONSTANTS), shader_constants())
 }
 
 fn private_directory(parent: &Path) -> std::io::Result<TempDir> {
@@ -431,7 +451,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let directory = files.directory().to_owned();
 
         assert!(directory.join("soma").join(CONSTANTS).exists());
-        for (name, text) in SOURCES {
+        for &(name, text) in SOURCES {
             let written = std::fs::read_to_string(directory.join("soma").join(name)).unwrap();
             assert_eq!(written, text, "{name}");
         }
@@ -536,7 +556,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let Some(directory) = std::env::var_os(DECOYS) else {
             let directory = tempfile::tempdir().unwrap();
             std::fs::create_dir(directory.path().join(PACKAGE)).unwrap();
-            for name in SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]) {
+            for name in SOURCES.iter().map(|&(name, _)| name).chain([CONSTANTS]) {
                 let decoy = directory.path().join(PACKAGE).join(name);
                 std::fs::write(decoy, "#error decoy").unwrap();
                 std::fs::write(directory.path().join(name), "#error decoy").unwrap();
@@ -581,7 +601,7 @@ void probe(uint3 thread : SV_DispatchThreadID)
         let global = GlobalSession::new().unwrap();
         let files = ShaderFiles::new().unwrap();
         add_probe(&files);
-        for name in SOURCES.map(|(name, _)| name).into_iter().chain([CONSTANTS]) {
+        for name in SOURCES.iter().map(|&(name, _)| name).chain([CONSTANTS]) {
             let (directory, path) = write_node(
                 "stripes.slang",
                 &format!(

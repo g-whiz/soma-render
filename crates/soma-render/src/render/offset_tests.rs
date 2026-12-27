@@ -5,9 +5,9 @@ mod gpu {
 
     use crate::gpu::GpuContext;
     use crate::gpu::kernel::KernelSource;
-    use crate::math::{Affine3, cross, dot};
+    use crate::math::{Affine3, cross, dot, scaled, unit};
     use crate::node::NodeLibrary;
-    use crate::render::testing::{camera, context, layer, mesh, render_on, scene};
+    use crate::render::testing::{camera, context, cube, layer, mesh, render_on, scene};
     use crate::render::{Channel, Render, RenderTarget, View};
     use crate::scene::{Camera, Mesh, Transform};
 
@@ -83,10 +83,65 @@ void leave(uint3 thread : SV_DispatchThreadID)
             counts.x += 1;
             counts.y += closestHit(scene, ray).isFound ? 1 : 0;
             counts.z += isOccludedAfterLeaving(scene, ray) ? 1 : 0;
+            counts.z += closestHitAfterLeaving(scene, ray).isFound ? 1 : 0;
             largestOffset = max(largestOffset, length(ray.origin - point.position));
         }
     }
     counts.w = asuint(largestOffset);
+    probe.counts[index] = counts;
+}
+
+Hit besideAnEdge(SceneData scene, Hit hit, float distance, float2 random)
+{
+    TriangleCorners triangle = triangleCorners(scene, hit);
+    uint edge = min(uint(3.0 * random.x), 2);
+    float3 along = triangle.edges[edge];
+    float weight = distance * length(along) / length(cross(along, triangle.edges[(edge + 1) % 3]));
+    float place = 0.01 + 0.98 * random.y;
+    float3 weights;
+    weights[edge] = (1.0 - weight) * (1.0 - place);
+    weights[(edge + 1) % 3] = (1.0 - weight) * place;
+    weights[(edge + 2) % 3] = weight;
+    hit.barycentrics = weights.yz;
+    return hit;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void leaveWall(uint3 thread : SV_DispatchThreadID)
+{
+    uint2 pixel = thread.xy;
+    if (!frame.contains(pixel))
+        return;
+    uint index = frame.indexInRegion(pixel);
+    uint4 counts = uint4(0);
+    for (uint sample = 0; sample < 64; sample++)
+    {
+        float4 film = randomNumbers(index, sample, RandomDimension.Camera, 0);
+        Ray cameraRay = cameraRay(frame.camera, float2(pixel) + film.xy);
+        Hit wall = closestHit(scene, cameraRay);
+        if (!wall.isFound)
+            continue;
+        SurfacePoint point = surfacePoint(scene, wall, cameraRay.direction);
+        float offset = length(leaveSurface(scene, wall, point, true) - point.position);
+        for (uint distance = 0; distance < 3; distance++)
+        {
+            Hit start = besideAnEdge(scene, wall, 2.0 * float(distance) * offset, film.zw);
+            point = surfacePoint(scene, start, cameraRay.direction);
+            float3 edge = unitVector(triangleCorners(scene, start).edges[0]);
+            float4 random = randomNumbers(index, sample, RandomDimension.Direction, distance);
+            Ray ray;
+            ray.origin = leaveSurface(scene, start, point, point.isFront);
+            ray.direction = directionBeside(
+                point.isFront ? point.geometricNormal : -point.geometricNormal, edge, random);
+            ray.nearest = 0.0;
+            ray.farthest = 1.0e30;
+            Hit hit = closestHitAfterLeaving(scene, ray);
+            bool isOtherWall = hit.isFound && hit.triangle / 2 != wall.triangle / 2;
+            counts[distance] += isOtherWall ? 0 : 1;
+        }
+        counts.w += 1;
+    }
     probe.counts[index] = counts;
 }
 "#,
@@ -101,20 +156,7 @@ void leave(uint3 thread : SV_DispatchThreadID)
     }
 
     fn probe(context: &GpuContext, placed: &[(Mesh, Affine3)], camera: Camera) -> Probe {
-        let (scene, id) = scene(placed, camera);
-        let mut target = RenderTarget::new(id);
-        target.film.resolution = RESOLUTION.map(|size| NonZeroU32::new(size).unwrap());
-        let render = Render::new(context, &scene, &target, &NodeLibrary::new()).unwrap();
-        let [width, height] = RESOLUTION;
-        let count = usize::try_from(width * height).unwrap();
-        let counts = Buffer::<[u32; 4]>::zeroed(context.device(), count).unwrap();
-        let module = context.load_kernel(&PROBE, None).unwrap();
-        let mut call = module.kernel("leave").unwrap().call();
-        render.bind_scene(&mut call);
-        call.bind("probe.counts", &counts)
-            .dispatch([width, height, 1])
-            .unwrap();
-        let counts = counts.read().unwrap();
+        let counts = run(context, "leave", placed, camera);
         let total = |index: usize| counts.iter().map(|it| u64::from(it[index])).sum();
         let offsets = counts.iter().map(|it| f64::from(f32::from_bits(it[3])));
         Probe {
@@ -123,6 +165,28 @@ void leave(uint3 thread : SV_DispatchThreadID)
             accepted_hits: total(2),
             offset: offsets.fold(0.0, f64::max),
         }
+    }
+
+    fn run(
+        context: &GpuContext,
+        entry_point: &str,
+        placed: &[(Mesh, Affine3)],
+        camera: Camera,
+    ) -> Vec<[u32; 4]> {
+        let (scene, id) = scene(placed, camera);
+        let mut target = RenderTarget::new(id);
+        target.film.resolution = RESOLUTION.map(|size| NonZeroU32::new(size).unwrap());
+        let render = Render::new(context, &scene, &target, &NodeLibrary::new()).unwrap();
+        let [width, height] = RESOLUTION;
+        let count = usize::try_from(width * height).unwrap();
+        let counts = Buffer::<[u32; 4]>::zeroed(context.device(), count).unwrap();
+        let module = context.load_kernel(&PROBE, None).unwrap();
+        let mut call = module.kernel(entry_point).unwrap().call();
+        render.pass(0, &|| false).bind_scene(&mut call);
+        call.bind("probe.counts", &counts)
+            .dispatch([width, height, 1])
+            .unwrap();
+        counts.read().unwrap()
     }
 
     struct Surface {
@@ -143,14 +207,6 @@ void leave(uint3 thread : SV_DispatchThreadID)
 
     fn combine(factors: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
         [0, 1, 2].map(|axis| factors[0] * a[axis] + factors[1] * b[axis] + factors[2] * c[axis])
-    }
-
-    fn scaled(vector: [f64; 3], factor: f64) -> [f64; 3] {
-        vector.map(|component| component * factor)
-    }
-
-    fn unit(vector: [f64; 3]) -> [f64; 3] {
-        scaled(vector, 1.0 / dot(vector, vector).sqrt())
     }
 
     fn sum(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -405,10 +461,43 @@ void leave(uint3 thread : SV_DispatchThreadID)
                     let found = probe(&context, &placed, surface.camera(eye));
                     false_hits += found.hits;
                     assert_eq!((found.rays, found.accepted_hits), (RAYS, 0));
+
+                    let enclosed = [placed, [(skewed_box(1.0e4), matrix)]].concat();
+                    let found = probe(&context, &enclosed, surface.camera(eye));
+                    assert_eq!((found.rays, found.accepted_hits), (RAYS, 2 * RAYS));
                 }
             }
         }
         assert!(false_hits > 0, "nothing reached the check");
+    }
+
+    fn skewed_box(size: f64) -> Mesh {
+        cube(|[x, y, z]| {
+            let skewed = [x + 0.3 * y, y - 0.2 * z, z + 0.1 * x];
+            scaled(combine(skewed, turn()), size).map(single)
+        })
+    }
+
+    #[test]
+    fn gpu_no_ray_leaves_a_closed_box_from_an_offset_beside_an_edge() {
+        let context = context();
+        let mut lost_at_an_edge = 0;
+        for size in [1.0, 37.7, 1234.5] {
+            for matrix in [Affine3::IDENTITY, turned([1.0; 3])] {
+                let camera = Camera {
+                    aperture: [6.0; 2],
+                    ..camera()
+                };
+                let counts = run(&context, "leaveWall", &[(skewed_box(size), matrix)], camera);
+                let total = |index: usize| counts.iter().map(|it| u64::from(it[index])).sum();
+                let lost: [u64; 4] = [0, 1, 2, 3].map(total);
+                println!("size {size}: {lost:?}");
+                assert_eq!(lost[3], RAYS / 2);
+                assert_eq!(lost[1..3], [0, 0], "size {size}, two and four offsets away");
+                lost_at_an_edge += lost[0];
+            }
+        }
+        assert!(lost_at_an_edge > 0, "the edges are not a hard case");
     }
 
     #[test]

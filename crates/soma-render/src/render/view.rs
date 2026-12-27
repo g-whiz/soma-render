@@ -1,9 +1,13 @@
+use super::color::ColorMode;
 use super::target::{Channel, invalid};
 use crate::Result;
-use crate::math::dot;
+use crate::math::unit;
 use crate::render::grid::round;
 use crate::scene::Camera;
 use crate::scene::check::is_positive;
+
+const DEFAULT_DEPTH: u32 = 8;
+const LARGEST_DEPTH: u32 = 1024;
 
 const STUDIO_LIGHTS: [([f64; 3], f64); 3] = [
     ([-1.0, 1.5, 2.0], 0.7),
@@ -20,6 +24,42 @@ pub enum Kernel {
     /// Shows one property of the scene, without the light that surfaces send to
     /// each other.
     Debug(DebugSettings),
+    /// Simulates the light that the surfaces and the lights of the scene send
+    /// to each other, by following random paths of light from the camera.
+    ///
+    /// Every surface is matte, with the colour of the base of its material. The
+    /// metalness and the reflection of the material have no effect, but its
+    /// emission has. A material with an opacity or a refractive index
+    /// (`specular_ior` or `ior`) below 1 is an error.
+    PathTracing(PathTracingSettings),
+}
+
+impl Kernel {
+    /// Returns the short name of the kernel, which is `path` or `debug`.
+    ///
+    /// An EXR file has this name in its attribute `soma.kernel`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use soma_render::render::{Kernel, PathTracingSettings};
+    ///
+    /// assert_eq!(Kernel::from(PathTracingSettings::default()).name(), "path");
+    /// ```
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Debug(_) => "debug",
+            Self::PathTracing(_) => "path",
+        }
+    }
+
+    pub(super) fn check(self) -> Result<()> {
+        match self {
+            Self::Debug(settings) => settings.view.check(),
+            Self::PathTracing(settings) => settings.check(),
+        }
+    }
 }
 
 impl Default for Kernel {
@@ -34,6 +74,85 @@ impl Default for Kernel {
 pub struct DebugSettings {
     /// What the image shows.
     pub view: View,
+}
+
+/// The settings of [`Kernel::PathTracing`].
+///
+/// The default is [`ColorMode::default`] with 8 surfaces.
+///
+/// # Examples
+///
+/// ```
+/// use soma_render::ErrorKind;
+/// use soma_render::render::{ColorMode, PathTracingSettings, RenderTarget};
+///
+/// # fn example(camera: soma_render::scene::CameraId) -> RenderTarget {
+/// let mut settings = PathTracingSettings::default();
+/// settings.color = ColorMode::Rgb;
+///
+/// let mut target = RenderTarget::new(camera);
+/// target.kernel = settings.into();
+/// # target
+/// # }
+///
+/// let mut settings = PathTracingSettings::default();
+/// assert_eq!(settings.max_depth, 8);
+/// settings.max_depth = 2000;
+/// let error = settings.check().map_err(|error| error.kind());
+/// assert_eq!(error, Err(ErrorKind::InvalidRenderTarget));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PathTracingSettings {
+    /// The type that carries the light.
+    pub color: ColorMode,
+    /// The largest number of surfaces that scatter the light on its way to the
+    /// camera, which is at most 1024.
+    ///
+    /// The image lacks the light of longer paths, so it is darker than it should
+    /// be. Bright rooms need a larger number than open scenes. With 0, the image
+    /// shows only the lights and the surfaces that emit light.
+    pub max_depth: u32,
+}
+
+impl PathTracingSettings {
+    /// Checks that [`max_depth`](Self::max_depth) is not above the largest one.
+    ///
+    /// [`Render::new`](crate::render::Render::new) does the same check. Call
+    /// this one to find a mistake before the time for reading a scene is spent.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`PathTracingSettings`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidRenderTarget`](crate::ErrorKind::InvalidRenderTarget)
+    /// when the depth is above 1024.
+    pub fn check(self) -> Result<()> {
+        if self.max_depth <= LARGEST_DEPTH {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "the depth {} is more than the limit of {LARGEST_DEPTH}",
+            self.max_depth
+        )))
+    }
+}
+
+impl Default for PathTracingSettings {
+    fn default() -> Self {
+        Self {
+            color: ColorMode::default(),
+            max_depth: DEFAULT_DEPTH,
+        }
+    }
+}
+
+impl From<PathTracingSettings> for Kernel {
+    fn from(settings: PathTracingSettings) -> Self {
+        Self::PathTracing(settings)
+    }
 }
 
 impl From<View> for Kernel {
@@ -255,14 +374,9 @@ pub(super) fn studio_lights(camera: &Camera) -> [[f32; 3]; 3] {
     })
 }
 
-fn unit(vector: [f64; 3]) -> [f64; 3] {
-    let length = dot(vector, vector).sqrt();
-    vector.map(|component| component / length)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Kernel, SolidColoring, View, WireframeBackground};
+    use super::{Kernel, PathTracingSettings, SolidColoring, View, WireframeBackground};
     use crate::ErrorKind;
     use crate::render::Channel;
 
@@ -274,6 +388,18 @@ mod tests {
             WireframeBackground::default(),
             WireframeBackground::Solid(coloring)
         );
+    }
+
+    #[test]
+    fn check_accepts_every_depth_up_to_the_documented_one() {
+        let mut settings = PathTracingSettings::default();
+        for max_depth in [0, 1, 1024] {
+            settings.max_depth = max_depth;
+            settings.check().unwrap();
+        }
+        settings.max_depth = 1025;
+        let error = settings.check().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget);
     }
 
     #[test]

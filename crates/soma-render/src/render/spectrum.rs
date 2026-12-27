@@ -12,5 +12,4 @@ pub(super) mod reference;
 mod sigmoid;
 
 pub(crate) use constants::shader_constants;
-#[cfg(test)]
 pub(super) use record::SpectrumRecord;

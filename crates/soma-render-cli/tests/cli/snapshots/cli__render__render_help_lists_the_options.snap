@@ -18,13 +18,17 @@ Options:
       --lenient                 Leave out broken content of the scene instead of failing
       --asset-root <DIR>        Another directory from which the scene can open files, which can be repeated
       --output <FILE>           The EXR file to write, which replaces an existing file
-      --preview <FILE>          An additional PNG file, which shows what `--view` names as a picture
+      --preview <FILE>          An additional PNG file, which shows the colours of the image, or the channel that `--view` names
       --exposure <STOPS>        The brightness of the preview in stops, where each stop doubles it [default: 0]
-      --view <NAME>             What to show, which is a colour image or one channel [default: solid] [possible values: solid, wireframe, occlusion, depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
+      --kernel <NAME>           What makes the image, which is `path` for the path tracer or `debug` for a view that shows one property of the scene [default: path]
+      --color <TYPE>            The type that carries light in the path tracer, which is `rgb` or `spectral` [default: spectral]
+      --wavelengths <N>         The number of wavelengths that a sample carries together, from 1 to 8 [default: 4]
+      --max-depth <N>           The largest number of surfaces that scatter the light on its way to the camera. The light of longer paths is missing, so the image is darker than it should be [default: 8]
+      --view <NAME>             What the debug kernel shows, which is a colour image or one channel [default: solid] [possible values: solid, wireframe, occlusion, depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
       --solid-color <NAME>      What gives each surface its colour in the solid view, also behind a wireframe [default: material] [possible values: material, object, random, texture]
       --wireframe-over <NAME>   What is behind the lines of the wireframe [default: solid] [possible values: solid, none]
       --occlusion-distance <X>  The length of the rays of the occlusion view in scene units [default: a tenth of the diagonal of the scene]
-      --aov <NAMES>             The channels to write in addition to the view, separated by commas [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
+      --aov <NAMES>             The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance` [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity, invalid, samples, variance]
       --samples <N>             The number of random samples of each pixel in a colour image [default: 64]
       --seed <N>                The number that selects the random samples [default: 0]
       --camera <NAME>           The prim path of the camera, which is needed when the scene has several

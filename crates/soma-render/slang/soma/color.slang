@@ -43,6 +43,9 @@ public interface IColor
     This keepHero();
     float hero();
     float mean();
+    float largest();
+    static This load(RWStructuredBuffer<float4> buffer, uint slot);
+    void store(RWStructuredBuffer<float4> buffer, uint slot);
 }
 
 float sampledWavelength(int index)
@@ -135,6 +138,21 @@ public struct Rgb : IColor
     {
         return (value.x + value.y + value.z) / 3.0;
     }
+
+    public float largest()
+    {
+        return max(value.x, max(value.y, value.z));
+    }
+
+    public static Rgb load(RWStructuredBuffer<float4> buffer, uint slot)
+    {
+        return of(buffer[slot].xyz);
+    }
+
+    public void store(RWStructuredBuffer<float4> buffer, uint slot)
+    {
+        buffer[slot] = float4(value, 0.0);
+    }
 }
 
 float3 colorMatching(float wavelength)
@@ -168,6 +186,8 @@ public struct Spectral<let COUNT : int> : IColor
         public float wavelengths[COUNT];
         public float densities[COUNT];
     }
+
+    static const int ELEMENTS = (COUNT + 3) / 4;
 
     float values[COUNT];
 
@@ -272,5 +292,32 @@ public struct Spectral<let COUNT : int> : IColor
         for (int index = 0; index < COUNT; index++)
             sum += values[index];
         return sum / float(COUNT);
+    }
+
+    public float largest()
+    {
+        float result = values[0];
+        for (int index = 1; index < COUNT; index++)
+            result = max(result, values[index]);
+        return result;
+    }
+
+    public static This load(RWStructuredBuffer<float4> buffer, uint slot)
+    {
+        This color;
+        for (int index = 0; index < COUNT; index++)
+            color.values[index] = buffer[ELEMENTS * slot + index / 4][index % 4];
+        return color;
+    }
+
+    public void store(RWStructuredBuffer<float4> buffer, uint slot)
+    {
+        for (int element = 0; element < ELEMENTS; element++)
+        {
+            float4 packed = float4(0.0);
+            for (int part = 0; part < 4 && 4 * element + part < COUNT; part++)
+                packed[part] = values[4 * element + part];
+            buffer[ELEMENTS * slot + element] = packed;
+        }
     }
 }
