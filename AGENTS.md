@@ -41,9 +41,9 @@ As of 2026-12-27, the workspace holds three unpublished crates. The library `som
 
 `soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`.
 
-The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, and the Octane inventory exist.
+The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, the golden images, and the Octane inventory exist.
 
-These do not exist: a README, golden images, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a README, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -53,6 +53,7 @@ A change that alters what exists updates this section in the same short form, wi
 | --- | --- |
 | `crates/` | One directory for each crate of the workspace |
 | `crates/soma-render/slang/soma/` | The Slang sources that the library embeds |
+| `crates/soma-render-cli/tests/data/golden/` | The scene of the golden images, its sky image, and the images that `just update-golden-images` writes |
 | `crates/soma-render-usd/tests/data/scenes/` | The USD test scenes, with the binary forms and expected results that `just update-usd-scenes` writes |
 | `crates/soma-render-usd/third-party/` | The licence texts for the OpenUSD code in `openusd` and `openusd-schemas` |
 | `docs/design/architecture.md` | The goals, the architecture, the decisions of the owner, the proposals, the risks, and the open questions |

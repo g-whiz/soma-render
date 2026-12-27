@@ -62,7 +62,7 @@ As designed, `M1` needs no feature that slang-rust 1.0.0 lacks. A generated wrap
 
 Indirect dispatch would let the wavefront schedule size each stage by the number of live paths. Without it, a stage can run at full size and skip finished paths.
 
-Exit criteria:
+Exit criteria, with the test scene `crates/soma-render-cli/tests/data/golden/scene.usda`:
 
 - One command renders the test scene to an HDR image, in the spectral build and in the RGB build.
 - The debug channels of the test scene match reference images.

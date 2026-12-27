@@ -1,0 +1,273 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "Camera"
+    {
+        float focalLength = 38
+        float horizontalAperture = 36
+        float verticalAperture = 24
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0.1, 1.7, 5.6)
+        float3 xformOp:rotateXYZ = (-12, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def SphereLight "Bulb"
+    {
+        float inputs:radius = 0.25
+        float inputs:intensity = 5
+        float inputs:exposure = 2
+        color3f inputs:color = (1, 0.8, 0.6)
+        bool inputs:enableColorTemperature = 1
+        float inputs:colorTemperature = 4000
+        double3 xformOp:translate = (-1.9, 1.9, 0.6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def RectLight "Panel"
+    {
+        float inputs:width = 1.2
+        float inputs:height = 0.8
+        float inputs:intensity = 8
+        bool inputs:normalize = 1
+        color3f inputs:color = (0.5, 0.7, 1)
+        double3 xformOp:translate = (1.8, 1.9, 0.6)
+        float3 xformOp:rotateXYZ = (-60, 40, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 8
+        float inputs:intensity = 1.6
+        bool inputs:normalize = 1
+        color3f inputs:color = (1, 0.95, 0.7)
+        float3 xformOp:rotateXYZ = (-50, -35, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Sky"
+    {
+        asset inputs:texture:file = @./sky.hdr@
+        token inputs:texture:format = "latlong"
+        float inputs:intensity = 0.6
+        float xformOp:rotateY = 25
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(-4, 0, -3), (-4, 0, 3), (4, 0, 3), (4, 0, -3)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        texCoord2f[] primvars:st = [(0, 1), (0, 0), (1, 0), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Tiles>
+    }
+
+    def Mesh "Glow" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(-0.8, 0.1, 0), (0.8, 0.1, 0), (0.8, 0.9, 0), (-0.8, 0.9, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/Glow>
+        double3 xformOp:translate = (0.9, 0, -1.6)
+        float xformOp:rotateY = -15
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+    }
+
+    def "Matte" (
+        instanceable = true
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        references = </_ball>
+    )
+    {
+        rel material:binding = </World/Looks/Matte>
+        double3 xformOp:translate = (-1.7, 0.52, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def "Glossy" (
+        instanceable = true
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        references = </_ball>
+    )
+    {
+        rel material:binding = </World/Looks/Glossy>
+        double3 xformOp:translate = (-0.5, 0.6, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def "GlossyMirrored" (
+        instanceable = true
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        references = </_ball>
+    )
+    {
+        rel material:binding = </World/Looks/Glossy>
+        double3 xformOp:translate = (0.6, 0.45, 0.6)
+        float3 xformOp:rotateXYZ = (0, 30, 25)
+        float3 xformOp:scale = (-1.1, 0.7, 0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def "Metal" (
+        instanceable = true
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        references = </_ball>
+    )
+    {
+        rel material:binding = </World/Looks/Metal>
+        double3 xformOp:translate = (1.75, 0.57, 0.1)
+        float3 xformOp:scale = (1.1, 1.1, 1.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def PointInstancer "Scatter"
+    {
+        rel prototypes = [</World/Scatter/Pyramid>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(-1.2, 0.02, 1.4), (-0.1, 0.02, 1.7), (1.4, 0.02, 1.4)]
+        quath[] orientations = [(1, 0, 0, 0), (0.9239, 0, 0.3827, 0), (0.7071, 0, 0.7071, 0)]
+        float3[] scales = [(1, 1, 1), (1, 1.6, -1), (-1, 0.6, 1)]
+
+        def Mesh "Pyramid" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(-0.2, 0, -0.15), (-0.2, 0, 0.15), (0.2, 0, 0.15), (0.2, 0, -0.15), (0.05, 0.3, 0)]
+            int[] faceVertexCounts = [4, 3, 3, 3, 3]
+            int[] faceVertexIndices = [0, 3, 2, 1, 1, 2, 4, 2, 3, 4, 3, 0, 4, 0, 1, 4]
+            rel material:binding = </World/Looks/Preview>
+        }
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Tiles"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Tiles/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Tiles/Checker.outputs:out>
+                float inputs:specular_roughness = 0.5
+                token outputs:out
+            }
+
+            def Shader "Checker"
+            {
+                uniform token info:id = "ND_checkerboard_color3"
+                color3f inputs:color1 = (0.7, 0.65, 0.5)
+                color3f inputs:color2 = (0.15, 0.3, 0.25)
+                float2 inputs:uvtiling = (10, 7)
+                float2 inputs:uvoffset = (0.25, 0.4)
+                color3f outputs:out
+            }
+        }
+
+        def Material "Glow"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Glow/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.2, 0.2, 0.2)
+                float inputs:emission_luminance = 2.5
+                color3f inputs:emission_color = (0.9, 0.3, 0.6)
+                token outputs:out
+            }
+        }
+
+        def Material "Matte"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Matte/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0.9
+                color3f inputs:base_color = (0.8, 0.25, 0.1)
+                float inputs:specular_weight = 0
+                token outputs:out
+            }
+        }
+
+        def Material "Glossy"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Glossy/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.05, 0.2, 0.6)
+                color3f inputs:specular_color = (0.9, 1, 0.8)
+                float inputs:specular_roughness = 0.25
+                float inputs:specular_ior = 1.8
+                token outputs:out
+            }
+        }
+
+        def Material "Metal"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Metal/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.9, 0.6, 0.25)
+                float inputs:base_metalness = 1
+                color3f inputs:specular_color = (0.9, 0.95, 1)
+                float inputs:specular_roughness = 0.4
+                token outputs:out
+            }
+        }
+
+        def Material "Preview"
+        {
+            token outputs:surface.connect = </World/Looks/Preview/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.3, 0.6, 0.15)
+                float inputs:metallic = 0.5
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
+    }
+}
+
+class Xform "_ball"
+{
+    def Mesh "Ball"
+    {
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(-0.2629, 0.4253, 0), (0.2629, 0.4253, 0), (-0.2629, -0.4253, 0), (0.2629, -0.4253, 0), (0, -0.2629, 0.4253), (0, 0.2629, 0.4253), (0, -0.2629, -0.4253), (0, 0.2629, -0.4253), (0.4253, 0, -0.2629), (0.4253, 0, 0.2629), (-0.4253, 0, -0.2629), (-0.4253, 0, 0.2629), (-0.4045, 0.25, 0.1545), (-0.25, 0.1545, 0.4045), (-0.1545, 0.4045, 0.25), (0.1545, 0.4045, 0.25), (0, 0.5, 0), (0.1545, 0.4045, -0.25), (-0.1545, 0.4045, -0.25), (-0.25, 0.1545, -0.4045), (-0.4045, 0.25, -0.1545), (-0.5, 0, 0), (0.25, 0.1545, 0.4045), (0.4045, 0.25, 0.1545), (-0.25, -0.1545, 0.4045), (0, 0, 0.5), (-0.4045, -0.25, -0.1545), (-0.4045, -0.25, 0.1545), (0, 0, -0.5), (-0.25, -0.1545, -0.4045), (0.4045, 0.25, -0.1545), (0.25, 0.1545, -0.4045), (0.4045, -0.25, 0.1545), (0.25, -0.1545, 0.4045), (0.1545, -0.4045, 0.25), (-0.1545, -0.4045, 0.25), (0, -0.5, 0), (-0.1545, -0.4045, -0.25), (0.1545, -0.4045, -0.25), (0.25, -0.1545, -0.4045), (0.4045, -0.25, -0.1545), (0.5, 0, 0)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 12, 14, 11, 13, 12, 5, 14, 13, 12, 13, 14, 0, 14, 16, 5, 15, 14, 1, 16, 15, 14, 15, 16, 0, 16, 18, 1, 17, 16, 7, 18, 17, 16, 17, 18, 0, 18, 20, 7, 19, 18, 10, 20, 19, 18, 19, 20, 0, 20, 12, 10, 21, 20, 11, 12, 21, 20, 21, 12, 1, 15, 23, 5, 22, 15, 9, 23, 22, 15, 22, 23, 5, 13, 25, 11, 24, 13, 4, 25, 24, 13, 24, 25, 11, 21, 27, 10, 26, 21, 2, 27, 26, 21, 26, 27, 10, 19, 29, 7, 28, 19, 6, 29, 28, 19, 28, 29, 7, 17, 31, 1, 30, 17, 8, 31, 30, 17, 30, 31, 3, 32, 34, 9, 33, 32, 4, 34, 33, 32, 33, 34, 3, 34, 36, 4, 35, 34, 2, 36, 35, 34, 35, 36, 3, 36, 38, 2, 37, 36, 6, 38, 37, 36, 37, 38, 3, 38, 40, 6, 39, 38, 8, 40, 39, 38, 39, 40, 3, 40, 32, 8, 41, 40, 9, 32, 41, 40, 41, 32, 4, 33, 25, 9, 22, 33, 5, 25, 22, 33, 22, 25, 2, 35, 27, 4, 24, 35, 11, 27, 24, 35, 24, 27, 6, 37, 29, 2, 26, 37, 10, 29, 26, 37, 26, 29, 8, 39, 31, 6, 28, 39, 7, 31, 28, 39, 28, 31, 9, 41, 23, 8, 30, 41, 1, 23, 30, 41, 30, 23]
+        normal3f[] normals = [(-0.5257, 0.8507, 0), (0.5257, 0.8507, 0), (-0.5257, -0.8507, 0), (0.5257, -0.8507, 0), (0, -0.5257, 0.8507), (0, 0.5257, 0.8507), (0, -0.5257, -0.8507), (0, 0.5257, -0.8507), (0.8507, 0, -0.5257), (0.8507, 0, 0.5257), (-0.8507, 0, -0.5257), (-0.8507, 0, 0.5257), (-0.809, 0.5, 0.309), (-0.5, 0.309, 0.809), (-0.309, 0.809, 0.5), (0.309, 0.809, 0.5), (0, 1, 0), (0.309, 0.809, -0.5), (-0.309, 0.809, -0.5), (-0.5, 0.309, -0.809), (-0.809, 0.5, -0.309), (-1, 0, 0), (0.5, 0.309, 0.809), (0.809, 0.5, 0.309), (-0.5, -0.309, 0.809), (0, 0, 1), (-0.809, -0.5, -0.309), (-0.809, -0.5, 0.309), (0, 0, -1), (-0.5, -0.309, -0.809), (0.809, 0.5, -0.309), (0.5, 0.309, -0.809), (0.809, -0.5, 0.309), (0.5, -0.309, 0.809), (0.309, -0.809, 0.5), (-0.309, -0.809, 0.5), (0, -1, 0), (-0.309, -0.809, -0.5), (0.309, -0.809, -0.5), (0.5, -0.309, -0.809), (0.809, -0.5, -0.309), (1, 0, 0)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st = [(0.2371, 0.9253), (0.7629, 0.9253), (0.2371, 0.0747), (0.7629, 0.0747), (0.7127, 0.2371), (0.7127, 0.7629), (0.2873, 0.2371), (0.2873, 0.7629), (0.7939, 0.5), (1.0568, 0.5), (-0.0568, 0.5), (0.2061, 0.5), (0.1727, 0.75), (0.4523, 0.6545), (0.4705, 0.9045), (0.7795, 0.9045), (0.5, 1), (0.5295, 0.9045), (0.2205, 0.9045), (0.0477, 0.6545), (0.0182, 0.75), (0, 0.5), (0.9523, 0.6545), (0.9818, 0.75), (0.4523, 0.3455), (0.75, 0.5), (0.0182, 0.25), (0.1727, 0.25), (0.25, 0.5), (0.0477, 0.3455), (0.8273, 0.75), (0.5477, 0.6545), (0.9818, 0.25), (0.9523, 0.3455), (0.7795, 0.0955), (0.4705, 0.0955), (0.5, 0), (0.2205, 0.0955), (0.5295, 0.0955), (0.5477, 0.3455), (0.8273, 0.25), (1, 0.5)] (
+            interpolation = "vertex"
+        )
+    }
+}

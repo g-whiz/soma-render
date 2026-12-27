@@ -1466,7 +1466,7 @@ COR-68. A test that needs a GPU is in a module named `gpu`, whose tests have nam
 
 `just test-gpu` runs that profile on the owner's machine before each merge (`DEC-22`). It prints the name of the adapter, and it fails when no adapter exists or when the default one is a software renderer, so a missing driver does not look like success. The environment variable `SOMA_ALLOW_SOFTWARE_GPU`, unset by default, makes the tests accept a software renderer when its value is `1`.
 
-`just update-golden-images` regenerates the reference images (TEST-14 of `docs/rust-coding-standards.md`).
+`just update-golden-images` regenerates the golden images (COR-77). It needs a hardware GPU, whatever the value of that variable.
 
 These layers run in CI, without a GPU:
 
@@ -1496,7 +1496,7 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | Furnace | The known radiance of a constant environment | Energy that a BSDF creates or loses, and wrong weights |
 | Analytic scenes | The irradiance of a sphere, rectangle, and distant light on a diffuse plane | A wrong unit, area, or density |
 | One technique at a time | Agreement within the statistical error between light sampling, BSDF sampling, and both | Wrong MIS weights |
-| Golden images | Committed images with a tolerance | Any other change |
+| Golden images | Committed images with a tolerance (COR-77) | A change that no other layer tests for, when it shows in the test scene |
 
 COR-69. The furnace test uses a distant light of 360 degrees, which covers every direction. A white diffuse surface then returns the radiance of the light, both without a specular lobe and with an untinted one at any roughness. So does a white metal, because of its compensation lobe (COR-44), and a mixture of the two. Every other material returns at most that.
 
@@ -1515,6 +1515,21 @@ COR-71. The dome light has these tests:
 - A dome without an image, and one with a constant image, give the image of the furnace test.
 - The test of `sample` against `pdf` uses images with one bright texel among black ones, also at both poles and at the seam between the left and right edges.
 - One bright texel lights the side of an object that faces it, for each axis, for a rotated dome, and for a scene in which Z is up. The expected direction is written by hand from the convention of SCN-73, not computed with the code under test.
+
+COR-77. The golden images show the test scene that Section 4.2 of `docs/design/roadmap.md` names. It has matte, glossy, and metal materials, the checkerboard, an emitting surface, each kind of light, and instances, some of them mirrored. There are four images:
+
+- The RGB build, with the diagnostics.
+- The spectral build.
+- The RGB build with a node file in place of the checkerboard, for a region of the image.
+- The solid view of the debug kernel, with every channel that is not a diagnostic.
+
+One set of files serves every adapter, because the same seed gives the same noise (COR-42) and adapters differ only in rounding. The files are 32-bit OpenEXR images, because 8 bits would hide a small change.
+
+The comparison follows TEST-14 of `docs/rust-coding-standards.md`. A pixel differs when a layer changes by more than 0.001 of its largest component in that pixel, or when an identifier or a count changes. The largest component counts as at least 0.001, so the limit never falls below $10^{-6}$. The variance has a smaller lower bound of its own, just above its rounding noise, because the variance of a dark pixel is far below $10^{-6}$.
+
+A few pixels may differ, because rounding can move a ray to another surface. The test of each image measures that effect by moving the camera by about a rounding error. Another test checks that the RGB image exceeds the allowance when any one light of the scene is 2 percent brighter.
+
+The images do not reveal a change without an effect in this scene, such as a shadow ray that ends slightly too early.
 
 ## 15. Open Questions
 

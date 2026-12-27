@@ -222,6 +222,11 @@ test-gpu:
 update-specular-albedo:
     cargo nextest run --package soma-render --lib --release --run-ignored only -E 'test(=render::albedo::generate::write_tables)'
 
+# Render the golden images again on the GPU and write them to the source tree, failing on a software renderer
+[group('rust')]
+update-golden-images:
+    cargo nextest run --package soma-render-cli --test cli --profile gpu --run-ignored only --no-capture -E 'test(=golden::gpu::gpu_write_images)'
+
 # Write the expected scenes and the binary forms of the USD test scenes again with C++ OpenUSD, which needs network access and Python 3.13 on x86-64 Linux
 [group('rust')]
 update-usd-scenes:
