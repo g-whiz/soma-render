@@ -10,7 +10,7 @@
 
 Soma Render is a free and open source path tracer that runs on the graphics processing unit (GPU), written in Rust and Slang. This document states its goals, the owner's decisions, and the proposed architecture. `docs/design/roadmap.md` orders the work into the milestones `M0` to `M7`, and each component gets its own design document before its code.
 
-Section 10 holds the owner's decisions, labelled `DEC-n`. A paragraph labelled `PRP-n` is a proposal that the owner has not decided, and a design document that relies on it cites its label. `docs/design/rendering-core.md` owns the labels `COR-n`, and `docs/design/scene-and-usd.md` owns the labels `SCN-n`.
+Section 10 holds the owner's decisions, labelled `DEC-n`. A paragraph labelled `PRP-n` is a proposal that the owner has not decided, and a design document that relies on it cites its label. `docs/design/rendering-core.md` owns the labels `COR-n`, `docs/design/scene-and-usd.md` owns the labels `SCN-n`, and `docs/design/transmission.md` owns the labels `TRN-n`.
 
 Statements about other projects hold as of 2026-12-24, and those about slang-rust and the USD readers as of 2026-12-25. No technique in this document has been benchmarked in Soma Render.
 

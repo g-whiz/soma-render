@@ -12,6 +12,8 @@ This document specifies how `soma-render` turns a scene into an image on the GPU
 
 `docs/design/scene-and-usd.md` owns the scene model, the USD reader, the names of the crates, and the labels `SCN-n`. This document uses those types without defining them again.
 
+`docs/design/transmission.md` specifies glass and owns the labels `TRN-n` and `TRQ-n`. It extends the lobes, the choice of a lobe, Russian roulette, and the path data of Section 9.
+
 A paragraph labelled `COR-n` is a proposal that the owner has not decided. The unlabelled text, code blocks, and tables of Sections 3 to 14 are part of these proposals. Only what a cited `DEC` label states is decided. Section 15 lists the open questions, labelled `COQ-n`.
 
 The Rust and Slang blocks illustrate the API, and no compiler has checked them. Where the code exists, it is authoritative. The blocks omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
@@ -584,7 +586,7 @@ $$\hat{I} = \frac{\sum_{j=0}^{N-1} f(x, \lambda_j) \, \bar{c}(\lambda_j) / p(\la
 
 When the sampling density does not depend on the wavelength, this is the plain average over the $N$ wavelengths.
 
-A path stores two colour values that follow from this formula. The throughput $\beta_j$ is the product of the scattering terms at $\lambda_j$, divided by the density for the hero wavelength. The ratio $r_k$ is the density for $\lambda_k$ divided by the density for the hero wavelength, so $r_0 = 1$. A contribution of the emission $L_j$ is then $\beta_j L_j / \mathrm{mean}(r)$, and Section 9.5 extends the denominator with light sampling.
+A path stores two colour values that follow from this formula. The throughput $\beta_j$ is the product of the scattering terms at $\lambda_j$, divided by the density for the hero wavelength. The ratio $r_k$ is the density for $\lambda_k$ divided by the density for the hero wavelength, so $r_0 = 1$. With glass, a common factor scales both (TRN-22). A contribution of the emission $L_j$ is then $\beta_j L_j / \mathrm{mean}(r)$, and Section 9.5 extends the denominator with light sampling.
 
 COR-30. `toWorkingRgb` applies the film. It averages the radiance of each wavelength times $\bar{x}$, $\bar{y}$, and $\bar{z}$ over its density $p(\lambda_j)$, and multiplies the result by a constant matrix from XYZ to the working space. The matrix takes its white point from D65 with the same colour matching functions and the same integral as the film, and not from published coordinates, so D65 gives exactly (1, 1, 1).
 
@@ -596,7 +598,7 @@ COR-31. At a refraction whose index depends on the wavelength, each wavelength o
 
 The formula of COR-29 then needs no special case: $\mathrm{mean}(r)$ becomes $1/N$, which scales the hero wavelength by $N$. Setting $\beta_j$ to zero without $r_k$ would darken the image by that factor.
 
-`M1` has this mechanism, and a dielectric in the tests uses it. The transmission of OpenPBR, which gives users dispersion, comes later (Section 9.4).
+`M1` has this mechanism, and a dielectric in the tests uses it. Section 6 of `docs/design/transmission.md` applies it to the glass of OpenPBR and covers rough surfaces and reflections.
 
 ### 8.6. Sources of Spectra
 
@@ -727,7 +729,7 @@ The directions of `IBsdf` are in the frame of the shading normal, which is the +
 
 `choose` selects a light and replaces `random` with a number that `sample` can use (COR-46). `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. For a distant light and a dome light, `distance` is the largest finite `f32`.
 
-`emission` returns the radiance that arrives from a direction, and does not test whether the light covers that direction. For a light of a single direction, `isDelta` is set, `emission` returns the irradiance instead, and the density of the sample is 1. After sampling a light, `shade` calls `emission` only for a direction above the surface, so it evaluates no dome image for the others.
+`emission` returns the radiance that arrives from a direction, and does not test whether the light covers that direction. For a light of a single direction, `isDelta` is set, `emission` returns the irradiance instead, and the density of the sample is 1. After sampling a light, `shade` calls `emission` only for a direction into which the surface can scatter light, so it evaluates no dome image for the others. These directions are above the surface, and for glass also below it (TRN-7).
 
 Every sampler of `M1` has an exact density, so the interfaces have no state for "no exact pdf" (PRP-15). The change that adds the first estimator without an exact density adds that state.
 
@@ -815,7 +817,7 @@ COR-78. Numbers of one set are spread evenly together. Each set has seeds of its
 | --- | --- | --- | --- | --- | --- |
 | Camera, in both kernels | 0 | Horizontal film position | Vertical film position | $\xi$ of COR-28 | Unused |
 | Occlusion view, in the debug kernel | 1 | Direction | Direction | Unused | Unused |
-| BSDF | $1 + 3d$ | Direction | Direction | Choice of the lobe (COR-75) | Unused |
+| BSDF | $1 + 3d$ | Direction | Direction | Choice of the lobe (COR-75) | Side of the surface, for glass only (TRN-10) |
 | Light | $2 + 3d$ | Choice of the light, and then the first number of the point on it (COR-46) | Second number of the point | Horizontal position in the texel of a dome | Vertical position in the texel of a dome |
 | Russian roulette | $3 + 3d$ | Survival | Unused | Unused | Unused |
 
@@ -851,6 +853,8 @@ COR-43. The renderer translates these node definitions into one OpenPBR paramete
 | `specular_weight`, `specular_color`, `specular_roughness`, `specular_ior` | Specular lobe and metal edge colour |
 | `emission_luminance`, `emission_color` | Emission of the surface, in the unit of the lights |
 | `geometry_opacity` | The debug channel only |
+
+Section 3 of `docs/design/transmission.md` adds the inputs of glass to this table and to the table of ignored inputs.
 
 The squares of the checkerboard have the integer coordinates $\lfloor t_x x - o_x \rfloor$ and $\lfloor t_y y - o_y \rfloor$ for the UV coordinates $(x, y)$, the input `uvtiling` $(t_x, t_y)$, and the input `uvoffset` $(o_x, o_y)$. A square has `color2` when the sum of its coordinates is even, and `color1` when it is odd.
 
@@ -928,7 +932,7 @@ $$B \, F_{ms} \, \frac{(1 - E(\mu_o)) \, (1 - E(\mu_i)) \, \mu_i}{\pi \, I}, \qu
 
 $\bar{F}$ is the mean of the metal Fresnel term over the hemisphere, weighted by the cosine. In this mean, the Schlick term $(1 - \mu)^5$ becomes $1 / 21$, and the edge term $\mu (1 - \mu)^6$ becomes $1 / 126$. The factor `specular_weight` and the limits 0 and 1 of COR-76 then apply to $\bar{F}$. $F_{ms}$ is the share of the lost light that leaves the surface after further reflections.
 
-These are approximations of the material model, not of light transport. The scaling of the diffuse lobe replaces the layering of OpenPBR, and the compensation lobe replaces the exact paths of light between microfacets. Coat, fuzz, thin film, transmission, subsurface scattering, anisotropy, and diffuse roughness come later.
+These are approximations of the material model, not of light transport. The scaling of the diffuse lobe replaces the layering of OpenPBR, and the compensation lobe replaces the exact paths of light between microfacets. Coat, fuzz, thin film, subsurface scattering, anisotropy, and diffuse roughness come later, and `docs/design/transmission.md` specifies transmission.
 
 COR-76. For the dielectric lobe, `specular_weight` $w_s$ changes the index of refraction $\eta$ to $\eta'$, as in OpenPBR 1.1.2. $F_s$ is the reflectance at normal incidence before that change:
 
@@ -1226,6 +1230,8 @@ COR-57. This table lists every choice of the path tracer that changes the expect
 | Replacing invalid samples | Light is lost, and the count is reported |
 | `f32` sums | Rounding, within the bound of COR-19 for any number of samples |
 | Finite precision of the random numbers | Directions come from a finite set |
+| Densities of glass that round to 0 | A few samples at grazing angles are lost (TRN-7) |
+| Delta events of glass, and one current medium for each path | With an index close to 1, light from a distant light of angle 0 is missing (TRN-17). Absorption is wrong in the situations that TRN-15 lists |
 | Densities at the edges of dome texels | Within the rounding error of an edge, `sample` and `pdf` can use different texels (COR-53), so the MIS weights there do not add up to 1 |
 
 Apart from these effects, the wavelengths, light sampling, MIS, and Russian roulette add no bias, on the condition that the points are uniform and the sets independent (COR-79). The fitted spectra, colour matching functions, and lobes of COR-44 define the model that is rendered.

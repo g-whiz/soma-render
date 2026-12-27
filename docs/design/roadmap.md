@@ -44,7 +44,7 @@ Deliverables:
 - The compiler from MaterialX graphs to Slang (PRP-18).
 - The crate with bindings to C++ OpenUSD (`DEC-25`).
 - A USD reader on these bindings, beside the one on `openusd`.
-- The transmission of OpenPBR, with refraction, dispersion through the mechanism of COR-31, and absorption for coloured glass (`DEC-27`).
+- The transmission of OpenPBR, with refraction, dispersion through the mechanism of COR-31, and absorption for coloured glass (`DEC-27`), as `docs/design/transmission.md` specifies.
 - The first noise types, as Slang nodes.
 - Implicit geometry as an extension point, so that a user can add a shape written in Slang (`DEC-12`).
 

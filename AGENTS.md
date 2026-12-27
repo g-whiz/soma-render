@@ -41,7 +41,7 @@ As of 2026-12-27, the workspace holds three unpublished crates. The library `som
 
 `soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`.
 
-The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, the golden images, and the Octane inventory exist. The owner declared `M1` finished on 2026-12-27.
+The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1` and for glass, the golden images, and the Octane inventory exist. The owner declared `M1` finished on 2026-12-27.
 
 These do not exist: a README, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
@@ -60,6 +60,7 @@ A change that alters what exists updates this section in the same short form, wi
 | `docs/design/roadmap.md` | The milestones and the Octane parity track |
 | `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |
 | `docs/design/rendering-core.md` | The design of the kernels, colour, user nodes, image output, and the command-line tool |
+| `docs/design/transmission.md` | The design of glass: refraction, dispersion, and absorption |
 | `docs/research/octane-inventory.md` | The features of Octane and their proposed treatment |
 | `docs/writing-documentation.md` | The writing guide, for documents and API documentation |
 | `docs/avoiding-claudelish.md` | The habits of machine-written prose to avoid |
@@ -77,7 +78,7 @@ Each crate with integration tests has one test binary, `tests/<suite>/main.rs` (
 
 - The crates build on stable Rust only, in edition 2024 with Cargo resolver 3.
 - The minimum supported Rust version (MSRV) is 1.99, which `rust-version` in the root `Cargo.toml` declares.
-- Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n`, and a paragraph labelled `COR-n` in `docs/design/rendering-core.md` or `SCN-n` in `docs/design/scene-and-usd.md`, is a proposal unless it cites a `DEC` label, and the agent MUST NOT present it as decided, because the owner has not approved it.
+- Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n`, and a paragraph labelled `COR-n` in `docs/design/rendering-core.md`, `SCN-n` in `docs/design/scene-and-usd.md`, or `TRN-n` in `docs/design/transmission.md`, is a proposal unless it cites a `DEC` label, and the agent MUST NOT present it as decided, because the owner has not approved it.
 - `just` runs every command, and CI runs the same recipes on Linux.
 - CI installs the latest version of each tool, except for the `apt` packages that build Slang, whose versions come from the Ubuntu archive.
 - Nothing is published without the owner's explicit go-ahead.
