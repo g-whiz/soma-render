@@ -299,7 +299,7 @@ Of this geometry, the roadmap has an area for volumes only. The rest is listed h
 | Path Tracing | Full light transport | `PathTracingKernel` | Manual | The path tracer of `M1` |
 | Direct Lighting | A fast preview that adds bias | `DirectLightingKernel` | Manual | The preview kernel of `M6` has the same purpose (PRP-37), and the solid view of PRP-9 covers part of its use |
 | PMC, Photon Tracing | Two methods for caustics | `PMCKernel`, `PhotonTracingKernel` | Manual | Later, as whole kernels once they are an extension point (`DEC-12`) |
-| Adaptive sampling | Stops sampling pixels whose noise is low | `AdaptiveSampling` | Manual | Later. The variance of PRP-11 is a possible input |
+| Adaptive sampling | Stops sampling pixels whose noise is low | `AdaptiveSampling` | Manual | Planned (`DEC-34`, PRP-44), with `M5` as the proposed milestone (`OPQ-9`) |
 | Neural Radiance Cache | A network that learns indirect light during the render | `NeuralRadianceCache` | Manual | Later (`DEC-28`), after training in the renderer (PRP-38). It adds bias |
 
 `DEC-17` calls for toon shading and the look of animation, and PRP-28 proposes how the renderer provides them. Octane has few features of this kind and no toon kernel:

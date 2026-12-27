@@ -29,6 +29,7 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - debug kernel: A kernel without light transport that shows scene data or a solid view with basic lighting.
 - debug channel: One quantity that the debug kernel can show, such as the shading normal.
 - preview kernel: A path tracing kernel that accepts bias in exchange for speed, for previews in a viewport.
+- adaptive sampling: Sampling that gives noisier pixels more samples than the other pixels.
 - path guiding: Sampling that learns where light comes from and sends more paths there.
 - radiance cache: Stored estimates of the light at points of the scene, which a kernel reads instead of tracing a path further.
 - film settings: The resolution and the region of the image.
@@ -160,6 +161,30 @@ PRP-34. Neural sampling of materials comes with the neural materials of `M3`. A 
 PRP-35. Path guiding has one interface with exchangeable methods. A method without a neural network comes first, as the baseline. Neural guiding, which learns during the render, follows once the renderer can train (`DEC-8`).
 
 Methods of path guiding are compared at equal render time as well as at equal sample counts, because a network can lower the noise of each sample and still cost more time than it saves.
+
+`DEC-34` calls for adaptive sampling. How the renderer provides it is a proposal.
+
+PRP-44. The user sets a noise target, and a pixel stops when its estimated noise reaches the target. The number of samples in the settings (COR-19) is then the maximum for each pixel. The user can switch adaptive sampling off, so that unbiased rendering stays available (`DEC-2`).
+
+The film already keeps the sums and the sample count of each pixel (COR-40). To save time, the path queue has to leave out the finished pixels, and the shaders need indirect dispatch (Section 8.2), because each dispatch now has the size of the film (COR-39).
+
+The main difficulty is bias, which arises when the same samples form the image and decide when a pixel stops. A pixel that missed a rare bright path, such as one of a caustic through glass, has a low noise estimate and stops too early, so the image is too dark on average. The design weighs these options, which can be combined:
+
+| Option | Bias | Cost |
+| --- | --- | --- |
+| A minimum number of samples | Smaller, but a pixel can still miss a rarer path | Every pixel takes the minimum |
+| An estimate over neighbouring pixels | Smaller, because a pixel does not stop on its own estimate alone | A region render lacks the neighbours outside its edge |
+| Separate samples for the decision, which the image leaves out | None from stopping | The separate samples do not improve the image |
+| Accepting a small bias | Remains, and the documentation states its measured size | None |
+
+If the chosen method adds bias, the change that builds it adds a row to the table of COR-57.
+
+The design also has to settle these interactions:
+
+- Noise estimate: The estimate of COR-80 needs four sequences for each pixel. `DEC-29` allows them only with the channel `variance`, so the design has to settle whether adaptive sampling turns that channel on.
+- Sobol sequences: A pixel can stop at a number of samples that is not a power of two, where the error can be larger than with fewer samples (COR-79).
+- Denoising: The denoiser (PRP-31) gets an image whose noise varies less between pixels.
+- Reproducible images: The decision depends only on samples and settings, never on timing. A pixel gives the same result in a region render as in the whole image (COR-42).
 
 ### 5.4. Bias
 
@@ -323,7 +348,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-33` on 2026-12-27.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-34` on 2026-12-27.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -358,6 +383,7 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-31`, dispersion: chromatic dispersion is a feature of the spectral build only.
 - `DEC-32`, thin materials: thin-walled glass, such as window panes, and thin films come after the first version of glass.
 - `DEC-33`, media in glass: patterns inside glass are part of `M4`. Gradients that bend light come later.
+- `DEC-34`, adaptive sampling: it is planned, to improve performance, with more samples for the noisier parts of an image.
 
 ## 11. Risks
 
@@ -387,6 +413,7 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |
 | `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M5` |
 | `OPQ-8` | Does the owner split `M4`, which has eight deliverables, into two milestones? | `M4` |
+| `OPQ-9` | Does adaptive sampling (PRP-44) join `M5`? The recommendation is yes, because `M5` already has indirect dispatch, denoising, and measurements of time and noise | `M5` |
 
 ## 13. Security Considerations
 

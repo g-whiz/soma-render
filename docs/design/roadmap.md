@@ -135,6 +135,7 @@ Deliverables:
 - The interface for path guiding and a first method without a neural network (PRP-35).
 - Shader execution reordering and opacity micromaps.
 - The denoiser interface and a first denoiser behind it (`DEC-26`, PRP-31).
+- Adaptive sampling (`DEC-34`, PRP-44). Its place in this milestone is a proposal (`OPQ-9`).
 
 | Feature of slang-rust | Use |
 | --- | --- |
@@ -148,6 +149,7 @@ Exit criteria:
 
 - Each technique can be switched off, and its effect on time and noise is measured on a stated set of scenes. One of them has caustics from a small, bright light, so that the owner can answer `OPQ-7`.
 - With denoising off, many-light sampling and guiding converge to the image of the basic path tracer, or the documentation states their bias.
+- If adaptive sampling joins the milestone, it has a lower error than uniform sampling at equal render time on a stated set of scenes. The mean of its images over many seeds agrees with a long render without it within the statistical error, or the documentation states the bias.
 - Data channels stay free of denoising (`DEC-26`).
 - A second denoiser and a second method of path guiding can each replace the first one with no change to the source code of the renderer.
 
