@@ -967,18 +967,18 @@ mod gpu {
     }
 
     #[test]
-    fn gpu_channels_of_the_samples_do_not_change_the_image() {
+    fn gpu_counts_of_the_samples_do_not_change_the_image() {
         let context = context();
         let world = small_world();
         let mut target = world.target(Options { samples: 4, ..RGB });
         let plain = render_on(&context, &world.scene, &target);
-        target.aovs = vec![Channel::Variance];
+        target.aovs = vec![Channel::Samples, Channel::Invalid];
         let measured = render_on(&context, &world.scene, &target);
         assert!(plain.colors == measured.colors);
     }
 
     #[test]
-    fn gpu_variance_is_infinite_for_brightness_that_overflows_its_sum() {
+    fn gpu_variance_is_infinite_when_the_samples_are_too_far_apart() {
         let context = context();
         let world = World::new(
             [(skewed_box(1.0), at([0.0, 0.0, -3.0]), matte(LAMP))],
@@ -1057,7 +1057,7 @@ mod gpu {
             };
             passes.push(pass.iter().map(luminance).collect());
             let count = passes.len();
-            if ![1, 2, 9].contains(&count) {
+            if ![1, 2, 4, 9].contains(&count) {
                 continue;
             }
             let image = render.read_image().unwrap();
@@ -1071,11 +1071,21 @@ mod gpu {
                     assert!(found.is_infinite() && found > 0.0);
                     continue;
                 }
-                let samples = passes.iter().map(|pass| pass[index]);
                 let count = f64::from(expected);
-                let mean = samples.clone().sum::<f64>() / count;
-                let squares: f64 = samples.map(|sample| (sample - mean).powi(2)).sum();
-                let variance = squares / (count * (count - 1.0));
+                let used = passes.len().min(4);
+                let sequences: Vec<_> = (0..used)
+                    .map(|sequence| {
+                        let samples = passes.iter().skip(sequence).step_by(4);
+                        let share = f64::from(u32::try_from(samples.len()).unwrap()) / count;
+                        let sum: f64 = samples.map(|pass| pass[index]).sum();
+                        [share, sum / count / share]
+                    })
+                    .collect();
+                let mean: f64 = sequences.iter().map(|[share, mean]| share * mean).sum();
+                let squares = sequences
+                    .iter()
+                    .map(|[share, of_sequence]| share * (of_sequence - mean).powi(2));
+                let variance = squares.sum::<f64>() / f64::from(expected.min(4) - 1);
                 largest = largest.max(variance);
                 let brightest = passes.iter().map(|pass| pass[index]).fold(0.0, f64::max);
                 let rounding = brightest * 4.0 * 0.5_f64.powi(24);
@@ -1316,6 +1326,166 @@ mod gpu {
             [sky(1.0)],
             camera(),
         )
+    }
+
+    fn luminance([red, green, blue]: [f64; 3]) -> f64 {
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
+    fn many_lights() -> World {
+        let sphere = LightShape::Sphere { radius: 0.5 };
+        let rectangle = LightShape::Rect {
+            width: 1.0,
+            height: 2.0,
+        };
+        World::new(
+            [
+                (square(100.0), at([0.0, 0.0, -4.0]), matte(grey(0.5))),
+                (skewed_box(1.0), at([0.0, 0.0, -3.0]), matte(LAMP)),
+            ],
+            [
+                sky(0.25),
+                light(sphere, at([1.5, 0.0, -3.0]), WHITE, 4.0),
+                light(rectangle, at([-1.0, 0.5, -2.0]), LAMP, 2.0),
+            ],
+            camera(),
+        )
+    }
+
+    #[test]
+    fn gpu_rgb_samples_have_less_noise_than_independent_ones_and_the_same_mean() {
+        check_against_independent_samples(ColorMode::Rgb);
+    }
+
+    #[test]
+    fn gpu_spectral_samples_have_less_noise_than_independent_ones_and_the_same_mean() {
+        check_against_independent_samples(spectral(4));
+    }
+
+    fn check_against_independent_samples(color: ColorMode) {
+        const SIDE: u32 = 96;
+        const BLOCK: u32 = 24;
+        const SAMPLES: u32 = 16;
+        const IMAGES: [u32; 4] = [0, 1, 2, 3];
+        const LEAST_GAIN: f64 = 2.0;
+
+        let context = context();
+        let world = many_lights();
+        let mut target = world.target(Options {
+            color,
+            max_depth: 3,
+            samples: SAMPLES,
+            ..RGB
+        });
+        target.film.resolution = [SIDE; 2].map(count);
+        let render = |seed_of: &dyn Fn(u32) -> u32| -> Vec<f64> {
+            let nodes = NodeLibrary::new();
+            let mut render = Render::new(&context, &world.scene, &target, &nodes).unwrap();
+            for pass in 0..SAMPLES {
+                render.accumulation.as_mut().unwrap().sampling.seed = seed_of(pass);
+                render.render_pass(&CancelToken::new()).unwrap();
+            }
+            let colors = render.read_image().unwrap().colors.unwrap();
+            let pixels = colors.pixels.iter();
+            pixels.map(|pixel| luminance(to_color(pixel))).collect()
+        };
+        let moments = |images: [Vec<f64>; IMAGES.len()]| -> Vec<[f64; 2]> {
+            (0..images[0].len())
+                .map(|pixel| {
+                    let [mean, error] = mean_and_error(images.iter().map(|it| it[pixel]));
+                    [mean, error * error]
+                })
+                .collect()
+        };
+        let even = moments(IMAGES.map(|image| render(&|_| image)));
+        let independent =
+            moments(IMAGES.map(|image| render(&|pass| 1000 + SAMPLES * image + pass)));
+
+        let noise = |moments: &[[f64; 2]]| moments.iter().map(|it| it[1]).sum::<f64>();
+        let gain = noise(&independent) / noise(&even);
+        println!("independent samples have {gain:.2} times the variance");
+        assert!(gain > LEAST_GAIN, "{gain}");
+
+        let blocks = SIDE / BLOCK;
+        let mut differences = vec![[0.0; 3]; usize::try_from(blocks * blocks).unwrap()];
+        let places = (0..SIDE).flat_map(|row| (0..SIDE).map(move |column| [column, row]));
+        for (([column, row], one), other) in places.zip(&even).zip(&independent) {
+            let block = row / BLOCK * blocks + column / BLOCK;
+            let [difference, variance, sum] = &mut differences[usize::try_from(block).unwrap()];
+            *difference += one[0] - other[0];
+            *variance += one[1] + other[1];
+            *sum += other[0];
+        }
+        for (block, [difference, variance, sum]) in differences.into_iter().enumerate() {
+            let error = variance.sqrt();
+            println!(
+                "block {block}: {:.2e} +- {:.2e} of the mean",
+                difference / sum,
+                error / sum
+            );
+            assert!(
+                difference.abs() < LARGEST_DEVIATION * error,
+                "block {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_variance_in_rgb_is_that_of_images_with_other_seeds() {
+        check_variance_over_seeds(ColorMode::Rgb);
+    }
+
+    #[test]
+    fn gpu_variance_in_spectral_colour_is_that_of_images_with_other_seeds() {
+        check_variance_over_seeds(spectral(4));
+    }
+
+    fn check_variance_over_seeds(color: ColorMode) {
+        const SIDE: u32 = 96;
+        const IMAGES: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+        const LARGEST_ERROR: f64 = 0.04;
+
+        let context = context();
+        let world = many_lights();
+        let nodes = NodeLibrary::new();
+        let images = IMAGES.map(|seed| {
+            let mut target = world.target(Options {
+                color,
+                max_depth: 3,
+                samples: 16,
+                seed,
+                ..RGB
+            });
+            target.film.resolution = [SIDE; 2].map(count);
+            target.aovs = vec![Channel::Variance];
+            let mut render = Render::new(&context, &world.scene, &target, &nodes).unwrap();
+            while render.render_pass(&CancelToken::new()).unwrap() != PassStatus::Finished {}
+            let image = render.read_image().unwrap();
+            let estimates = layer(&image, Channel::Variance).iter();
+            let estimates: Vec<_> = estimates
+                .map(|pixel| f64::from(f32::from_bits(pixel[0])))
+                .collect();
+            let pixels = image.colors.unwrap().pixels;
+            let brightness: Vec<_> = pixels.iter().map(|it| luminance(to_color(it))).collect();
+            (brightness, estimates)
+        });
+        let count = f64::from(u32::try_from(IMAGES.len()).unwrap());
+        let pixels = 0..images[0].0.len();
+        let pairs = pixels.map(|pixel| {
+            let [_, error] = mean_and_error(images.iter().map(|it| it.0[pixel]));
+            let estimate: f64 = images.iter().map(|it| it.1[pixel]).sum();
+            [estimate / count, count * error * error]
+        });
+        let pairs: Vec<_> = pairs.collect();
+        let [found, _] = mean_and_error(pairs.iter().map(|it| it[0]));
+        let [actual, _] = mean_and_error(pairs.iter().map(|it| it[1]));
+        let [difference, error] = mean_and_error(pairs.iter().map(|it| it[0] - it[1]));
+        println!("the channel says {found:e} for {actual:e}, {difference:e} +- {error:e} apart");
+        assert!(
+            error < LARGEST_ERROR * actual,
+            "the test has too much noise"
+        );
+        assert!(difference.abs() < LARGEST_DEVIATION * error);
     }
 
     #[test]

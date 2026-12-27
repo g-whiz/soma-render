@@ -539,9 +539,13 @@ def {schema} "Sky"
             let output = render_checker(directory.path(), "", lamp, more);
             let errors = String::from_utf8(output.stderr).unwrap();
             assert_eq!(output.status.code(), Some(0), "{errors}");
-            assert!(errors.starts_with("warning: "), "{errors}");
-            assert!(errors.contains(warning), "{errors}");
-            assert_eq!(errors.contains("\nhint: `--kernel debug`"), lamp.is_empty());
+            let is_progress = |line: &&str| line.contains(" of 64 samples, ");
+            let mut messages = errors.lines().filter(|line| !is_progress(line));
+            let first = messages.next().unwrap();
+            assert!(first.starts_with("warning: "), "{errors}");
+            assert!(first.contains(warning), "{errors}");
+            let has_hint = messages.any(|line| line.starts_with("hint: `--kernel debug`"));
+            assert_eq!(has_hint, lamp.is_empty());
             std::fs::remove_file(directory.path().join("image.exr")).unwrap();
         }
     }

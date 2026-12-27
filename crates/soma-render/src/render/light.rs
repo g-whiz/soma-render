@@ -14,7 +14,7 @@ use crate::{Error, ErrorKind, Result};
 
 pub(super) const TRANSLATE: &str = "translate the lights of the scene";
 
-const MAX_LIGHTS: usize = 1024;
+pub(super) const MAX_LIGHTS: usize = 1024;
 
 const SCALE_TOLERANCE: f64 = 1.0e-4;
 

@@ -25,8 +25,7 @@ static const uint SHADOW_COUNTER = 2;
 
 public struct PathSettings
 {
-    public uint sample;
-    public uint seed;
+    public SampleId sample;
     public uint depth;
     public uint queue;
     public uint techniques;
@@ -47,23 +46,10 @@ public struct PathSettings
         return (techniques & technique) != 0;
     }
 
-    uint4 cameraBits(uint pixel)
+    uint4 bits(uint pixel, RandomSet set)
     {
-        return randomBits(pixel, sample, 0, seed);
+        return randomBits(pixel, sample, set, depth);
     }
-
-    uint4 bits(uint pixel, PathDimension dimension)
-    {
-        return randomBits(pixel, sample, 1 + 4 * depth + uint(dimension), seed);
-    }
-}
-
-enum PathDimension : uint
-{
-    Bsdf = 0,
-    LightChoice = 1,
-    Light = 2,
-    Roulette = 3,
 }
 
 public struct PathData
@@ -134,10 +120,9 @@ uint2 pixelOfSlot(Frame frame, uint slot)
     return uint2(slot % frame.regionSize.x, slot / frame.regionSize.x);
 }
 
-Ray firstRay<K : ICamera>(K camera, Frame frame, PathSettings settings, uint slot)
+Ray firstRay<K : ICamera>(K camera, Frame frame, uint slot, float2 place)
 {
     uint2 pixel = pixelOfSlot(frame, slot);
-    float2 place = unitNumbers(settings.cameraBits(frame.indexInImage(pixel))).xy;
     return camera.generate(float2(frame.imagePixel(pixel)) + place);
 }
 
@@ -152,8 +137,9 @@ public void generateStage(Frame frame, PathSettings settings, PathData path, uin
     if (!frame.contains(pixel))
         return;
     uint slot = frame.indexInRegion(pixel);
-    float wavelengths = unitNumbers(settings.cameraBits(frame.indexInImage(pixel))).z;
-    path.origin[slot] = float4(float3(0.0), wavelengths);
+    float4 random =
+        randomNumbers(frame.indexInImage(pixel), settings.sample, RandomSet.Camera, 0);
+    path.origin[slot] = float4(random.xy, 0.0, random.z);
     SceneColor.constant(1.0).store(path.throughput, slot);
     SceneColor.constant(1.0).store(path.ratio, slot);
     SceneColor.constant(0.0).store(path.lightRatio, slot);
@@ -215,7 +201,7 @@ public void intersectStage<K : ICamera, T : ITracer>(
     Hit hit;
     if (settings.depth == 0)
     {
-        ray = firstRay(camera, frame, settings, slot);
+        ray = firstRay(camera, frame, slot, path.origin[slot].xy);
         hit = tracer.closest(ray);
     }
     else
@@ -263,9 +249,9 @@ void sampleLight(
     SceneColor.Domain domain)
 {
     UniformLights<SceneColor> sampler = { lights };
-    uint light = sampler.choose(vertex.start, settings.bits(pixel, PathDimension.LightChoice).x);
-    LightSample sample =
-        sampler.sample(light, vertex.start, settings.bits(pixel, PathDimension.Light));
+    uint4 random = settings.bits(pixel, RandomSet.Light);
+    uint light = sampler.choose(vertex.start, random.x);
+    LightSample sample = sampler.sample(light, vertex.start, random);
     float density = sampler.choicePdf(light, vertex.start) * sample.pdf;
     float3 incoming = toLocal(vertex.normal, sample.incoming);
     if (!(density > 0.0) || !vertex.isScattered(incoming, sample.incoming))
@@ -303,13 +289,13 @@ void continuePath(
     if (settings.depth >= FIRST_ROULETTE_DEPTH)
     {
         float survival = min(LARGEST_SURVIVAL, throughput.largest() / ratio.mean());
-        if (unitNumbers(settings.bits(pixel, PathDimension.Roulette)).x >= survival)
+        if (unitNumbers(settings.bits(pixel, RandomSet.Roulette)).x >= survival)
             return;
         throughput = throughput.scaled(1.0 / survival);
     }
 
     BsdfSample<SceneColor> next =
-        bsdf.sample(unitNumbers(settings.bits(pixel, PathDimension.Bsdf)));
+        bsdf.sample(unitNumbers(settings.bits(pixel, RandomSet.Direction)));
     float3 incoming = toWorld(vertex.normal, next.incoming);
     float density = next.pdf.hero();
     if (!(density > 0.0) || !vertex.isScattered(next.incoming, incoming))

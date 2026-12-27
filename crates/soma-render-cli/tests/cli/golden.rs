@@ -25,10 +25,22 @@ const FAILURES: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/golden-images");
 const RESOLUTION: [u32; 2] = [72, 48];
 const SAMPLES: u32 = 16;
 
-const LARGEST_DIFFERENCE: f32 = 1.0e-3;
 const DIFFERENT_PIXELS: usize = 4;
-const SMALLEST_SCALE: f32 = 1.0e-3;
-const SMALLEST_SCALE_OF_VARIANCE: f32 = 4.0e-7;
+
+#[derive(Clone, Copy)]
+struct Tolerance {
+    largest_difference: f32,
+    smallest_scale: f32,
+}
+
+const TOLERANCE: Tolerance = Tolerance {
+    largest_difference: 1.0e-3,
+    smallest_scale: 1.0e-3,
+};
+const TOLERANCE_OF_VARIANCE: Tolerance = Tolerance {
+    largest_difference: 5.0e-3,
+    smallest_scale: 1.0e-8,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Golden {
@@ -105,7 +117,14 @@ fn read_golden_scene() -> Scene {
 
 struct LayerDifference {
     name: String,
+    largest_allowed: f32,
     pixels: Vec<f32>,
+}
+
+impl LayerDifference {
+    fn is_different(&self, pixel: usize) -> bool {
+        self.pixels[pixel] > self.largest_allowed
+    }
 }
 
 struct Difference {
@@ -126,13 +145,14 @@ impl Difference {
             .chunk_by(|(one, _), (other, _)| layer_name(one) == layer_name(other))
             .map(|pairs| {
                 let name = layer_name(pairs[0].0);
-                let scale = smallest_scale(&name);
+                let tolerance = tolerance(&name);
                 let pixels = 0..size.area();
                 LayerDifference {
                     pixels: pixels
-                        .map(|pixel| pixel_difference(pairs, pixel, scale))
+                        .map(|pixel| pixel_difference(pairs, pixel, tolerance.smallest_scale))
                         .collect(),
                     name,
+                    largest_allowed: tolerance.largest_difference,
                 }
             })
             .collect();
@@ -142,26 +162,25 @@ impl Difference {
         })
     }
 
-    fn largest(&self, pixel: usize) -> f32 {
-        let pixels = self.layers.iter().map(|layer| layer.pixels[pixel]);
-        pixels.fold(0.0, f32::max)
+    fn is_different(&self, pixel: usize) -> bool {
+        self.layers.iter().any(|layer| layer.is_different(pixel))
     }
 
     fn different_pixels(&self) -> usize {
         let pixels = 0..self.size[0] * self.size[1];
-        pixels
-            .filter(|&pixel| self.largest(pixel) > LARGEST_DIFFERENCE)
-            .count()
+        pixels.filter(|&pixel| self.is_different(pixel)).count()
     }
 
     fn table(&self) -> String {
         let mut table = String::new();
-        for LayerDifference { name, pixels } in &self.layers {
-            let count = pixels.iter().filter(|&&it| it > LARGEST_DIFFERENCE).count();
-            let largest = pixels.iter().copied().fold(0.0, f32::max);
+        for layer in &self.layers {
+            let pixels = 0..layer.pixels.len();
+            let count = pixels.filter(|&pixel| layer.is_different(pixel)).count();
+            let largest = layer.pixels.iter().copied().fold(0.0, f32::max);
             writeln!(
                 table,
-                "  {name}: {count} pixels, largest difference {largest:.1e}"
+                "  {}: {count} pixels, largest difference {largest:.1e} of at most {:.1e}",
+                layer.name, layer.largest_allowed
             )
             .unwrap();
         }
@@ -170,13 +189,8 @@ impl Difference {
 
     fn write_png(&self, path: &Path) {
         let [width, height] = self.size.map(|size| u32::try_from(size).unwrap());
-        let shades = (0..self.size[0] * self.size[1]).map(|pixel| {
-            if self.largest(pixel) > LARGEST_DIFFERENCE {
-                255
-            } else {
-                0
-            }
-        });
+        let shades = (0..self.size[0] * self.size[1])
+            .map(|pixel| if self.is_different(pixel) { 255 } else { 0 });
         let image = image::GrayImage::from_raw(width, height, shades.collect()).unwrap();
         image.save(path).unwrap();
     }
@@ -203,11 +217,11 @@ fn layout(image: &FlatImage) -> String {
     )
 }
 
-fn smallest_scale(layer: &str) -> f32 {
+fn tolerance(layer: &str) -> Tolerance {
     if layer == Channel::Variance.name() {
-        SMALLEST_SCALE_OF_VARIANCE
+        TOLERANCE_OF_VARIANCE
     } else {
-        SMALLEST_SCALE
+        TOLERANCE
     }
 }
 
@@ -264,7 +278,10 @@ fn difference_between_sees_a_change_of_the_smallest_variances() {
             let FlatSamples::F32(values) = &mut channel.sample_data else {
                 panic!("the variance does not hold 32-bit numbers");
             };
-            for value in values.iter_mut().filter(|value| **value < 1.0e-6) {
+            for value in values
+                .iter_mut()
+                .filter(|value| (1.0e-10..1.0e-6).contains(*value))
+            {
                 *value *= factor;
                 count += 1;
             }
@@ -293,10 +310,7 @@ mod gpu {
     use soma_render::math::Affine3;
     use soma_render::scene::{Scene, Transform};
 
-    use super::{
-        DATA, DIFFERENT_PIXELS, Difference, FAILURES, Golden, LARGEST_DIFFERENCE, read,
-        read_golden_scene,
-    };
+    use super::{DATA, DIFFERENT_PIXELS, Difference, FAILURES, Golden, read, read_golden_scene};
 
     const ROUNDING: f64 = 1.0e-6;
 
@@ -339,7 +353,7 @@ mod gpu {
                     let shown = failure_file(&format!("{name}-difference.png"));
                     difference.write_png(&shown);
                     format!(
-                        "{count} pixels differ by more than {LARGEST_DIFFERENCE}, and {DIFFERENT_PIXELS} are allowed\n\
+                        "{count} pixels differ by more than their limits, and {DIFFERENT_PIXELS} are allowed\n\
                          {table}\
                          the differences, with the pixels that differ in white: {}",
                         shown.display()

@@ -214,6 +214,8 @@ mod gpu {
 import soma.microfacet;
 import soma.random;
 
+static const SampleId SAMPLE = { 0, 1, 0 };
+
 struct ProbeInputs
 {
     ConstantBuffer<SpecularAlbedo> albedo;
@@ -260,7 +262,7 @@ float4 described(SceneColor color, SceneColor.Domain domain)
 void evaluatePairs(uint3 thread : SV_DispatchThreadID)
 {
     uint index = thread.x;
-    float others = randomNumbers(index, 0, RandomDimension.Camera, 1).x;
+    float others = randomNumbers(index, SAMPLE, RandomSet.Camera, 0).x;
     SceneColor.Domain domain = SceneColor.sampleDomain(others);
     float3 outgoing = inputs.outgoing[index].xyz;
     float3 incoming = inputs.incoming[index].xyz;
@@ -280,8 +282,8 @@ void evaluatePairs(uint3 thread : SV_DispatchThreadID)
 void drawSamples(uint3 thread : SV_DispatchThreadID)
 {
     uint index = thread.x;
-    float4 random = randomNumbers(index, 0, RandomDimension.Direction, 1);
-    float others = randomNumbers(index, 0, RandomDimension.Camera, 1).x;
+    float4 random = randomNumbers(index, SAMPLE, RandomSet.Direction, 0);
+    float others = randomNumbers(index, SAMPLE, RandomSet.Camera, 0).x;
     SceneColor.Domain domain = SceneColor.sampleDomain(others);
     OpenPbrBsdf<SceneColor> bsdf = probed(domain, inputs.outgoing[0].xyz);
     BsdfSample<SceneColor> sample = bsdf.sample(random);
@@ -304,7 +306,7 @@ void drawSamples(uint3 thread : SV_DispatchThreadID)
 void drawMissing(uint3 thread : SV_DispatchThreadID)
 {
     uint index = thread.x;
-    float4 random = randomNumbers(index, 0, RandomDimension.Direction, 1);
+    float4 random = randomNumbers(index, SAMPLE, RandomSet.Direction, 0);
     Microfacets microfacets = Microfacets.ofRoughness(inputs.roughness);
     float3 incoming = microfacets.sampleMissing(random.xy);
     outputs.samples[index] = float4(incoming, microfacets.missingDensity(incoming.z));

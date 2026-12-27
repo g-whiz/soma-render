@@ -22,7 +22,7 @@ public struct LightSample
 
 public interface ILightSampler<C : IColor>
 {
-    uint choose(float3 position, uint random);
+    uint choose(float3 position, inout uint random);
     float choicePdf(uint light, float3 position);
     LightSample sample(uint light, float3 position, uint4 random);
     float pdf(uint light, float3 position, float3 direction);
@@ -295,9 +295,9 @@ public struct UniformLights<C : IColor> : ILightSampler<C>
         return emission.times(table.domeImage<C>(table.dome(light), direction, domain));
     }
 
-    public uint choose(float3 position, uint random)
+    public uint choose(float3 position, inout uint random)
     {
-        return ((random >> 10) * table.count) >> 22;
+        return chooseIndex(table.count, random);
     }
 
     public float choicePdf(uint light, float3 position)

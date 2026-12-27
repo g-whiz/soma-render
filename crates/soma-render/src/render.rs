@@ -43,6 +43,10 @@ mod path_tests;
 mod problems;
 mod progress;
 #[cfg(test)]
+mod random_port;
+#[cfg(test)]
+mod random_tests;
+#[cfg(test)]
 mod ray_caster;
 #[cfg(test)]
 mod sampling_tests;
@@ -74,6 +78,7 @@ use light::LightTable;
 use material::MaterialTable;
 use path::PathTracer;
 use progress::{Progress, Stop};
+use target::{Diagnostic, SplitChannels};
 use upload::{Demand, Geometry, Memory, SceneBuffers};
 use view::{ShaderView, studio_lights};
 
@@ -82,6 +87,8 @@ const READ: &str = "read the image";
 const READ_PASS: &str = "read the pass";
 
 const ACCUMULATION_BUFFERS: u64 = 3;
+const SEQUENCE_BUFFERS: u64 = 2;
+const SEQUENCES: u32 = 4;
 const DEFAULT_OCCLUSION_FRACTION: f64 = 0.1;
 
 pub(crate) const DEBUG: KernelSource = KernelSource {
@@ -199,7 +206,7 @@ pub struct Render<'gpu> {
     camera_position: [f64; 3],
     scene: SceneBuffers,
     layers: Option<DebugLayers>,
-    diagnostics: Vec<Channel>,
+    diagnostics: Vec<(Channel, Diagnostic)>,
     accumulation: Option<Accumulation>,
     invalid_samples: Buffer<u32>,
     counted_invalid_samples: u32,
@@ -219,14 +226,38 @@ struct DebugLayer {
     pixels: Buffer<[u32; 4]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SampleId {
+    index: u32,
+    seed: u32,
+    sequence: u32,
+}
+
+impl SampleId {
+    fn new(sample: u32, seed: u32, sequences: u32) -> Self {
+        Self {
+            index: sample / sequences,
+            seed,
+            sequence: sample % sequences,
+        }
+    }
+
+    fn set(self, call: &mut Call<'_>, path: &str) {
+        call.set(format!("{path}.index"), self.index)
+            .set(format!("{path}.seed"), self.seed)
+            .set(format!("{path}.sequence"), self.sequence);
+    }
+}
+
 struct Accumulation {
     source: Source,
     sampling: SamplingSettings,
     pass: Buffer<[f32; 4]>,
     sums: Buffer<[f32; 4]>,
     compensations: Buffer<[f32; 4]>,
-    has_moments: bool,
-    moments: Buffer<[f32; 4]>,
+    has_sequences: bool,
+    sequence_sums: Buffer<[f32; 4]>,
+    sequence_compensations: Buffer<[f32; 4]>,
 }
 
 enum Source {
@@ -333,7 +364,7 @@ impl<'gpu> Render<'gpu> {
             .map(|purpose| MaterialTable::new(scene, geometry.instance_materials(), purpose))
             .transpose()?
             .unwrap_or_default();
-        let (shown, diagnostics) = target.split_channels();
+        let SplitChannels { shown, diagnostics } = target.split_channels();
         let source = Plan::new(target, scene, camera, &geometry)?;
         let warnings = match &source {
             Some(Plan::Paths(_, lights)) if lights.is_empty() && !materials.emits_light => {
@@ -351,7 +382,10 @@ impl<'gpu> Render<'gpu> {
             Some(Plan::Paths(settings, _)) => Some(load(&path(settings.color))?),
             Some(Plan::View(_)) | None => debug_module.clone(),
         };
-        let has_moments = !diagnostics.is_empty();
+        let has_sequences = diagnostics
+            .iter()
+            .any(|&(_, diagnostic)| diagnostic == Diagnostic::Variance);
+        let sequence_pixels = if has_sequences { pixel_count } else { 1 };
 
         let layer_bytes = u64::from(pixel_count) * target::PIXEL_BYTES;
         let layer_total: u64 = shown.iter().map(|_| layer_bytes).sum();
@@ -365,7 +399,7 @@ impl<'gpu> Render<'gpu> {
                 film: layer_total
                     + source
                         .as_ref()
-                        .map_or(0, |plan| plan.film_bytes(pixel_count, has_moments)),
+                        .map_or(0, |plan| plan.film_bytes(pixel_count, has_sequences)),
             },
         };
         let layers: Vec<_> = shown
@@ -387,8 +421,9 @@ impl<'gpu> Render<'gpu> {
                     pass: memory.film(pixel_count)?,
                     sums: memory.film(pixel_count)?,
                     compensations: memory.film(pixel_count)?,
-                    has_moments,
-                    moments: memory.film(if has_moments { pixel_count } else { 1 })?,
+                    has_sequences,
+                    sequence_sums: memory.film(sequence_pixels)?,
+                    sequence_compensations: memory.film(sequence_pixels)?,
                 })
             })
             .transpose()?;
@@ -612,14 +647,12 @@ impl<'gpu> Render<'gpu> {
                 Ok(Layer { channel, pixels })
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut colors = None;
         if let Some(accumulation) = &self.accumulation {
-            layers.extend(accumulation.read_diagnostics(&self.diagnostics)?);
+            let (accumulated, diagnostics) = accumulation.read(samples, &self.diagnostics)?;
+            colors = Some(accumulated);
+            layers.extend(diagnostics);
         }
-        let colors = self
-            .accumulation
-            .as_ref()
-            .map(|accumulation| accumulation.read(samples))
-            .transpose()?;
         Ok(RenderedImage {
             resolution: self.film.resolution,
             region: self.film.rendered_region(),
@@ -671,8 +704,8 @@ impl Plan {
         }
     }
 
-    fn film_bytes(&self, pixel_count: u32, has_moments: bool) -> u64 {
-        let buffers = ACCUMULATION_BUFFERS + u64::from(has_moments);
+    fn film_bytes(&self, pixel_count: u32, has_sequences: bool) -> u64 {
+        let buffers = ACCUMULATION_BUFFERS + SEQUENCE_BUFFERS * u64::from(has_sequences);
         let sums = buffers * u64::from(pixel_count) * target::PIXEL_BYTES;
         match self {
             Self::View(_) => sums,
@@ -728,11 +761,11 @@ impl<'a> Pass<'a> {
         let mut call = module.kernel("showView").map_err(failed)?.call();
         self.bind_scene(&mut call);
         self.bind_film(&mut call, accumulation);
+        let sample = accumulation.sample_id(self.sample);
+        sample.set(&mut call, "inputs.view.sample");
         call.set("inputs.view.view", source.view.view)
             .set("inputs.view.coloring", source.view.coloring)
             .set("inputs.view.occlusionDistance", source.occlusion_distance)
-            .set("inputs.view.sample", self.sample)
-            .set("inputs.view.seed", accumulation.sampling.seed)
             .set("inputs.view.lights", source.lights)
             .set(
                 "inputs.view.identifierSteps",
@@ -762,7 +795,11 @@ impl<'a> Pass<'a> {
 
     fn bind_film(&self, call: &mut Call<'a>, accumulation: &'a Accumulation) {
         accumulation.bind(call);
-        call.bind("outputs.film.invalidSamples", self.invalid_samples);
+        call.bind("outputs.film.invalidSamples", self.invalid_samples)
+            .set(
+                "outputs.film.sequence",
+                accumulation.sample_id(self.sample).sequence,
+            );
     }
 
     fn set_frame(&self, call: &mut Call<'_>) {
@@ -785,32 +822,43 @@ impl Accumulation {
         call.bind("outputs.film.pass", &self.pass)
             .bind("outputs.film.sums", &self.sums)
             .bind("outputs.film.compensations", &self.compensations)
-            .bind("outputs.film.moments", &self.moments)
-            .set("outputs.film.hasMoments", u32::from(self.has_moments));
+            .bind("outputs.film.sequenceSums", &self.sequence_sums)
+            .bind(
+                "outputs.film.sequenceCompensations",
+                &self.sequence_compensations,
+            )
+            .set("outputs.film.hasSequences", u32::from(self.has_sequences));
     }
 
-    fn read_diagnostics(&self, channels: &[Channel]) -> Result<Vec<Layer>> {
-        if channels.is_empty() {
-            return Ok(Vec::new());
+    fn sample_id(&self, sample: u32) -> SampleId {
+        let sequences = if self.has_sequences { SEQUENCES } else { 1 };
+        SampleId::new(sample, self.sampling.seed, sequences)
+    }
+
+    fn read(
+        &self,
+        samples: u32,
+        diagnostics: &[(Channel, Diagnostic)],
+    ) -> Result<(Colors, Vec<Layer>)> {
+        let sums = read(&self.sums)?;
+        let compensations = read(&self.compensations)?;
+        let mut layers = Vec::with_capacity(diagnostics.len());
+        for &(channel, diagnostic) in diagnostics {
+            let values: Vec<_> = match diagnostic {
+                Diagnostic::Variance => {
+                    let sums = read(&self.sequence_sums)?;
+                    let compensations = read(&self.sequence_compensations)?;
+                    let sequences = sums.iter().zip(&compensations);
+                    sequences
+                        .map(|(sums, compensations)| variance(samples, sums, compensations))
+                        .collect()
+                }
+                Diagnostic::Invalid => compensations.iter().map(count).collect(),
+                Diagnostic::Count => sums.iter().map(count).collect(),
+            };
+            let pixels = values.into_iter().map(|value| [value, 0, 0, 0]).collect();
+            layers.push(Layer { channel, pixels });
         }
-        let moments = self.moments.read();
-        let moments = moments.map_err(|error| gpu_failure(READ, &error))?;
-        let layer = |&channel| Layer {
-            channel,
-            pixels: moments
-                .iter()
-                .map(|moments| [diagnostic(channel, moments), 0, 0, 0])
-                .collect(),
-        };
-        Ok(channels.iter().map(layer).collect())
-    }
-
-    fn read(&self, samples: u32) -> Result<Colors> {
-        let read =
-            |buffer: &Buffer<[f32; 4]>| buffer.read().map_err(|error| gpu_failure(READ, &error));
-        let pixels = read(&self.sums)?
-            .into_iter()
-            .zip(read(&self.compensations)?);
         let mean = |(sum, compensation): ([f32; 4], [f32; 4])| {
             let component = |index: usize| {
                 let total = f64::from(sum[index]) - f64::from(compensation[index]);
@@ -818,32 +866,21 @@ impl Accumulation {
             };
             [component(0), component(1), component(2), 0]
         };
-        Ok(Colors {
-            pixels: pixels.map(mean).collect(),
+        let colors = Colors {
+            pixels: sums.into_iter().zip(compensations).map(mean).collect(),
             samples,
             seed: self.sampling.seed,
             path_tracing: match &self.source {
                 Source::View { .. } => None,
                 Source::Paths { tracer, .. } => Some(tracer.settings()),
             },
-        })
+        };
+        Ok((colors, layers))
     }
 }
 
-fn diagnostic(channel: Channel, &[samples, invalid, squares, compensation]: &[f32; 4]) -> u32 {
-    match channel {
-        Channel::Invalid => whole(invalid),
-        Channel::Variance if samples < 2.0 => f32::INFINITY.to_bits(),
-        Channel::Variance => {
-            let samples = f64::from(samples);
-            let squares = f64::from(squares) - f64::from(compensation);
-            if !squares.is_finite() {
-                return f32::INFINITY.to_bits();
-            }
-            round(squares.max(0.0) / (samples * (samples - 1.0))).to_bits()
-        }
-        _ => whole(samples),
-    }
+fn read(buffer: &Buffer<[f32; 4]>) -> Result<Vec<[f32; 4]>> {
+    buffer.read().map_err(|error| gpu_failure(READ, &error))
 }
 
 #[expect(
@@ -851,8 +888,25 @@ fn diagnostic(channel: Channel, &[samples, invalid, squares, compensation]: &[f3
     clippy::cast_sign_loss,
     reason = "the shader counts from 0 up to 2^24 in steps of 1"
 )]
-fn whole(count: f32) -> u32 {
+fn count(&[_, _, _, count]: &[f32; 4]) -> u32 {
     count as u32
+}
+
+fn variance(samples: u32, sums: &[f32; 4], compensations: &[f32; 4]) -> u32 {
+    if samples < 2 {
+        return f32::INFINITY.to_bits();
+    }
+    let used = SEQUENCES.min(samples);
+    let sequences =
+        (0..used)
+            .zip(sums.iter().zip(compensations))
+            .map(|(sequence, (&sum, &compensation))| {
+                let count = f64::from((samples - sequence).div_ceil(SEQUENCES));
+                [count, f64::from(sum) - f64::from(compensation)]
+            });
+    let mean = sequences.clone().map(|[_, sum]| sum).sum::<f64>() / f64::from(samples);
+    let squares = sequences.map(|[count, sum]| count * (sum / count - mean).powi(2));
+    round(squares.sum::<f64>() / f64::from(samples) / f64::from(used - 1)).to_bits()
 }
 
 fn occlusion_distance(view: View, geometry: &Geometry<'_>) -> f32 {
@@ -908,27 +962,57 @@ fn gpu_failure(operation: &'static str, error: &slango::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::target::THREAD_GROUP_SIDE;
-    use super::{Channel, ColorMode, DEBUG, diagnostic, path};
+    use super::{ColorMode, DEBUG, SEQUENCES, SampleId, path, variance};
 
     #[test]
-    fn variance_is_infinite_when_its_sum_is_not_finite_and_never_negative() {
-        let variance = |sum: f32, compensation: f32| {
-            f32::from_bits(diagnostic(
-                Channel::Variance,
-                &[3.0, 0.0, sum, compensation],
-            ))
+    fn samples_take_the_points_of_the_sequences_in_turn() {
+        let split = |sequences| {
+            (0..=8)
+                .map(|sample| {
+                    let id = SampleId::new(sample, 7, sequences);
+                    assert_eq!(id.seed, 7);
+                    (id.index, id.sequence)
+                })
+                .collect::<Vec<_>>()
         };
-        assert_eq!(variance(12.0, 0.0), 2.0);
-        assert_eq!(variance(0.0, 1.0e-9), 0.0);
-        let (infinity, nan) = (f32::INFINITY, f32::NAN);
-        for (sum, compensation) in [
-            (infinity, 0.0),
-            (infinity, infinity),
-            (nan, nan),
-            (0.0, nan),
-        ] {
-            assert_eq!(variance(sum, compensation), infinity);
-        }
+        let alone: Vec<_> = (0..=8).map(|index| (index, 0)).collect();
+        assert_eq!(split(1), alone);
+        assert_eq!(
+            split(SEQUENCES),
+            [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (2, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn variance_is_that_of_the_mean_of_the_sequences() {
+        let variance = |samples, sums: [f32; 4], compensations: [f32; 4]| {
+            f32::from_bits(variance(samples, &sums, &compensations))
+        };
+        assert_eq!(variance(1, [3.0, 0.0, 0.0, 0.0], [0.0; 4]), f32::INFINITY);
+        assert_eq!(variance(2, [3.0, 1.0, 0.0, 0.0], [0.0; 4]), 1.0);
+        assert_eq!(variance(3, [3.0, 0.0, 0.0, 0.0], [0.0; 4]), 1.0);
+        assert_eq!(variance(4, [0.0, 0.0, 6.0, 6.0], [0.0; 4]), 3.0);
+        assert_eq!(variance(8, [0.0, 0.0, 12.0, 12.0], [0.0; 4]), 3.0);
+        assert_eq!(
+            variance(8, [0.0, 0.0, 14.0, 12.0], [0.0, 0.0, 2.0, 0.0]),
+            3.0
+        );
+        assert_eq!(variance(6, [4.0, 4.0, 2.0, 2.0], [0.0; 4]), 0.0);
+        assert_eq!(variance(6, [0.0, 0.0, 3.0, 3.0], [0.0; 4]), 2.0 / 3.0);
+        assert_eq!(
+            variance(4, [1.0e30, 0.0, 0.0, 0.0], [0.0; 4]),
+            f32::INFINITY
+        );
     }
 
     #[test]

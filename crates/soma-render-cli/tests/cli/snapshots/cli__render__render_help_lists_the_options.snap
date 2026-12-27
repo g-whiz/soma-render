@@ -28,7 +28,7 @@ Options:
       --solid-color <NAME>      What gives each surface its colour in the solid view, also behind a wireframe [default: material] [possible values: material, object, random, texture]
       --wireframe-over <NAME>   What is behind the lines of the wireframe [default: solid] [possible values: solid, none]
       --occlusion-distance <X>  The length of the rays of the occlusion view in scene units [default: a tenth of the diagonal of the scene]
-      --aov <NAMES>             The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance` [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity, invalid, samples, variance]
+      --aov <NAMES>             The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance`, and `variance` changes the samples of the image [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity, invalid, samples, variance]
       --samples <N>             The number of random samples of each pixel in a colour image [default: 64]
       --seed <N>                The number that selects the random samples [default: 0]
       --camera <NAME>           The prim path of the camera, which is needed when the scene has several

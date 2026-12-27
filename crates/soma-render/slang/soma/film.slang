@@ -7,9 +7,11 @@ public struct Film
     public RWStructuredBuffer<float4> pass;
     public RWStructuredBuffer<float4> sums;
     public RWStructuredBuffer<float4> compensations;
-    public RWStructuredBuffer<float4> moments;
+    public RWStructuredBuffer<float4> sequenceSums;
+    public RWStructuredBuffer<float4> sequenceCompensations;
     public RWStructuredBuffer<uint> invalidSamples;
-    public uint hasMoments;
+    public uint hasSequences;
+    public uint sequence;
 }
 
 struct Sum<let COUNT : int>
@@ -36,25 +38,20 @@ public void accumulate(Film film, uint pixel, float3 sample)
     }
     film.pass[pixel] = float4(sample, isValid ? 1.0 : 0.0);
 
-    bool hasMoments = film.hasMoments != 0;
-    float luminance = dot(sample, LUMINANCE_WEIGHTS);
-    Sum<4> colorAndMean = { film.sums[pixel], film.compensations[pixel] };
-    float4 moments = float4(0.0);
-    float distance = 0.0;
-    if (hasMoments)
-    {
-        moments = film.moments[pixel];
-        distance = luminance - colorAndMean.value.w;
-    }
-    float count = moments.x + 1.0;
-    colorAndMean = colorAndMean.plus(float4(sample, distance / count));
-    film.sums[pixel] = colorAndMean.value;
-    film.compensations[pixel] = colorAndMean.compensation;
-    if (!hasMoments)
+    float4 sums = film.sums[pixel];
+    float4 compensations = film.compensations[pixel];
+    float count = sums.w + 1.0;
+    float invalidCount = compensations.w + (isValid ? 0.0 : 1.0);
+    Sum<3> color = { sums.xyz, compensations.xyz };
+    color = color.plus(sample);
+    film.sums[pixel] = float4(color.value, count);
+    film.compensations[pixel] = float4(color.compensation, invalidCount);
+    if (film.hasSequences == 0)
         return;
 
-    Sum<1> squares = { moments.z, moments.w };
-    squares = squares.plus(distance * (luminance - colorAndMean.value.w));
-    film.moments[pixel] = float4(
-        count, moments.y + (isValid ? 0.0 : 1.0), squares.value.x, squares.compensation.x);
+    float luminance = dot(sample, LUMINANCE_WEIGHTS);
+    Sum<4> sequences = { film.sequenceSums[pixel], film.sequenceCompensations[pixel] };
+    sequences = sequences.plus(select(uint4(0, 1, 2, 3) == film.sequence, luminance, 0.0));
+    film.sequenceSums[pixel] = sequences.value;
+    film.sequenceCompensations[pixel] = sequences.compensation;
 }

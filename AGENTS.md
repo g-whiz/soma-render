@@ -37,11 +37,11 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` has two kernels, which render the whole image or a region. The debug kernel renders the debug channels and the solid, wireframe, and occlusion views. The path tracing kernel renders matte, glossy, and metal surfaces in RGB or spectral colour, lit by sphere, rectangle, distant, and dome lights and by emitting surfaces. A dome light can have an OpenEXR or Radiance HDR image. The module `render` translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. The module `output` writes the result to an EXR file, and a preview of the image or of one channel to a PNG file.
+As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` has two kernels, which render the whole image or a region. The debug kernel renders the debug channels and the solid, wireframe, and occlusion views. The path tracing kernel renders matte, glossy, and metal surfaces in RGB or spectral colour, lit by sphere, rectangle, distant, and dome lights and by emitting surfaces. A dome light can have an OpenEXR or Radiance HDR image. Both kernels draw their samples from Sobol sequences. The module `render` translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. The module `output` writes the result to an EXR file, and a preview of the image or of one channel to a PNG file.
 
 `soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`.
 
-The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, the golden images, and the Octane inventory exist.
+The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1`, the golden images, and the Octane inventory exist. The owner declared `M1` finished on 2026-12-27.
 
 These do not exist: a README, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 

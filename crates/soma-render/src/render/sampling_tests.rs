@@ -78,10 +78,14 @@ pub(super) fn count(value: usize) -> f64 {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the place is from 0 to 1, so the cell is a small number"
+    reason = "every value is positive and at most a few thousand"
 )]
+fn whole(value: f64) -> usize {
+    value as usize
+}
+
 fn cell(place: f64) -> usize {
-    ((place * count(ACROSS)) as usize).min(ACROSS - 1)
+    whole(place * count(ACROSS)).min(ACROSS - 1)
 }
 
 fn largest_chi_squared(degrees_of_freedom: f64) -> f64 {
@@ -154,7 +158,7 @@ mod gpu {
 
     use slango::{Buffer, Module};
 
-    use super::{COUNT, Cone, between, check_counts, check_density, count, scaled, sum};
+    use super::{COUNT, Cone, between, check_counts, check_density, count, scaled, sum, whole};
     use crate::gpu::GpuContext;
     use crate::gpu::kernel::KernelSource;
     use crate::math::{Affine3, Rgb, dot};
@@ -168,6 +172,8 @@ mod gpu {
         file: "light.slang",
         body: r#"
 import soma.random;
+
+static const SampleId SAMPLE = { 0, 1, 0 };
 
 struct ProbeInputs
 {
@@ -195,8 +201,8 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
     uint index = thread.x;
     float3 position = inputs.position;
     UniformLights<SceneColor> sampler = { inputs.lights };
-    uint4 random = randomBits(index, 0, 1, 1);
-    uint4 others = randomBits(index, 0, 0, 1);
+    uint4 random = randomBits(index, SAMPLE, RandomSet.Light, 0);
+    uint4 others = randomBits(index, SAMPLE, RandomSet.Camera, 0);
     SceneColor.Domain domain = SceneColor.sampleDomain(unitNumbers(others).x);
 
     LightSample sample = sampler.sample(inputs.light, position, random);
@@ -209,7 +215,8 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
         sample.isDelta ? 1.0 : 0.0);
     SceneColor emission = sampler.emission(inputs.light, sample.incoming, domain);
     float3 value = sample.pdf > 0.0 ? SceneColor.toWorkingRgb(emission, domain) : 0.0;
-    outputs.values[index] = float4(value, float(sampler.choose(position, others.y)));
+    uint light = sampler.choose(position, others.y);
+    outputs.values[index] = float4(value, float(light) + float(others.y >> 20) / 4096.0);
     outputs.densities[index] =
         sampler.pdf(inputs.light, position, inputs.directions[index].xyz);
 }
@@ -219,11 +226,14 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
 void chooseEnds(uint3 thread : SV_DispatchThreadID)
 {
     UniformLights<SceneColor> sampler = { inputs.lights };
+    uint lowest = 0;
+    uint highest = 0xffffffff;
     outputs.values[0] = float4(
-        float(sampler.choose(inputs.position, 0)),
-        float(sampler.choose(inputs.position, 0xffffffff)),
+        float(sampler.choose(inputs.position, lowest)),
+        float(sampler.choose(inputs.position, highest)),
         sampler.choicePdf(0, inputs.position),
         0.0);
+    outputs.values[1] = unitNumbers(uint4(lowest, highest, 0, 0));
 }
 "#,
         color: None,
@@ -768,22 +778,24 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
                 probe,
                 &directions,
             );
-            let mut counts = vec![0; size];
+            let parts = 1024 / size.next_power_of_two();
+            let mut counts = vec![0; size * parts];
             for value in &found.values {
-                let chosen =
-                    (0..size).find(|&light| (count(light) - f64::from(value[3])).abs() < 0.5);
-                counts[chosen.unwrap()] += 1;
+                counts[whole(f64::from(value[3]) * count(parts))] += 1;
             }
             check_counts(
-                &format!("{size} lights"),
+                &format!("{parts} parts of each of {size} lights"),
                 &counts,
-                &vec![1.0 / count(size); size],
+                &vec![1.0 / count(size * parts); size * parts],
             );
 
             let found = run(&context, &module, "chooseEnds", &lights, probe, &directions);
             let [first, last, chance, _] = found.values[0].map(f64::from);
             assert_eq!((first, last), (0.0, count(size) - 1.0));
             assert!((chance * count(size) - 1.0).abs() < 1.0e-6);
+            let [lowest, highest, ..] = found.values[1].map(f64::from);
+            assert_eq!(lowest, 0.0);
+            assert!((1.0 - 1.0e-6..1.0).contains(&highest), "{highest}");
         }
     }
 }

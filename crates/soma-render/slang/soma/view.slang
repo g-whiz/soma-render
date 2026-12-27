@@ -33,8 +33,7 @@ public struct ViewSettings
     public View view;
     public SolidColoring coloring;
     public float occlusionDistance;
-    public uint sample;
-    public uint seed;
+    public SampleId sample;
     public float3 lights[3];
     public uint3 identifierSteps;
     public float4 identifierRanges;
@@ -112,7 +111,7 @@ float visibility(SceneData scene, Hit hit, SurfacePoint point, float distance, f
 float3 viewSample<T : ITexture>(SceneData scene, Frame frame, ViewSettings settings, uint2 pixel)
 {
     uint index = frame.indexInImage(pixel);
-    float4 random = randomNumbers(index, settings.sample, RandomDimension.Camera, settings.seed);
+    float4 random = randomNumbers(index, settings.sample, RandomSet.Camera, 0);
     float2 filmPosition = float2(frame.imagePixel(pixel)) + random.xy;
     Ray ray = cameraRay(frame.camera, filmPosition);
     Hit hit = closestHit(scene, ray);
@@ -130,7 +129,7 @@ float3 viewSample<T : ITexture>(SceneData scene, Frame frame, ViewSettings setti
         return (isOnEdge(frame.camera, filmPosition, triangleCorners(scene, hit)) ? LINE_SHADE : 1.0)
             * solid<T>(settings, scene, point);
     default:
-        random = randomNumbers(index, settings.sample, RandomDimension.Direction, settings.seed);
+        random = randomNumbers(index, settings.sample, RandomSet.Direction, 0);
         return visibility(scene, hit, point, settings.occlusionDistance, random.xy);
     }
 }

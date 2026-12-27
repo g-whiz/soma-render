@@ -16,7 +16,9 @@ A paragraph labelled `COR-n` is a proposal that the owner has not decided. The u
 
 The Rust and Slang blocks illustrate the API, and no compiler has checked them. Where the code exists, it is authoritative. The blocks omit derives, documentation, and lint exceptions. A type shown without fields has private fields.
 
-This document describes the finished design, including parts that do not exist yet. The section Project Status of `AGENTS.md` says what exists, and COR-72 gives the order of implementation.
+This document describes the finished design, including parts that do not exist yet. The section Project Status of `AGENTS.md` says what exists.
+
+Besides the omissions that Sections 3 to 14 state, `M1` leaves out depth of field, motion blur, image textures on surfaces, opacity in the path tracer, denoising, rendering on several GPUs, updating a scene in place, and continuing a render from a file.
 
 ## 2. Terminology
 
@@ -28,6 +30,9 @@ This document adds these terms to those of `docs/design/architecture.md` and `do
 - next-event estimation: Sampling a light directly from a surface point and testing whether it is visible.
 - MIS: Multiple importance sampling, which combines several sampling techniques with weights that keep the result unbiased [VEACH1997].
 - Russian roulette: Ending a path at random and scaling up the paths that survive, so that the expected value does not change.
+- Sobol sequence: A sequence of points that covers the unit cube more evenly than independent random points do. Constants called direction numbers define it.
+- Owen scrambling: A random permutation of the digits of a point that keeps the points of a Sobol sequence evenly spread and gives each point a uniform distribution.
+- elementary interval: A box in the unit cube that takes one of $2^k$ equal parts of each axis, with a $k$ of its own for each axis.
 - hero wavelength: The first wavelength that a path draws. The others are derived from it [WILKIE2014].
 - colour matching functions: The functions $\bar{x}$, $\bar{y}$, and $\bar{z}$ of wavelength that define the colour space CIE XYZ.
 - metameric pair: Two spectra that look the same under one light and different under another.
@@ -76,7 +81,7 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `color.slang` | `SpectrumRecord`, `IColor`, `Rgb`, `Spectral<N>` |
 | `color_matching.slang` | `Lobe`, the type of one term of the colour matching functions (COR-30) |
 | `spectrum.slang` | `ISpectrum` and its implementations (COR-32) |
-| `random.slang` | The random number generator |
+| `random.slang` | The scrambled Sobol sequences that give the random numbers (COR-42) |
 | `scene.slang` | `SceneData`, and the functions that build a `SurfacePoint` from a hit |
 | `camera.slang`, `tracer.slang`, `light.slang`, `bsdf.slang` | The interfaces and types of the stages |
 | `direction.slang` | Local frames, and sampling of directions in a cone or a hemisphere |
@@ -459,7 +464,7 @@ COR-21. The first pass renders all channels of the debug kernel. Each channel ha
 
 ### 7.1. Channels
 
-COR-22. One Rust enum `Channel` names the channels of this table. The last three are diagnostics of the path tracer, which come from its accumulated sums (COR-56).
+COR-22. One Rust enum `Channel` names the channels of this table. The last three are diagnostics of the path tracer, which come from its accumulated sums (COR-56 and COR-80).
 
 For every other channel, `channel.slang` holds one function that returns the value at a `SurfacePoint`. As an AOV of the path tracer, such a channel is an extra dispatch of the debug kernel at the pixel centre. It therefore has one definition (PRP-3), and the shading of the path tracer does not write it.
 
@@ -476,7 +481,7 @@ For every other channel, `channel.slang` holds one function that returns the val
 | `roughness`, `metallic`, `ior`, `opacity` | `<name>.V` | `f32` | 0 |
 | `invalid` | `invalid.count` | `u32` | The number of invalid samples of the pixel, as with a hit |
 | `samples` | `samples.count` | `u32` | The number of samples of the pixel, as with a hit |
-| `variance` | `variance.Y` | `f32` | The estimated variance of the mean luminance of the pixel, as with a hit |
+| `variance` | `variance.Y` | `f32` | The estimated variance of the mean luminance of the pixel, as with a hit. It changes the samples of the image (COR-80) |
 
 `depth` is the distance from the camera to the hit, in scene units. `normal-smooth` is the interpolated normal before COR-17 flips it. It is the geometric normal where the mesh has no normals or the interpolated normal has length 0. `normal-shading` is the result of COR-17, and `normal-tangent` is that normal in the frame of the surface, where only a normal map makes it differ from +Z.
 
@@ -704,7 +709,7 @@ public struct LightSample
 }
 public interface ILightSampler<C : IColor>
 {
-    uint choose(float3 position, uint random);
+    uint choose(float3 position, inout uint random);
     float choicePdf(uint light, float3 position);
     LightSample sample(uint light, float3 position, uint4 random);
     float pdf(uint light, float3 position, float3 direction);
@@ -720,7 +725,7 @@ The two methods of `ITracer` whose names end in `AfterLeaving` are for rays that
 
 The directions of `IBsdf` are in the frame of the shading normal, which is the +Z axis there. `IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
 
-`choose` selects a light, and `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. For a distant light and a dome light, `distance` is the largest finite `f32`.
+`choose` selects a light and replaces `random` with a number that `sample` can use (COR-46). `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. For a distant light and a dome light, `distance` is the largest finite `f32`.
 
 `emission` returns the radiance that arrives from a direction, and does not test whether the light covers that direction. For a light of a single direction, `isDelta` is set, `emission` returns the irradiance instead, and the density of the sample is 1. After sampling a light, `shade` calls `emission` only for a direction above the surface, so it evaluates no dome image for the others.
 
@@ -770,12 +775,13 @@ COR-40. `PathData` holds these buffers. The buffers of the colour type, written 
 | Buffer | Element | Contents |
 | --- | --- | --- |
 | `pass` | `[f32; 4]` | The pass buffer of COR-20 |
-| `sums` | `[f32; 4]` | The sum of the samples, and the mean luminance $a$ of COR-56 |
-| `compensations` | `[f32; 4]` | The compensation of each value in `sums` (COR-19) |
-| `moments` | `[f32; 4]` | The number of samples, the number of invalid samples, and $Q$ of COR-56 with its compensation |
+| `sums` | `[f32; 4]` | The sum of the samples, and the number of samples |
+| `compensations` | `[f32; 4]` | The compensation of each sum (COR-19), and the number of invalid samples |
+| `sequenceSums` | `[f32; 4]` | The sum of the luminance for each of the four sequences of COR-80 |
+| `sequenceCompensations` | `[f32; 4]` | The compensation of each value in `sequenceSums` |
 | `invalidSamples` | `u32` | The number of invalid samples of the whole render, in one element |
 
-Without `moments`, the buffers of the two structures take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. `moments` adds 16 bytes when the image has a diagnostic (COR-56), and has only one element otherwise. Each channel of COR-23 adds 16 bytes.
+Without the two buffers of the sequences, the buffers of the two structures take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. The buffers of the sequences add 32 bytes when the image has the channel `variance`, and have only one element each otherwise. Each channel of COR-23 adds 16 bytes.
 
 A large film can therefore exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
 
@@ -783,11 +789,51 @@ COR-41. The surface data of the first hit is available through the debug channel
 
 ### 9.3. Random Numbers
 
-COR-42. Random numbers come from the hash `pcg4d` [JARZYNSKI2020] of the pixel index, the sample index, a dimension, and the seed. The generator has no state, so a pixel gives the same result for any region, order, or cancellation.
+COR-42. Random numbers come from Sobol sequences with hash-based Owen scrambling, the method of Burley [BURLEY2020]. They cover the range of each choice more evenly than independent numbers, which lowers the noise.
 
-Each call gives four `u32` values, and a floating-point number uses the upper 24 bits of one, so it is always below 1.
+The numbers come in sets of four `u32` values, one for each dimension of a Sobol sequence. A function without state computes a set from the pixel index, the sample index, the number of the set, and the seed. A pixel therefore gives the same result for any region, order, or cancellation. All 32 bits of the sample index take part, so a render can continue past the number of samples that was planned.
 
-Dimension 0 is for the camera and the wavelengths. Each depth has four more: the BSDF, the choice of a light, the sample on that light, and Russian roulette. A film position is uniform within the pixel, which is a box filter. The numbers are independent, and sequences with less noise can replace them behind the same function.
+The shader computes a set in these steps:
+
+1. The hash `pcg4d` [JARZYNSKI2020] of the pixel index, the number of the set, the seed, and a fourth value gives five seeds, in two calls. The fourth value tells the two calls apart and includes the sequence number of COR-80.
+2. The operation `seeds ^= seeds >> 16` mixes the upper bits of each seed into the lower ones.
+3. Owen scrambling with the first seed turns the sample index into the index of a point, which shuffles the order of the points.
+4. For each dimension, the direction numbers of the bits that are set in that index are combined with exclusive or.
+5. Owen scrambling with one of the other four seeds changes the result of each dimension.
+
+Step 2 is a precaution, because the finished numbers have no known correlation without it. The lowest output bits of `pcg4d` correlate between neighbouring pixels, sets, and seeds, and the step removes this correlation. The lowest bit of a seed alone decides whether the scrambling flips the highest bit of a number.
+
+Step 4 is an unrolled loop over the 32 bits of the index. The direction numbers are constants in the shader, so the sequences need no buffer.
+
+A floating-point number uses the upper 24 bits of a value, so it is always below 1.
+
+The direction numbers and the hash of the scrambling are ported from Cycles [CYCLES] under Apache-2.0, which `DEC-21` allows. The file `crates/soma-render/slang/soma/cycles.LICENSE`, beside `random.slang`, holds the notices of Cycles, the licence text, and a statement of what the port changed.
+
+COR-78. Numbers of one set are spread evenly together. Each set has seeds of its own, so nothing spreads the numbers of different sets evenly together. Choices that depend strongly on each other therefore share a set. In this table, $d$ is the depth:
+
+| Set | Number of the set | First value | Second value | Third value | Fourth value |
+| --- | --- | --- | --- | --- | --- |
+| Camera, in both kernels | 0 | Horizontal film position | Vertical film position | $\xi$ of COR-28 | Unused |
+| Occlusion view, in the debug kernel | 1 | Direction | Direction | Unused | Unused |
+| BSDF | $1 + 3d$ | Direction | Direction | Choice of the lobe (COR-75) | Unused |
+| Light | $2 + 3d$ | Choice of the light, and then the first number of the point on it (COR-46) | Second number of the point | Horizontal position in the texel of a dome | Vertical position in the texel of a dome |
+| Russian roulette | $3 + 3d$ | Survival | Unused | Unused | Unused |
+
+The occlusion view uses the set that the BSDF has at depth 0, because both kernels use one list of sets.
+
+For a dome with an image, the first number of the point selects the row of the texel and the second selects the column (COR-53).
+
+The first two values of a set are the best distributed. Among the first $2^m$ points that a pixel takes from a sequence, exactly one falls into each elementary interval of area $2^{-m}$ of these two dimensions, which does not hold for every pair of dimensions. The two numbers of a position or a direction therefore come first.
+
+A film position is uniform within the pixel, which is a box filter.
+
+COR-79. With ideal Owen scrambling, each point is uniform [OWEN2020]. When the sets are also independent, the estimate is unbiased for every number of samples. A hash with a 32-bit seed cannot produce every scramble [VEGDAHL2021], so this proof does not cover the method of COR-42. The tests of Section 14 check the uniformity of the numbers, the correlation between sets, and the mean of the image instead.
+
+The number of samples does not have to be a power of two, but the error with another number can be larger than that of a smaller power of two [OWEN2020]. The sequence keeps its first point, with the sample index 0, because leaving it out can raise the error [OWEN2020].
+
+The design leaves out three alternatives. A scramble that decides each bit separately needs a hash for each bit of each dimension, while the method of COR-42 scrambles all bits of a value at once. A table of finished points would take a buffer and end at its last point.
+
+An order of the points that turns the error between pixels into blue noise needs the final number of samples in advance, as `ZSobolSampler` of pbrt-v4 does [PBRT4]. An image that stops early or continues would lose that property.
 
 ### 9.4. Material
 
@@ -967,7 +1013,9 @@ A light whose size, position, or emission does not fit in `f32` gives an `Invali
 
 `check_lights` finds the errors of the lights without a GPU, and returns the warnings of COR-49. It has no camera, and the positions on the GPU are relative to the camera (COR-15), so only `Render::new` finds a light that is too far from it.
 
-COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. `choose` multiplies the upper 22 bits of a random number by the number of lights, and with the limit of COR-45 the product fits in 32 bits.
+COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. `choose` reads the first value of the light set (COR-78) as a fraction of $2^{32}$ and multiplies it by the number of lights. The integer part of the product is the index of the light. The calculation is exact and needs no 64-bit integers, which a device may not support in shaders.
+
+`choose` replaces the value with the fractional part of the product, again as a fraction of $2^{32}$, and `sample` uses it as the first number of the point. Each light covers an interval of the first value, so the points on each light are spread evenly too, and one set is enough for both choices. With the limit of COR-45, the fractional part takes at least $2^{22}$ different values for each light.
 
 The density $p_l$ is the product of `choicePdf` and `pdf` for the light. The balance heuristic combines light sampling with BSDF sampling and with the wavelengths of COR-29. A light sample in the direction $\omega$ adds this, where $\beta$ and $r$ are the values before the scattering, $f_j$ includes the cosine, and $p_k$ is the density of the BSDF for $\lambda_k$:
 
@@ -1147,13 +1195,23 @@ The shader compares the bits of the magnitude with those of the limit, because t
 
 The image stays usable, but the lost samples bias it. Every render counts its invalid samples and gives a `Warning` with their number, whether or not the caller asks for the channel `invalid` of COR-22.
 
-When the image has a diagnostic, which is the channel `invalid`, `samples`, or `variance`, `accumulate` also counts the samples of each pixel in `moments`. It then updates the mean $a$ of the luminance $y$ and the sum $Q$ of its squared deviations with the update of Welford, for the sample number $i$:
+`accumulate` also counts the samples and the invalid samples of each pixel, for the channels `samples` and `invalid`. The counts use the fourth components of `sums` and `compensations` (COR-40), so they need no memory of their own.
 
-$$a_i = a_{i-1} + \frac{y_i - a_{i-1}}{i}, \quad Q_i = Q_{i-1} + (y_i - a_{i-1}) \, (y_i - a_i)$$
+COR-80. The samples of one Sobol sequence are not independent. The formula for independent samples divides the sample variance by the number of samples. It overstates the variance of the mean wherever the sequence lowers the noise.
 
-Both additions are compensated as in COR-19. The compensation corrects each next addition, and is not collected and added at the end, because every update reads the current mean.
+With the channel `variance`, each pixel therefore uses four sequences (`DEC-29`), which have seeds of their own (COR-42). The sample with the index $i$ takes the point $\lfloor i / 4 \rfloor$ of the sequence $i \bmod 4$. Without the channel, sample $i$ takes the point $i$ of sequence 0.
 
-The channel `variance` is $Q_i / (i (i - 1))$, and positive infinity for one sample or when $Q_i$ is not finite. The difference between a mean of squares and a squared mean would lose its digits in `f32` and could be negative.
+`accumulate` adds the luminance of each sample to the sum of its sequence, with the compensation of COR-19. An invalid sample counts as zero there too. Let $n$ be the number of samples, $n_q$ the number and $m_q$ the mean luminance of those in sequence $q$, and $K = \min(n, 4)$ the number of sequences that have a sample. The channel is:
+
+$$V = \frac{1}{K - 1} \sum_{q=0}^{K-1} \frac{n_q}{n} \, (m_q - m)^2, \quad m = \sum_{q=0}^{K-1} \frac{n_q}{n} \, m_q$$
+
+`read_image` computes $V$ in `f64` on the CPU. It is positive infinity for one sample, or when it is too large for `f32`.
+
+When each of the $K$ sequences has the same number of samples, $V$ is the sample variance of the $K$ means divided by $K$. This estimate is unbiased when the sequences are independent and their points uniform (COR-79). The counts are equal for two to four samples and for every multiple of four. For any other number, the counts differ by one, and $V$ is only approximately unbiased. The formula is exact there for independent samples, and the difference between the counts matters less as they grow.
+
+The image has the extra noise of `DEC-29` because four short sequences cover the pixel less evenly than one long sequence. The estimate of one pixel is rough, because four means give only three degrees of freedom.
+
+Splitting one sequence into two halves would keep the image unchanged. The halves depend on each other, however, and the difference between them overstates the variance.
 
 ### 9.8. Bias
 
@@ -1170,7 +1228,7 @@ COR-57. This table lists every choice of the path tracer that changes the expect
 | Finite precision of the random numbers | Directions come from a finite set |
 | Densities at the edges of dome texels | Within the rounding error of an edge, `sample` and `pdf` can use different texels (COR-53), so the MIS weights there do not add up to 1 |
 
-Apart from these effects, the wavelengths, light sampling, MIS, and Russian roulette add no bias. The fitted spectra, colour matching functions, and lobes of COR-44 define the model that is rendered.
+Apart from these effects, the wavelengths, light sampling, MIS, and Russian roulette add no bias, on the condition that the points are uniform and the sets independent (COR-79). The fitted spectra, colour matching functions, and lobes of COR-44 define the model that is rendered.
 
 ## 10. User Nodes
 
@@ -1475,6 +1533,7 @@ These layers run in CI, without a GPU:
 | Albedo tables | A sample of the entries, computed again (COR-74), and a separate integration of the lobe | Shipped data that no longer matches the generator, and a wrong generator |
 | Spectra and film constants | Integration on a finer grid in independent code, and published CIE values | A fit that misses its RGB value, a wrong white point, and wrong colour matching functions |
 | Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input that has an effect and is ignored silently |
+| Random numbers, in a port of the shader to Rust that is written for the tests | The primitive polynomials that define the direction numbers, the elementary intervals of a Sobol sequence, the uniform distribution of each point, and the zero correlation of independent seeds and numbers | A wrong direction number, a scramble that is not uniform or breaks the even spread, and seeds or numbers that correlate |
 | Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
 | Node files | Snapshots of the messages | An error that names the wrapper instead of the user's file |
 | Compiling every kernel | Slang, for both colour builds, and the number of descriptor sets that Vulkan guarantees | A kernel that compiles with one colour type only, or that needs too many sets (COR-7) |
@@ -1487,7 +1546,10 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | --- | --- | --- |
 | Debug channels | A ray caster on the CPU, written for the tests | A ray query whose hit or distance differs from the reference beyond a tolerance, and a wrong transform, index, or normal, including mirrored instances |
 | Colour types | Integration in `f64` on the CPU, written for the tests | A wrong wavelength, density, spectrum, operation, or film matrix |
-| Views | The same ray caster, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
+| Random numbers | The same port on the CPU, compared bit for bit | A shader that differs from the port, whose properties the layer without a GPU tests |
+| Mean and error of the image | The same scene with independent samples, which give the same mean and more noise | A biased sequence, and one that does not lower the noise |
+| Channel `variance` | The formula of COR-80, applied in `f64` to the passes, and the variance between images with different seeds | Wrong arithmetic, and an estimate that is too low or too high on average |
+| Views | The same ray caster with the film positions of the port, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
 | Node files | The colours that the node gives for the UVs of the same image | A node that is ignored, that receives wrong inputs, or that changes during a render |
 | Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
 | Closed rooms | The inside of a closed box with lights outside, which is black | An offset that lets a path leave through a wall beside an edge |
@@ -1516,7 +1578,7 @@ COR-71. The dome light has these tests:
 - The test of `sample` against `pdf` uses images with one bright texel among black ones, also at both poles and at the seam between the left and right edges.
 - One bright texel lights the side of an object that faces it, for each axis, for a rotated dome, and for a scene in which Z is up. The expected direction is written by hand from the convention of SCN-73, not computed with the code under test.
 
-COR-77. The golden images show the test scene that Section 4.2 of `docs/design/roadmap.md` names. It has matte, glossy, and metal materials, the checkerboard, an emitting surface, each kind of light, and instances, some of them mirrored. There are four images:
+COR-77. The golden images show the test scene `crates/soma-render-cli/tests/data/golden/scene.usda`. It has matte, glossy, and metal materials, the checkerboard, an emitting surface, each kind of light, and instances, some of them mirrored. There are four images:
 
 - The RGB build, with the diagnostics.
 - The spectral build.
@@ -1525,7 +1587,9 @@ COR-77. The golden images show the test scene that Section 4.2 of `docs/design/r
 
 One set of files serves every adapter, because the same seed gives the same noise (COR-42) and adapters differ only in rounding. The files are 32-bit OpenEXR images, because 8 bits would hide a small change.
 
-The comparison follows TEST-14 of `docs/rust-coding-standards.md`. A pixel differs when a layer changes by more than 0.001 of its largest component in that pixel, or when an identifier or a count changes. The largest component counts as at least 0.001, so the limit never falls below $10^{-6}$. The variance has a smaller lower bound of its own, just above its rounding noise, because the variance of a dark pixel is far below $10^{-6}$.
+The comparison follows TEST-14 of `docs/rust-coding-standards.md`. A pixel differs when an identifier or a count changes, or when a layer changes by more than its relative limit times its scale. The scale is the largest absolute value of the layer in that pixel of either image, but never less than a fixed smallest scale.
+
+The channel `variance` has a relative limit and a smallest scale of its own. The limit is higher than that of the other layers, because the variance of a pixel depends more strongly than its mean on rounding and on tiny changes of the scene. The smallest scale is lower, because the variance of a dark pixel is far below the smallest scale of the other layers.
 
 A few pixels may differ, because rounding can move a ray to another surface. The test of each image measures that effect by moving the camera by about a rounding error. Another test checks that the RGB image exceeds the allowance when any one light of the scene is 2 percent brighter.
 
@@ -1540,23 +1604,6 @@ The images do not reveal a change without an effect in this scene, such as a sha
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
 | `COQ-11` | Which term does the triangle test need in COR-55 for a driver that computes the edge functions in single precision? A narrow triangle can need more than $8u$ there. | GPU tests on a newer version of lavapipe |
-
-## 16. Order of Implementation
-
-COR-72. Each step leaves `just check` passing and ends with a result that a person can look at or a test that did not exist before:
-
-1. Add the dependencies, `GpuContext`, the wrapper, and `soma devices`. A test runs a compute shader whose types come from a node file.
-2. Upload points, triangles, and instances. `soma render` writes `depth` and `normal-geometric` of a USD scene to an EXR file.
-3. Add the other geometry channels, the identifiers, the regions, and the PNG preview.
-4. Add the translation of materials with the override, `Checker`, the material channels, and the views with their samples.
-5. Add node files with their messages, and `soma check`.
-6. Add both colour types with the tests of COR-70 that need no light transport.
-7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace.
-8. Add the specular and metal lobes with the compensation of COR-44 and the tables of COR-74.
-9. Add the dome light.
-10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.
-
-`M1` leaves out these parts beyond those that the sections above name: depth of field, motion blur, image textures on surfaces, opacity in the path tracer, denoising, rendering on several GPUs, updating a scene in place, and continuing a render from a file.
 
 ## 17. Security Considerations
 
@@ -1586,7 +1633,9 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 
 ## 19. References
 
+- [BURLEY2020] Burley, "Practical Hash-based Owen Scrambling", Journal of Computer Graphics Techniques 9(4), 2020, <https://jcgt.org/published/0009/04/01/>.
 - [CIE-D65] CIE, metadata of the data set for the standard illuminant D65, <https://files.cie.co.at/Publications-datasets/CIE_std_illum_D65.csv_metadata_v2.json>.
+- [CYCLES] Blender Cycles, the files `sample/sobol_burley.h`, `sample/util.h`, and `tables.h` in the directory `intern/cycles/kernel/`, under Apache-2.0, <https://github.com/blender/blender/tree/main/intern/cycles/kernel>.
 - [DUPUY2023] Dupuy and Benyoub, "Sampling Visible GGX Normals with Spherical Caps", Computer Graphics Forum 42(8), 2023, <https://doi.org/10.1111/cgf.14867>.
 - [JAKOB2019] Jakob and Hanika, "A Low-Dimensional Function Space for Efficient Spectral Upsampling", Computer Graphics Forum 38(2), 2019, <https://rgl.epfl.ch/publications/Jakob2019Spectral>.
 - [JARZYNSKI2020] Jarzynski and Olano, "Hash Functions for GPU Rendering", Journal of Computer Graphics Techniques 9(3), 2020, <https://jcgt.org/published/0009/03/02/>.
@@ -1594,11 +1643,13 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 - [MESA-LAVAPIPE] Mesa, the function `lvp_build_intersect_ray_tri` in the file `src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c` at the tag `mesa-25.0.7`, under MIT, <https://gitlab.freedesktop.org/mesa/mesa/-/raw/mesa-25.0.7/src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c>.
 - [MITSUBA3] Mitsuba 3, the file `include/mitsuba/core/spectrum.h`, <https://github.com/mitsuba-renderer/mitsuba3>.
 - [OPTIX-TOOLKIT] NVIDIA OptiX Toolkit, the file `SelfIntersectionAvoidanceImpl.h` at commit `95670aba45819970ec06380f0ed3d7c388fcb184`, under BSD-3-Clause, <https://github.com/NVIDIA/optix-toolkit/blob/95670aba45819970ec06380f0ed3d7c388fcb184/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance/SelfIntersectionAvoidanceImpl.h>.
-- [PBRT4] pbrt-v4, the file `src/pbrt/util/spectrum.cpp`, under Apache-2.0, <https://github.com/mmp/pbrt-v4>.
+- [OWEN2020] Owen, "On dropping the first Sobol' point", 2020, <https://arxiv.org/abs/2008.08051>.
+- [PBRT4] pbrt-v4, the files `src/pbrt/util/spectrum.cpp` and `src/pbrt/samplers.h`, under Apache-2.0, <https://github.com/mmp/pbrt-v4>.
 - [RGB2SPEC] The reference code of [JAKOB2019], <https://github.com/mitsuba-renderer/rgb2spec>.
 - [SLANG-12349] Slang, issue 12349, "[Vulkan] Global ParameterBlock resource omitted from pipeline layout when entry point has a uniform parameter", <https://github.com/shader-slang/slang/issues/12349>.
 - [USDLUX] OpenUSD, the schema UsdLux, attribute `inputs:normalize` of `LightAPI`, <https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/release/pxr/usd/usdLux/schema.usda>.
 - [VEACH1997] Veach, "Robust Monte Carlo Methods for Light Transport Simulation", Ph.D. dissertation, 1997, <https://graphics.stanford.edu/papers/veach_thesis/>.
+- [VEGDAHL2021] Vegdahl, "Building a Better LK Hash", 2021, <https://psychopath.io/post/2021_01_30_building_a_better_lk_hash>.
 - [VULKAN-SPIRV] Khronos Group, Vulkan Specification, appendix "Vulkan Environment for SPIR-V", <https://docs.vulkan.org/spec/latest/appendices/spirvenv.html>.
 - [WILKIE2014] Wilkie et al., "Hero Wavelength Spectral Sampling", Computer Graphics Forum, 2014, <https://cgg.mff.cuni.cz/publications/hero-wavelength-spectral-sampling/>.
 - [WYMAN2013] Wyman, Sloan, and Shirley, `Simple Analytic Approximations to the CIE XYZ Color Matching Functions`, Journal of Computer Graphics Techniques 2(2), 2013, <https://jcgt.org/published/0002/02/01/>.

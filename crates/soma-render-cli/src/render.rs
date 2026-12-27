@@ -55,7 +55,7 @@ pub(crate) struct RenderArguments {
     /// The length of the rays of the occlusion view in scene units [default: a tenth of the diagonal of the scene]
     #[arg(long, value_name = "X", value_parser = parse_distance)]
     occlusion_distance: Option<f32>,
-    /// The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance`
+    /// The channels to write in addition, separated by commas. The debug kernel does not have `invalid`, `samples`, and `variance`, and `variance` changes the samples of the image
     #[arg(
         long,
         value_name = "NAMES",

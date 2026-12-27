@@ -69,7 +69,8 @@ void leave(uint3 thread : SV_DispatchThreadID)
     float largestOffset = 0.0;
     for (uint sample = 0; sample < 64; sample++)
     {
-        float4 film = randomNumbers(index, sample, RandomDimension.Camera, 0);
+        SampleId id = { sample, 0, 0 };
+        float4 film = randomNumbers(index, id, RandomSet.Camera, 0);
         Ray cameraRay = cameraRay(inputs.frame.camera, float2(pixel) + film.xy);
         Hit hit = closestHit(inputs.scene, cameraRay);
         if (!hit.isFound)
@@ -82,7 +83,7 @@ void leave(uint3 thread : SV_DispatchThreadID)
             Ray ray;
             ray.origin = leaveSurface(inputs.scene, hit, point, side == 0);
             ray.direction =
-                directionBeside(normal, edge, randomNumbers(index, sample, RandomDimension.Direction, side));
+                directionBeside(normal, edge, randomNumbers(index, id, RandomSet.Direction, side));
             ray.nearest = 0.0;
             ray.farthest = 1.0e30;
             counts.x += 1;
@@ -122,7 +123,8 @@ void leaveWall(uint3 thread : SV_DispatchThreadID)
     uint4 counts = uint4(0);
     for (uint sample = 0; sample < 64; sample++)
     {
-        float4 film = randomNumbers(index, sample, RandomDimension.Camera, 0);
+        SampleId id = { sample, 0, 0 };
+        float4 film = randomNumbers(index, id, RandomSet.Camera, 0);
         Ray cameraRay = cameraRay(inputs.frame.camera, float2(pixel) + film.xy);
         Hit wall = closestHit(inputs.scene, cameraRay);
         if (!wall.isFound)
@@ -134,7 +136,7 @@ void leaveWall(uint3 thread : SV_DispatchThreadID)
             Hit start = besideAnEdge(inputs.scene, wall, 2.0 * float(distance) * offset, film.zw);
             point = surfacePoint(inputs.scene, start, cameraRay.direction);
             float3 edge = unitVector(triangleCorners(inputs.scene, start).edges[0]);
-            float4 random = randomNumbers(index, sample, RandomDimension.Direction, distance);
+            float4 random = randomNumbers(index, id, RandomSet.Direction, distance);
             Ray ray;
             ray.origin = leaveSurface(inputs.scene, start, point, point.isFront);
             ray.direction = directionBeside(

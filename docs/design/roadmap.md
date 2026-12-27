@@ -35,39 +35,7 @@ By `DEC-5` and `DEC-20`, a slang-rust release provides each missing feature befo
 
 ## 4. Milestone Details
 
-### 4.1. M0: Repository and Documents
-
-The deliverables are the repository with its checks, the skeleton crate `soma-render`, and the founding documents. The milestone needs nothing from slang-rust.
-
-Exit criteria:
-
-- `just check` passes, and the CI run of the branch succeeds.
-- The owner has read the proposals of `docs/design/architecture.md` that `M1` relies on.
-
-### 4.2. M1: End-to-End Slice
-
-This milestone proves that the parts of the renderer work together, with a minimal version of each. The debug kernel comes before the path tracer, because it shows errors in the scene, the camera, and the geometry without light transport.
-
-Deliverables, for which COR-72 gives the order of the work:
-
-- A command-line tool that reads a small USD scene and writes an image.
-- The debug kernel with the channels of PRP-9.
-- A basic path tracer with the diagnostics of PRP-11.
-- One OpenPBR material (PRP-17).
-- A basic dome light with an HDR image (`DEC-24`).
-- An HDR image file.
-- One user-written Slang texture that replaces a built-in one.
-
-As designed, `M1` needs no feature that slang-rust 1.0.0 lacks. A generated wrapper module selects the user texture and the colour type of `DEC-7` (COR-7). The dome image (COR-50) and the image output (PRP-8) use storage buffers instead of HDR textures.
-
-Indirect dispatch would let the wavefront schedule size each stage by the number of live paths. Without it, a stage can run at full size and skip finished paths.
-
-Exit criteria, with the test scene `crates/soma-render-cli/tests/data/golden/scene.usda`:
-
-- One command renders the test scene to an HDR image, in the spectral build and in the RGB build.
-- The debug channels of the test scene match reference images.
-- The statistical tests of the OpenPBR material and of the dome light find no mismatch between `sample` and `pdf`.
-- The user texture replaces the built-in one with no change to the source code of the renderer.
+This section holds the detail of the milestones that are not finished. The section Project Status of `AGENTS.md` says which milestones are finished.
 
 ### 4.3. M2: Material Graphs, Glass, Noise, and Implicit Geometry
 
@@ -213,7 +181,6 @@ Exit criteria:
 
 These items have a decision or a proposal but no milestone yet:
 
-- Sample sequences with less noise, in place of the independent random numbers of COR-42. `DEC-26` says when they come. Unlike a denoiser, they add no blur. Their design states whether they add bias (`DEC-2`) and whether the variance estimate of COR-56 still holds, because that estimate assumes independent samples.
 - Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust. Neural path guiding (PRP-35) and the neural radiance cache (PRP-38) wait for it.
 - Materials and whole kernels as extension points (`DEC-12`).
 - The later debug views of PRP-12.
@@ -228,7 +195,7 @@ These items have a decision or a proposal but no milestone yet:
 | Area | First step | What follows |
 | --- | --- | --- |
 | Cameras | One camera in `M1` | Further camera models, and motion blur, which slang-rust lacks |
-| Lights | The lights of the test scene in `M1`, many lights in `M5` | Further light types |
+| Lights | Sphere, rectangle, and distant lights in `M1`, many lights in `M5` | Further light types |
 | Environments | The dome light in `M1` | Sky models and further environment types |
 | AOVs | The debug channels in `M1` | Light and material passes |
 | Denoising | `M5` | Further denoisers (PRP-32) |

@@ -267,9 +267,9 @@ impl PathTracer {
             }
         }
         if stage != Stage::Accumulate {
-            call.set("inputs.settings.sample", pass.sample)
-                .set("inputs.settings.seed", accumulation.sampling.seed)
-                .set("inputs.settings.depth", step.depth)
+            let sample = accumulation.sample_id(pass.sample);
+            sample.set(&mut call, "inputs.settings.sample");
+            call.set("inputs.settings.depth", step.depth)
                 .set("inputs.settings.queue", u32::from(step.queue == 1))
                 .set("inputs.settings.techniques", self.techniques.mask())
                 .set("inputs.settings.groupsAcross", across);

@@ -106,16 +106,16 @@ impl RenderTarget {
         Channel::ALL.iter().copied().filter(is_requested).collect()
     }
 
-    pub(super) fn split_channels(&self) -> (Vec<(Channel, u32)>, Vec<Channel>) {
+    pub(super) fn split_channels(&self) -> SplitChannels {
         let mut shown = Vec::new();
         let mut diagnostics = Vec::new();
         for channel in self.channels() {
-            match channel.shader_value() {
-                Some(value) => shown.push((channel, value)),
-                None => diagnostics.push(channel),
+            match channel.origin() {
+                Origin::Shader(value) => shown.push((channel, value)),
+                Origin::Samples(diagnostic) => diagnostics.push((channel, diagnostic)),
             }
         }
-        (shown, diagnostics)
+        SplitChannels { shown, diagnostics }
     }
 
     pub(super) fn material_use(&self) -> Option<MaterialUse> {
@@ -455,13 +455,44 @@ pub enum Channel {
     /// [`Channel::Invalid`] counts.
     Samples,
     /// The estimated variance of the brightness of the pixel in the image, or
-    /// positive infinity after one sample, or when the brightness of the samples
-    /// is too far apart for single precision.
+    /// positive infinity after one sample, or when the variance is too large for
+    /// an [`f32`].
     ///
     /// It is the square of the standard error of the mean of all samples. The
     /// brightness is the luminance, which is the sum of 0.2126 times the red,
     /// 0.7152 times the green, and 0.0722 times the blue value. The variance
     /// shrinks as the number of samples grows.
+    ///
+    /// This channel changes the image, which has slightly more noise than without
+    /// the channel.
+    ///
+    /// The samples of a pixel are chosen to complement each other, so their
+    /// differences alone do not show the error of their mean. With this channel,
+    /// each pixel therefore divides its samples among four groups that are
+    /// independent of each other, and the channel compares the means of the
+    /// groups.
+    ///
+    /// The value of a single pixel is a rough estimate. On average over many
+    /// pixels it is right for up to four samples and for every multiple of four,
+    /// and close to that for other numbers.
+    Variance,
+}
+
+pub(super) struct SplitChannels {
+    pub(super) shown: Vec<(Channel, u32)>,
+    pub(super) diagnostics: Vec<(Channel, Diagnostic)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Shader(u32),
+    Samples(Diagnostic),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Diagnostic {
+    Invalid,
+    Count,
     Variance,
 }
 
@@ -605,11 +636,11 @@ impl Channel {
     /// ```
     #[must_use]
     pub fn needs_path_tracer(self) -> bool {
-        self.shader_value().is_none()
+        matches!(self.origin(), Origin::Samples(_))
     }
 
-    pub(super) fn shader_value(self) -> Option<u32> {
-        Some(match self {
+    pub(super) fn origin(self) -> Origin {
+        Origin::Shader(match self {
             Self::Depth => 0,
             Self::NormalGeometric => 1,
             Self::NormalSmooth => 2,
@@ -630,7 +661,9 @@ impl Channel {
             Self::Metallic => 17,
             Self::Ior => 18,
             Self::Opacity => 19,
-            Self::Invalid | Self::Samples | Self::Variance => return None,
+            Self::Invalid => return Origin::Samples(Diagnostic::Invalid),
+            Self::Samples => return Origin::Samples(Diagnostic::Count),
+            Self::Variance => return Origin::Samples(Diagnostic::Variance),
         })
     }
 

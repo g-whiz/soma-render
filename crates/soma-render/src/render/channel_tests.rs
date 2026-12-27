@@ -26,7 +26,7 @@ pub(super) mod gpu {
     }
 
     fn debug_channels() -> Vec<Channel> {
-        let has_kernel = |channel: &Channel| channel.shader_value().is_some();
+        let has_kernel = |channel: &Channel| !channel.needs_path_tracer();
         Channel::ALL.iter().copied().filter(has_kernel).collect()
     }
 

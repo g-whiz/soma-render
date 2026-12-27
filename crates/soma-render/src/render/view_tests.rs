@@ -9,6 +9,7 @@ mod gpu {
     use crate::render::channel_tests::gpu::{
         Placed, camera_away_from_the_origin, expected_values, scene_with_gaps_in_the_identifiers,
     };
+    use crate::render::random_port::{RandomSet, random_bits, unit_number};
     use crate::render::ray_caster::{
         Expected, HEIGHT, Surface, WIDTH, cast_through, length, minus, pixel_centre,
     };
@@ -17,7 +18,7 @@ mod gpu {
     };
     use crate::render::{
         CancelToken, Channel, IDENTIFIER_COLORS, MaterialOverride, PassStatus, Region, Render,
-        RenderTarget, SolidColoring, View, WireframeBackground,
+        RenderTarget, SampleId, SolidColoring, View, WireframeBackground,
     };
     use crate::scene::{Camera, CameraId, Interpolation, Mesh, Scene, Transform};
 
@@ -90,21 +91,14 @@ mod gpu {
     }
 
     fn film_position([column, row]: [u32; 2], sample: u32, seed: u32) -> [f64; 2] {
-        let mut v = [row * WIDTH + column, sample, 0, seed]
-            .map(|it| it.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
-        let mix = |v: &mut [u32; 4]| {
-            for (to, a, b) in [(0, 1, 3), (1, 2, 0), (2, 0, 1), (3, 1, 2)] {
-                v[to] = v[to].wrapping_add(v[a].wrapping_mul(v[b]));
-            }
+        let pixel = row * WIDTH + column;
+        let sample = SampleId {
+            index: sample,
+            seed,
+            sequence: 0,
         };
-        mix(&mut v);
-        v = v.map(|it| it ^ (it >> 16));
-        mix(&mut v);
-        let fraction = |bits: u32| f64::from(bits / 256) / 16_777_216.0;
-        [
-            f64::from(column) + fraction(v[0]),
-            f64::from(row) + fraction(v[1]),
-        ]
+        let [x, y, ..] = random_bits(pixel, sample, RandomSet::Camera, 0).map(unit_number);
+        [f64::from(column) + x, f64::from(row) + y]
     }
 
     fn light_on(normal: [f64; 3], camera: &Camera) -> f64 {

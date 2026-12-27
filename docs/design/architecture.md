@@ -109,7 +109,7 @@ PRP-8. The renderer accumulates into a storage buffer and writes the high dynami
 
 `DEC-26` calls for exchangeable denoisers. The place of the denoising step and the details of its inputs are a proposal.
 
-PRP-31. Denoising is a step between the accumulated HDR image and the imager. The guide images are channels of COR-22, with `variance` as the noise level. The denoised image is also an HDR image, and the renderer writes it beside the original one.
+PRP-31. Denoising is a step between the accumulated HDR image and the imager. The guide images are channels of COR-22, with `variance` as the noise level (`DEC-29`). The denoised image is also an HDR image, and the renderer writes it beside the original one.
 
 The design of the interface has to settle how to treat edges, where guide images taken at the pixel centre (COR-22) can disagree with an image averaged over the pixel.
 
@@ -274,7 +274,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` and `DEC-28` on 2026-12-27.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-29` on 2026-12-27.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -304,6 +304,7 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-26`, denoising: denoisers, including neural ones, are exchangeable behind one interface. A denoiser takes the finished image and guide images of the base colour, the normals, the depth, and the noise level, and returns a denoised image. The interface leaves room for neighbouring frames from the start, because denoising each frame alone can make an animation flicker (`DEC-18`). Denoising is off by default, the original image always stays in the EXR file, and data channels are never denoised (PRP-10). Open Image Denoise of Intel is the likely first denoiser, once its licence is checked against `DEC-21`. Sample sequences with less noise come before any denoiser, soon after the first path-traced image.
 - `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M4` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M4` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
 - `DEC-28`, neural and biased features: neural importance sampling, neural denoising (`DEC-26`), and a neural radiance cache are wanted, and so is a faster, biased path tracing integrator for previews in the viewport. Their milestones are not decided.
+- `DEC-29`, noise estimate: when the image has the channel `variance`, and only then, each pixel divides its samples among four sequences. The image then has slightly more noise and differs from the one without the channel. In return, the estimate is right on average, which the usual formula for one sequence is not (COR-80).
 
 ## 11. Risks
 
