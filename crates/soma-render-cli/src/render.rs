@@ -217,7 +217,7 @@ pub(crate) fn render(
     Ok(status)
 }
 
-fn show_warning(warning: &Warning) {
+pub(crate) fn show_warning(warning: &Warning) {
     note(&format!("warning: {warning}"));
     if *warning == Warning::NoLight {
         note("hint: `--kernel debug` shows the surfaces of a scene without light");

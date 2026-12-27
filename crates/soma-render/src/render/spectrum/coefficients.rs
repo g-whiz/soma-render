@@ -13,13 +13,6 @@ pub(in crate::render) struct CoefficientTable {
 }
 
 impl CoefficientTable {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no dome image, so only the tests read the table"
-        )
-    )]
     pub(in crate::render) fn shared() -> &'static Self {
         static TABLE: LazyLock<CoefficientTable> = LazyLock::new(CoefficientTable::new);
         &TABLE
@@ -41,13 +34,6 @@ impl CoefficientTable {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renderer converts no dome image, so only the tests read the table"
-        )
-    )]
     pub(in crate::render) fn emission(&self, color: Rgb) -> Result<EmissionSpectrum> {
         EmissionSpectrum::with_shape(color, |ratios| self.interpolate(ratios))
     }

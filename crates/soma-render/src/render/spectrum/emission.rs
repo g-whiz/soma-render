@@ -38,6 +38,11 @@ impl EmissionSpectrum {
         Ok(Self { shape, scale })
     }
 
+    pub(in crate::render) fn elements(self) -> [f32; 4] {
+        let [square, linear, constant] = self.shape.coefficients;
+        [square, linear, constant, self.scale]
+    }
+
     #[cfg(test)]
     pub(super) fn at(self, wavelength: f64) -> f32 {
         self.scale * self.shape.at(wavelength)

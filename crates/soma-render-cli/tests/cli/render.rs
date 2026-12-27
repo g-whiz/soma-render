@@ -457,6 +457,64 @@ def Material "Look"
     }
 
     #[test]
+    fn gpu_render_turns_the_sky_to_the_up_axis_of_the_scene() {
+        const RED: [u8; 4] = [128, 0, 0, 129];
+        const GREEN: [u8; 4] = [0, 128, 0, 129];
+
+        let context = GpuContext::new(&GpuOptions::default()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut sky = b"#?RADIANCE\n\n-Y 4 +X 4\n".to_vec();
+        sky.extend([RED; 8].as_flattened());
+        sky.extend([GREEN; 8].as_flattened());
+        std::fs::write(directory.path().join("sky.hdr"), sky).unwrap();
+        for (up_axis, schema, turn, expected) in [
+            ("Z", "DomeLight_1", 0, [0.0, 1.0]),
+            ("Z", "DomeLight_1", 180, [1.0, 0.0]),
+            ("Z", "DomeLight", 0, [0.5, 0.5]),
+            ("Y", "DomeLight_1", 0, [0.5, 0.5]),
+            ("Y", "DomeLight", 90, [0.0, 1.0]),
+        ] {
+            let scene = format!(
+                r#"#usda 1.0
+(
+    upAxis = "{up_axis}"
+)
+def Camera "Camera"
+{{
+    float focalLength = 500
+}}
+def {schema} "Sky"
+{{
+    asset inputs:texture:file = @./sky.hdr@
+    float xformOp:rotateX = {turn}
+    uniform token[] xformOpOrder = ["xformOp:rotateX"]
+}}
+"#
+            );
+            std::fs::write(directory.path().join("scene.usda"), scene).unwrap();
+            let output = soma(&["render", "scene.usda", "--output", "image.exr"])
+                .args(["--color", "rgb", "--resolution", "4x4", "--samples", "4"])
+                .args(["--adapter", context.adapter_name()])
+                .current_dir(directory.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.stderr, b"");
+            assert_eq!(output.status.code(), Some(0));
+            let path = directory.path().join("image.exr");
+            let layer = read_first_flat_layer_from_file(path).unwrap().layer_data;
+            let channels = layer.channel_data.list;
+            for (channel, expected) in [(2, expected[0]), (1, expected[1]), (0, 0.0)] {
+                let samples = &channels[channel].sample_data;
+                let mean = samples.values_as_f32().sum::<f32>() / 16.0;
+                assert!(
+                    (mean - expected).abs() < 0.02,
+                    "{schema}, {up_axis}, {turn}: {mean} for {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn gpu_render_prints_its_warnings_and_writes_the_image() {
         let directory = tempfile::tempdir().unwrap();
         let node = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang").replace(

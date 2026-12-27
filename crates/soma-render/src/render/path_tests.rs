@@ -6,22 +6,23 @@ mod gpu {
     use crate::ErrorKind;
     use crate::gpu::GpuContext;
     use crate::gpu::kernel::KernelSource;
-    use crate::math::{Affine3, Rgb, Vec3, cross};
+    use crate::math::{Affine3, Rgb, Vec3, cross, scaled};
     use crate::node::NodeLibrary;
     use crate::render::albedo::SpecularAlbedo;
     use crate::render::lobe_tests::{self, GOLD, LAMBERT, Surface};
+    use crate::render::material::grey;
     use crate::render::path::Techniques;
     use crate::render::testing::{
-        at, camera, color_modes, context, cube, layer, material, mesh, node, render_on, scene,
-        spectral,
+        SkyReference, at, camera, color_modes, context, cube, layer, material, mesh, node,
+        render_on, scene, sky_image, spectral,
     };
     use crate::render::{
         CancelToken, Channel, ColorMode, PassStatus, PathTracingSettings, Region, Render,
         RenderTarget, Source, View, Warning, path,
     };
     use crate::scene::{
-        Camera, CameraId, Emission, Input, Interpolation, Light, LightShape, Mesh, Normalization,
-        Scene, Transform, Value, Visibility,
+        Camera, CameraId, Emission, Image, Input, Interpolation, Light, LightShape, Mesh,
+        Normalization, Scene, Transform, Value, Visibility,
     };
 
     const WIDTH: u32 = 256;
@@ -43,14 +44,6 @@ mod gpu {
         z_axis: [0.48, 0.64, 0.6],
         translation: [0.0; 3],
     };
-
-    const fn grey(value: f32) -> Rgb {
-        Rgb {
-            r: value,
-            g: value,
-            b: value,
-        }
-    }
 
     #[derive(Clone, Copy)]
     struct Paint {
@@ -212,6 +205,10 @@ mod gpu {
             angle_degrees: 360.0,
         };
         light(shape, TURNED, WHITE, scale)
+    }
+
+    fn dome(image: Option<Image>, matrix: Affine3, color: Rgb) -> Light {
+        light(LightShape::Dome { image }, matrix, color, 1.0)
     }
 
     fn square(size: f32) -> Mesh {
@@ -508,19 +505,337 @@ mod gpu {
     #[test]
     fn gpu_white_surfaces_disappear_in_a_uniform_sky() {
         let context = context();
-        let world = World::new(corner(matte(WHITE)), [sky(1.0)], camera());
-        for color in color_modes() {
-            for techniques in [Techniques::Lights, Techniques::Surfaces, Techniques::Both] {
+        let white = sky_image([5, 3], |_, _| WHITE);
+        for (name, light) in [
+            ("distant", sky(1.0)),
+            ("dome", dome(None, TURNED, WHITE)),
+            ("white image", dome(Some(white), TURNED, WHITE)),
+        ] {
+            let world = World::new(corner(matte(WHITE)), [light], camera());
+            for color in color_modes() {
+                for techniques in [Techniques::Lights, Techniques::Surfaces, Techniques::Both] {
+                    let options = Options {
+                        color,
+                        max_depth: 24,
+                        samples: 2,
+                        techniques,
+                        ..RGB
+                    };
+                    let pixels = world.trace(&context, options);
+                    let name = format!("{name}, {color}, {techniques:?}");
+                    assert_mean(&name, &pixels, [1.0; 3], upsampling_error(color));
+                }
+            }
+        }
+    }
+
+    const X: [f64; 3] = [1.0, 0.0, 0.0];
+    const Y: [f64; 3] = [0.0, 1.0, 0.0];
+    const Z: [f64; 3] = [0.0, 0.0, 1.0];
+
+    fn axes(x_axis: [f64; 3], y_axis: [f64; 3], z_axis: [f64; 3]) -> Affine3 {
+        Affine3 {
+            x_axis,
+            y_axis,
+            z_axis,
+            translation: [7.0, -5.0, 3.0],
+        }
+    }
+
+    fn looking(towards: [f64; 3]) -> Camera {
+        let back = scaled(towards, -1.0);
+        let right = [towards[1], towards[2], towards[0]];
+        Camera {
+            transform: Transform::new(axes(right, cross(back, right), back)).unwrap(),
+            aperture: [0.1; 2],
+            ..camera()
+        }
+    }
+
+    #[test]
+    fn gpu_dome_shows_each_side_of_its_image_in_the_right_direction() {
+        const COLORS: [[f64; 3]; 6] = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let [right, up, front, left, down, back] = [0, 1, 2, 3, 4, 5];
+
+        let image = sky_image([16, 8], |column, row| {
+            let side = match (row, column) {
+                (0..=1, _) => up,
+                (6..=7, _) => down,
+                (_, 2..=5) => right,
+                (_, 6..=9) => front,
+                (_, 10..=13) => left,
+                _ => back,
+            };
+            let [r, g, b] = COLORS[side].map(crate::render::grid::round);
+            Rgb { r, g, b }
+        });
+        let minus = |axis: [f64; 3]| scaled(axis, -1.0);
+        let cases = [
+            (
+                "as it is",
+                axes(X, Y, Z),
+                [right, up, front, left, down, back],
+            ),
+            (
+                "with the pole along Z",
+                axes(X, Z, minus(Y)),
+                [right, back, up, left, front, down],
+            ),
+            (
+                "a quarter turn about Y",
+                axes(minus(Z), Y, X),
+                [front, up, left, back, down, right],
+            ),
+            (
+                "mirrored and larger",
+                axes([-3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]),
+                [left, up, front, right, down, back],
+            ),
+        ];
+        let context = context();
+        for (name, matrix, sides) in cases {
+            let directions = [X, Y, Z, minus(X), minus(Y), minus(Z)];
+            for (towards, side) in directions.into_iter().zip(sides) {
+                let light = || dome(Some(image.clone()), matrix, WHITE);
+                let open = World::new([], [light()], looking(towards));
+                for pixel in open.trace(&context, RGB) {
+                    for (found, expected) in pixel.into_iter().zip(COLORS[side]) {
+                        assert!((found - expected).abs() < 1.0e-6, "{name}: {towards:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_bright_texel_lights_the_side_that_faces_it() {
+        let context = context();
+        let minus = |axis: [f64; 3]| scaled(axis, -1.0);
+        let texels = [[4, 7], [12, 7], [5, 0], [5, 15], [8, 7], [0, 7]];
+        let cases = [
+            (axes(X, Y, Z), [X, minus(X), Y, minus(Y), Z, minus(Z)]),
+            (
+                axes(minus(Z), Y, X),
+                [minus(Z), Z, Y, minus(Y), X, minus(X)],
+            ),
+            (
+                axes(X, Z, minus(Y)),
+                [X, minus(X), Z, minus(Z), minus(Y), Y],
+            ),
+        ];
+        let sides = cases.iter().flat_map(|(matrix, sides)| {
+            let sides = texels.into_iter().zip(*sides);
+            sides.map(|(texel, towards)| (*matrix, texel, towards))
+        });
+        for (matrix, texel, towards) in sides {
+            let image = sky_image([16, 16], |column, row| {
+                grey(if [column, row] == texel { 100.0 } else { 0.0 })
+            });
+            let world = |side: f64| {
+                let camera = looking(scaled(towards, side));
+                let away = camera.transform.matrix().translation;
+                let back = camera.transform.matrix().z_axis;
+                let place = [0, 1, 2].map(|axis| away[axis] - 4.0 * back[axis]);
+                let wall = Affine3 {
+                    translation: place,
+                    ..*camera.transform.matrix()
+                };
+                let light = dome(Some(image.clone()), matrix, WHITE);
+                World::new([(square(9.0), wall, matte(WHITE))], [light], camera)
+            };
+            for techniques in [Techniques::Lights, Techniques::Surfaces] {
                 let options = Options {
-                    color,
-                    max_depth: 24,
-                    samples: 2,
+                    samples: 4,
                     techniques,
                     ..RGB
                 };
-                let pixels = world.trace(&context, options);
+                let mean = |side| {
+                    let pixels = world(side).trace(&context, options);
+                    mean_and_error(pixels.iter().map(|pixel| pixel[0]))[0]
+                };
+                let [facing, hidden] = [mean(-1.0), mean(1.0)];
+                println!("{towards:?}, {techniques:?}: {facing} and {hidden}");
+                assert!(facing > 0.1 && hidden < 0.02 * facing);
+            }
+        }
+    }
+
+    fn day(column: usize, row: usize) -> Rgb {
+        let height = crate::render::grid::round(f64::from(u32::try_from(row).unwrap()) / 16.0);
+        if [column, row] == [20, 5] {
+            Rgb {
+                r: 900.0,
+                g: 800.0,
+                b: 600.0,
+            }
+        } else {
+            Rgb {
+                r: 0.25 + 0.5 * height,
+                g: 0.5,
+                b: 1.0 - 0.75 * height,
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_each_technique_alone_gives_the_light_of_a_sky_with_a_sun() {
+        const ALBEDO: f32 = 0.5;
+        let context = context();
+        let sky = SkyReference {
+            size: [32, 16],
+            color: day,
+        };
+        let narrow = Camera {
+            aperture: [1.0e-4; 2],
+            ..camera()
+        };
+        let world = World::new(
+            [(square(100.0), at([0.0, 0.0, -4.0]), matte(grey(ALBEDO)))],
+            [dome(Some(sky.image()), TURNED, WHITE)],
+            narrow,
+        );
+        let facing = [TURNED.x_axis, TURNED.y_axis, TURNED.z_axis].map(|axis| axis[2]);
+        let irradiance = sky.integral(|direction| {
+            let cosine: f64 = direction.iter().zip(facing).map(|(a, b)| a * b).sum();
+            cosine.max(0.0)
+        });
+        let expected = irradiance.map(|light| light * f64::from(ALBEDO) / PI);
+        for color in color_modes() {
+            for (techniques, samples) in [
+                (Techniques::Lights, 4),
+                (Techniques::Surfaces, 64),
+                (Techniques::Both, 4),
+            ] {
+                let options = Options {
+                    color,
+                    samples,
+                    techniques,
+                    ..RGB
+                };
+                let tolerance = match color {
+                    ColorMode::Rgb => 1.0e-4,
+                    ColorMode::Spectral { .. } => 0.01,
+                };
                 let name = format!("{color}, {techniques:?}");
-                assert_mean(&name, &pixels, [1.0; 3], upsampling_error(color));
+                assert_mean(&name, &world.trace(&context, options), expected, tolerance);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_techniques_agree_on_glossy_and_metal_surfaces_under_a_sun() {
+        let context = context();
+        let image = sky_image([32, 16], day);
+        for (name, surface) in [("plastic", PLASTIC), ("mixed", MIXED), ("gold", GOLD)] {
+            let world = World::new(
+                [(square(100.0), at([0.0, 0.0, -4.0]), paint(surface))],
+                [dome(Some(image.clone()), TURNED, WHITE)],
+                camera(),
+            );
+            let [rgb, _, spectral] = color_modes();
+            for color in [rgb, spectral] {
+                let traced = |techniques, seed, samples| {
+                    let options = Options {
+                        color,
+                        samples,
+                        seed,
+                        techniques,
+                        ..RGB
+                    };
+                    world.trace(&context, options)
+                };
+                let both = traced(Techniques::Both, 0, 32);
+                let name = format!("{name}, {color}");
+                for (techniques, seed, samples) in
+                    [(Techniques::Lights, 1, 48), (Techniques::Surfaces, 2, 192)]
+                {
+                    let alone = traced(techniques, seed, samples);
+                    let name = format!("{name}, {techniques:?}");
+                    assert_same_light(&name, &both, &alone, 0.004);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_every_dome_adds_its_light() {
+        let context = context();
+        let [first, second] = [[4, 2], [6, 5]].map(|size| {
+            sky_image(size, |column, row| {
+                let [r, g] = [column, row].map(|it| f32::from(u8::try_from(it).unwrap()));
+                Rgb { r, g, b: 0.5 }
+            })
+        });
+        let black = sky_image([3, 3], |_, _| grey(0.0));
+        let lights = [
+            dome(Some(first.clone()), TURNED, WHITE),
+            dome(Some(black), TURNED, WHITE),
+            dome(Some(second), axes(X, Z, scaled(Y, -1.0)), LAMP),
+            dome(None, TURNED, LAMP),
+            dome(Some(first), Affine3::IDENTITY, grey(2.0)),
+        ];
+        let traced = |lights: &[Light]| {
+            let world = World::new([], lights.iter().cloned(), camera());
+            world.trace(&context, RGB)
+        };
+        let all = traced(&lights);
+        let alone: Vec<_> = lights
+            .iter()
+            .map(|light| traced(std::slice::from_ref(light)))
+            .collect();
+        assert!(alone[1].as_flattened().iter().all(|&value| value == 0.0));
+        for (index, pixel) in all.iter().enumerate() {
+            for axis in [0, 1, 2] {
+                let sum: f64 = alone.iter().map(|pixels| pixels[index][axis]).sum();
+                assert!((pixel[axis] - sum).abs() < 1.0e-6 * sum, "{pixel:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_render_warns_about_negative_values_in_a_dome() {
+        let context = context();
+        let warnings = |value: f32| {
+            let image = sky_image([2, 2], |_, row| if row == 0 { grey(value) } else { WHITE });
+            let twice = [TURNED, Affine3::IDENTITY].map(|it| dome(Some(image.clone()), it, WHITE));
+            let world = World::new([], twice, camera());
+            let target = world.target(RGB);
+            let render = Render::new(&context, &world.scene, &target, &NodeLibrary::new());
+            render.unwrap().warnings().to_vec()
+        };
+        assert_eq!(warnings(-1.0), [Warning::NegativeDomeValues { count: 6 }]);
+        assert_eq!(warnings(0.0), []);
+    }
+
+    #[test]
+    fn gpu_uniform_sky_fills_every_pixel() {
+        let context = context();
+        let narrow = || Camera {
+            transform: Transform::new(TURNED).unwrap(),
+            aperture: [1.0e-3; 2],
+            ..camera()
+        };
+        let around = |towards: f64| Affine3 {
+            z_axis: scaled(TURNED.z_axis, towards),
+            ..TURNED
+        };
+        let distant = LightShape::Distant {
+            angle_degrees: 360.0,
+        };
+        for shape in [distant, LightShape::Dome { image: None }] {
+            for towards in [1.0, -1.0] {
+                let sky = light(shape.clone(), around(towards), LAMP, 8.0);
+                let world = World::new([], [sky], narrow());
+                for pixel in world.trace(&context, RGB) {
+                    assert_eq!(pixel, [6.0, 4.0, 1.0], "{shape:?}, {towards}");
+                }
             }
         }
     }
@@ -886,6 +1201,21 @@ mod gpu {
         }
     }
 
+    fn assert_same_light(name: &str, both: &[[f64; 3]], alone: &[[f64; 3]], most_noise: f64) {
+        for axis in 0..3 {
+            let [mean, _] = mean_and_error(both.iter().map(|pixel| pixel[axis]));
+            let differences = both.iter().zip(alone);
+            let [difference, error] =
+                mean_and_error(differences.map(|(both, alone)| both[axis] - alone[axis]));
+            println!("{name}: {mean}, {difference} +- {error}");
+            assert!(error < most_noise * mean, "{name}: too much noise");
+            assert!(
+                difference.abs() < LARGEST_DEVIATION * error,
+                "{name}: {difference} +- {error} of {mean}"
+            );
+        }
+    }
+
     fn assert_techniques_agree(name: &str, walls: Paint, block: Paint, samples: u32) {
         let context = context();
         let facing_down = Affine3 {
@@ -923,18 +1253,8 @@ mod gpu {
                 (Techniques::Surfaces, 2, 2 * samples),
             ] {
                 let alone = trace(techniques, seed, samples);
-                for axis in 0..3 {
-                    let [mean, _] = mean_and_error(both.iter().map(|pixel| pixel[axis]));
-                    let differences = both.iter().zip(&alone);
-                    let [difference, error] =
-                        mean_and_error(differences.map(|(both, alone)| both[axis] - alone[axis]));
-                    println!("{name}, {color}, {techniques:?}: {mean}, {difference} +- {error}");
-                    assert!(error < 0.01 * mean, "{name}: the image has too much noise");
-                    assert!(
-                        difference.abs() < LARGEST_DEVIATION * error,
-                        "{name}, {color}, {techniques:?}: {difference} +- {error} of {mean}"
-                    );
-                }
+                let name = format!("{name}, {color}, {techniques:?}");
+                assert_same_light(&name, &both, &alone, 0.01);
             }
         }
     }
@@ -1042,13 +1362,12 @@ mod gpu {
     #[test]
     fn gpu_only_the_path_tracer_needs_supported_lights() {
         let context = context();
-        let dome = light(
-            LightShape::Dome { image: None },
-            Affine3::IDENTITY,
-            WHITE,
-            1.0,
-        );
-        let world = World::new([], [dome], camera());
+        let stretched = Affine3 {
+            y_axis: [0.0, 2.0, 0.0],
+            ..Affine3::IDENTITY
+        };
+        let egg = light(LightShape::Sphere { radius: 1.0 }, stretched, WHITE, 1.0);
+        let world = World::new([], [egg], camera());
         let mut target = world.target(RGB);
         let nodes = NodeLibrary::new();
         let error = Render::new(&context, &world.scene, &target, &nodes).unwrap_err();

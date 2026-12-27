@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::check::to_index;
+use super::check::{to_index, to_u64};
 use crate::math::{Vec2, Vec3, cross, dot};
 use crate::{Error, ErrorKind, Result};
 
@@ -641,10 +641,6 @@ const CONCAVE_TOLERANCE: f64 = 4.0 * f32::EPSILON as f64;
 
 fn topology_error(problem: String) -> Error {
     Error::new(ErrorKind::InvalidTopology, OPERATION, problem)
-}
-
-fn to_u64(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn bytes_of<T>(count: u64) -> u64 {

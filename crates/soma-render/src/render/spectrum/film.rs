@@ -9,7 +9,9 @@ pub(super) const LONGEST_WAVELENGTH: f64 = 830.0;
 
 pub(super) const DAYLIGHT_SAMPLES: u16 = 95;
 pub(super) const DAYLIGHT_SPACING: f64 = 5.0;
-const REC_709_PRIMARIES: [[f64; 2]; 3] = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]];
+pub(in crate::render) const REC_709_PRIMARIES: [[f64; 2]; 3] =
+    [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]];
+pub(in crate::render) const REC_709_WHITE: [f64; 2] = [0.3127, 0.3290];
 
 pub(super) struct Lobe {
     pub(super) height: f64,

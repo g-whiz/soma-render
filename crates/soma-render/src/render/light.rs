@@ -2,15 +2,17 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use slango::{Buffer, Call};
 
+use super::dome::{DomeBuffers, DomeImage, DomeTable, Purpose};
 use super::grid::round;
 use super::problems::{ProblemList, Short};
 use super::spectrum::SpectrumRecord;
 use super::upload::{Memory, checked_u32};
+use super::{ColorMode, Warning};
 use crate::math::{Affine3, cross, dot, scaled, unit};
-use crate::scene::{Light, LightShape, Normalization, Scene};
+use crate::scene::{Image, Light, LightShape, Normalization, Scene};
 use crate::{Error, ErrorKind, Result};
 
-const TRANSLATE: &str = "translate the lights of the scene";
+pub(super) const TRANSLATE: &str = "translate the lights of the scene";
 
 const MAX_LIGHTS: usize = 1024;
 
@@ -19,6 +21,7 @@ const SCALE_TOLERANCE: f64 = 1.0e-4;
 const SPHERE: f32 = 0.0;
 const RECTANGLE: f32 = 1.0;
 const DISTANT: f32 = 2.0;
+const DOME: f32 = 3.0;
 
 const ELEMENTS: usize = 6;
 
@@ -26,19 +29,29 @@ type Record = [[f32; 4]; ELEMENTS];
 
 pub(super) fn shader_constants() -> String {
     format!(
-        "public static const float SPHERE_LIGHT = {SPHERE:?};\npublic static const float RECTANGLE_LIGHT = {RECTANGLE:?};\npublic static const uint LIGHT_ELEMENTS = {ELEMENTS};\n"
+        "public static const float SPHERE_LIGHT = {SPHERE:?};\npublic static const float RECTANGLE_LIGHT = {RECTANGLE:?};\npublic static const float DOME_LIGHT = {DOME:?};\npublic static const uint LIGHT_ELEMENTS = {ELEMENTS};\n"
     )
 }
 
 #[derive(Debug)]
 pub(super) struct LightTable {
     pub(super) records: Vec<Record>,
+    domes: DomeTable,
 }
 
 impl LightTable {
-    pub(super) fn new(scene: &Scene, origin: [f64; 3]) -> Result<Self> {
-        let records = translate(scene, |_| origin)?;
-        Ok(Self { records })
+    pub(super) fn new(scene: &Scene, origin: [f64; 3], color: ColorMode) -> Result<Self> {
+        let mut table = translate(scene, |_| origin, Purpose::Render)?;
+        table.domes.convert(color)?;
+        Ok(table)
+    }
+
+    pub(super) fn warnings(&self) -> Vec<Warning> {
+        self.domes.warnings()
+    }
+
+    pub(super) fn dome_byte_count(&self) -> u64 {
+        self.domes.byte_count()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -53,6 +66,7 @@ impl LightTable {
         Ok(LightBuffers {
             records: memory.geometry(self.records.as_flattened())?,
             count: checked_u32(self.records.len()),
+            domes: self.domes.upload(memory)?,
         })
     }
 }
@@ -60,18 +74,23 @@ impl LightTable {
 pub(super) struct LightBuffers {
     records: Buffer<[f32; 4]>,
     count: u32,
+    domes: DomeBuffers,
 }
 
 impl LightBuffers {
     pub(super) fn bind<'call>(&'call self, call: &mut Call<'call>) {
         call.bind("lights.records", &self.records)
             .set("lights.count", self.count);
+        self.domes.bind(call);
     }
 }
 
-/// Checks that the renderer supports the lights of a scene.
+/// Checks that the renderer supports the lights of a scene, and returns the
+/// warnings about them.
 ///
-/// Use it to find every unsupported light of a scene without a GPU.
+/// [`Render::warnings`](super::Render::warnings) has the same warnings.
+/// Use it to find every unsupported light of a scene without a GPU. It also
+/// decodes the images of the dome lights.
 /// [`Render::new`](super::Render::new) does the same check when the path tracer
 /// renders the image, and it can also reject a light that is too far from the
 /// camera. The debug kernel uses no lights.
@@ -88,7 +107,9 @@ impl LightBuffers {
 /// #     time_range: None,
 /// # })?;
 ///
-/// check_lights(&scene)?;
+/// for warning in check_lights(&scene)? {
+///     eprintln!("warning: {warning}");
+/// }
 /// # Ok::<(), soma_render::Error>(())
 /// ```
 ///
@@ -96,19 +117,32 @@ impl LightBuffers {
 ///
 /// Returns an [`Error`] of one of these kinds:
 ///
-/// - [`ErrorKind::UnsupportedLight`] when a light is a dome, or a sphere whose
-///   transform makes it an ellipsoid. A rotation that a file holds with four
-///   decimals is accepted, because the squares of the lengths of the axes may
-///   differ from their mean by one part in 10,000. The text of the error lists
-///   the first 100 such lights and the number of the others.
+/// - [`ErrorKind::UnsupportedLight`] when the transform of a sphere makes it an
+///   ellipsoid, or when that of a dome with an image stretches the image. A
+///   rotation that a file holds with four decimals is accepted, because the
+///   squares of the lengths of the axes may differ from their mean by one part
+///   in 10,000. The text of the error lists the first 100 such lights and the
+///   number of the others.
+/// - [`ErrorKind::InvalidImage`] when the image of a dome is not usable. The
+///   renderer reads `OpenEXR` and Radiance HDR files of up to 16,384 by 8,192
+///   pixels, whose colours are linear Rec. 709 values. It rejects a pixel that
+///   is infinite or not a number. Of an `OpenEXR` file, it reads the first part
+///   that has the channels `R`, `G`, and `B`. The data window of that part has
+///   to equal the display window, and the image cannot be a cube map.
 /// - [`ErrorKind::InvalidValue`] when the size or the emission of a light does
 ///   not fit in an [`f32`].
-/// - [`ErrorKind::SceneTooLarge`] when the scene has more than 1,024 lights.
-pub fn check_lights(scene: &Scene) -> Result<()> {
-    translate(scene, |light| light.transform.matrix().translation).map(drop)
+/// - [`ErrorKind::SceneTooLarge`] when the scene has more than 1,024 lights, or
+///   when the images of its domes have more than 268,435,455 pixels together.
+pub fn check_lights(scene: &Scene) -> Result<Vec<Warning>> {
+    let position = |light: &Light| light.transform.matrix().translation;
+    translate(scene, position, Purpose::Check).map(|table| table.warnings())
 }
 
-fn translate(scene: &Scene, origin: impl Fn(&Light) -> [f64; 3]) -> Result<Vec<Record>> {
+fn translate(
+    scene: &Scene,
+    origin: impl Fn(&Light) -> [f64; 3],
+    purpose: Purpose,
+) -> Result<LightTable> {
     let count = scene.lights().count();
     if count > MAX_LIGHTS {
         return Err(Error::new(
@@ -132,16 +166,30 @@ fn translate(scene: &Scene, origin: impl Fn(&Light) -> [f64; 3]) -> Result<Vec<R
         TRANSLATE,
         "the renderer does not support a part of them",
     )?;
-    lights
+    let mut domes = DomeTable::new(purpose);
+    let records = lights
         .into_iter()
-        .map(|(light, shape)| to_record(light, &shape, origin(light)))
-        .collect()
+        .map(|(light, shape)| to_record(light, &shape, origin(light), &mut domes))
+        .collect::<Result<_>>()?;
+    Ok(LightTable { records, domes })
 }
 
-enum SupportedShape {
-    Sphere { radius: f64 },
-    Rectangle { edge1: [f64; 3], edge2: [f64; 3] },
-    Distant { half_angle: f64 },
+enum SupportedShape<'a> {
+    Sphere {
+        radius: f64,
+    },
+    Rectangle {
+        edge1: [f64; 3],
+        edge2: [f64; 3],
+    },
+    Distant {
+        half_angle: f64,
+    },
+    Everywhere,
+    Dome {
+        axes: [[f64; 3]; 3],
+        image: &'a Image,
+    },
 }
 
 struct ShapeRecord {
@@ -149,36 +197,61 @@ struct ShapeRecord {
     size: f64,
     first: [f64; 3],
     others: [[f64; 4]; 3],
+    brightness: f32,
 }
 
-impl SupportedShape {
-    fn new(light: &Light) -> std::result::Result<Self, &'static str> {
+impl ShapeRecord {
+    const EVERYWHERE: Self = Self {
+        kind: DISTANT,
+        size: 1.0,
+        first: [1.0, 0.0, 0.0],
+        others: [[0.0, 1.0, 0.0, 0.0], [0.0; 4], [0.0; 4]],
+        brightness: 1.0,
+    };
+}
+
+impl<'a> SupportedShape<'a> {
+    fn new(light: &'a Light) -> std::result::Result<Self, &'static str> {
         let matrix = light.transform.matrix();
-        match light.shape {
+        match &light.shape {
             LightShape::Sphere { .. } if !has_equal_scales(matrix) => {
                 Err("the transform makes the sphere an ellipsoid")
             }
             LightShape::Sphere { radius } => Ok(Self::Sphere {
-                radius: mean_square_scale(matrix).sqrt() * f64::from(radius),
+                radius: mean_square_scale(matrix).sqrt() * f64::from(*radius),
             }),
             LightShape::Rect { width, height } => Ok(Self::Rectangle {
-                edge1: scaled(matrix.x_axis, f64::from(width)),
-                edge2: scaled(matrix.y_axis, f64::from(height)),
+                edge1: scaled(matrix.x_axis, f64::from(*width)),
+                edge2: scaled(matrix.y_axis, f64::from(*height)),
             }),
             LightShape::Distant { angle_degrees } => Ok(Self::Distant {
-                half_angle: 0.5 * f64::from(angle_degrees).to_radians(),
+                half_angle: 0.5 * f64::from(*angle_degrees).to_radians(),
             }),
-            LightShape::Dome { .. } => Err("a dome light is not supported"),
+            LightShape::Dome { image: None } => Ok(Self::Everywhere),
+            LightShape::Dome { image: Some(_) } if !has_equal_scales(matrix) => {
+                Err("the transform stretches the image of the dome")
+            }
+            LightShape::Dome { image: Some(image) } => Ok(Self::Dome {
+                axes: perpendicular_axes(matrix),
+                image,
+            }),
         }
     }
 
-    fn to_record(&self, z_axis: [f64; 3], position: [f64; 3]) -> ShapeRecord {
-        match *self {
+    fn to_record(
+        &self,
+        light: &Light,
+        position: [f64; 3],
+        domes: &mut DomeTable,
+    ) -> Result<ShapeRecord> {
+        let z_axis = light.transform.matrix().z_axis;
+        Ok(match *self {
             Self::Sphere { radius } => ShapeRecord {
                 kind: SPHERE,
                 size: 4.0 * PI * radius * radius,
                 first: position,
                 others: [[radius, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]],
+                brightness: 1.0,
             },
             Self::Rectangle { edge1, edge2 } => {
                 let across = cross(edge1, edge2);
@@ -190,6 +263,7 @@ impl SupportedShape {
                     size: area,
                     first: position,
                     others: [with(edge1, 0.0), with(edge2, 0.0), with(normal, area)],
+                    brightness: 1.0,
                 }
             }
             Self::Distant { half_angle } => ShapeRecord {
@@ -197,8 +271,23 @@ impl SupportedShape {
                 size: distant_size(half_angle),
                 first: [(0.5 * half_angle).sin().powi(2), 0.0, 0.0],
                 others: [with(unit(z_axis), 0.0), [0.0; 4], [0.0; 4]],
+                brightness: 1.0,
             },
-        }
+            Self::Everywhere => ShapeRecord::EVERYWHERE,
+            Self::Dome { axes, image } => match domes.add(&light.name, image)? {
+                DomeImage::Black => ShapeRecord {
+                    brightness: 0.0,
+                    ..ShapeRecord::EVERYWHERE
+                },
+                DomeImage::Lit { index, brightness } => ShapeRecord {
+                    kind: DOME,
+                    size: 1.0,
+                    first: [f64::from(index), 0.0, 0.0],
+                    others: axes.map(|axis| with(axis, 0.0)),
+                    brightness,
+                },
+            },
+        })
     }
 }
 
@@ -212,6 +301,15 @@ fn has_equal_scales(matrix: &Affine3) -> bool {
         && [dot(x, y), dot(y, z), dot(z, x)].into_iter().all(is_small)
 }
 
+fn perpendicular_axes(matrix: &Affine3) -> [[f64; 3]; 3] {
+    let x = unit(matrix.x_axis);
+    let along = scaled(x, -dot(matrix.y_axis, x));
+    let y = unit([0, 1, 2].map(|axis| matrix.y_axis[axis] + along[axis]));
+    let z = cross(x, y);
+    let is_mirrored = dot(z, matrix.z_axis) < 0.0;
+    [x, y, scaled(z, if is_mirrored { -1.0 } else { 1.0 })]
+}
+
 fn mean_square_scale(matrix: &Affine3) -> f64 {
     let axes = [matrix.x_axis, matrix.y_axis, matrix.z_axis];
     axes.into_iter().map(|axis| dot(axis, axis)).sum::<f64>() / 3.0
@@ -221,7 +319,12 @@ fn with([x, y, z]: [f64; 3], last: f64) -> [f64; 4] {
     [x, y, z, last]
 }
 
-fn to_record(light: &Light, shape: &SupportedShape, origin: [f64; 3]) -> Result<Record> {
+fn to_record(
+    light: &Light,
+    shape: &SupportedShape<'_>,
+    origin: [f64; 3],
+    domes: &mut DomeTable,
+) -> Result<Record> {
     let fail = |problem: &str| failure(light, problem);
     let matrix = light.transform.matrix();
     let position = [0, 1, 2].map(|axis| matrix.translation[axis] - origin[axis]);
@@ -230,7 +333,8 @@ fn to_record(light: &Light, shape: &SupportedShape, origin: [f64; 3]) -> Result<
         size,
         first: [x, y, z],
         others,
-    } = shape.to_record(matrix.z_axis, position);
+        brightness,
+    } = shape.to_record(light, position, domes)?;
     if !round(size).is_normal() {
         return Err(fail("is too small or too large for single precision"));
     }
@@ -242,11 +346,11 @@ fn to_record(light: &Light, shape: &SupportedShape, origin: [f64; 3]) -> Result<
             "is too large or too far from the camera for single precision",
         ));
     }
-    let SpectrumRecord { coefficients, rgb } = emission(light, size)?;
+    let SpectrumRecord { coefficients, rgb } = emission(light, size, brightness)?;
     Ok([first, second, third, fourth, coefficients, rgb])
 }
 
-fn emission(light: &Light, size: f64) -> Result<SpectrumRecord> {
+fn emission(light: &Light, size: f64, brightness: f32) -> Result<SpectrumRecord> {
     let emission = &light.emission;
     let mut spectrum = SpectrumRecord::emission(emission.color, emission.temperature_kelvin)
         .map_err(|error| {
@@ -262,7 +366,10 @@ fn emission(light: &Light, size: f64) -> Result<SpectrumRecord> {
     let [red, green, blue, _] = &mut spectrum.rgb;
     for value in [red, green, blue, &mut spectrum.coefficients[3]] {
         *value = round(f64::from(*value) * factor);
-        if !value.is_finite() {
+        if brightness == 0.0 {
+            *value = 0.0;
+        }
+        if !(brightness.max(1.0) * value.max(1.0)).is_finite() {
             return Err(failure(light, "is too bright for single precision"));
         }
     }
@@ -289,11 +396,12 @@ fn distant_size(half_angle: f64) -> f64 {
 mod tests {
     use std::f64::consts::{FRAC_PI_2, PI};
 
-    use super::{DISTANT, LightTable, RECTANGLE, SPHERE, check_lights, distant_size};
+    use super::{DISTANT, DOME, LightTable, RECTANGLE, SPHERE, check_lights, distant_size};
     use crate::ErrorKind;
     use crate::math::{Affine3, Rgb, cross, dot, scaled};
-    use crate::render::testing::{at, camera, scene};
-    use crate::scene::{Emission, Light, LightShape, Normalization, Scene, Transform};
+    use crate::render::ColorMode;
+    use crate::render::testing::{at, camera, scene, sky_image};
+    use crate::scene::{Emission, Image, Light, LightShape, Normalization, Scene, Transform};
 
     const ORANGE: Rgb = Rgb {
         r: 0.75,
@@ -336,7 +444,9 @@ mod tests {
     }
 
     fn record(light: Light, origin: [f64; 3]) -> [[f32; 4]; 6] {
-        LightTable::new(&lit([light]), origin).unwrap().records[0]
+        LightTable::new(&lit([light]), origin, ColorMode::Rgb)
+            .unwrap()
+            .records[0]
     }
 
     fn sized(factor: f64, matrix: &Affine3) -> Affine3 {
@@ -408,6 +518,90 @@ mod tests {
             assert_eq!(cone[3], DISTANT);
             assert_eq!(towards, [1.0, 0.0, 0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn new_gives_a_dome_without_an_image_the_whole_sky_at_any_scale() {
+        let stretched = Affine3 {
+            x_axis: [0.0, 6.0, 8.0],
+            ..TURNED
+        };
+        for normalization in [Normalization::None, Normalization::BySize] {
+            let mut dome = light(LightShape::Dome { image: None }, stretched);
+            dome.emission.normalization = normalization;
+            let [cone, .., color] = record(dome, [0.0; 3]);
+            assert_eq!(cone, [1.0, 0.0, 0.0, DISTANT]);
+            assert_eq!(color, [6.0, 4.0, 1.0, -1.0]);
+        }
+    }
+
+    #[test]
+    fn new_makes_the_axes_of_a_dome_perpendicular_and_keeps_the_mirror() {
+        let wide = |it: [f32; 4]| [it[0], it[1], it[2]].map(f64::from);
+        for mirror in [1.0, -1.0] {
+            let matrix = Affine3 {
+                x_axis: [0.0, 3.0 * 0.6001, 3.0 * 0.8],
+                y_axis: [0.0, 3.0 * -0.8, 3.0 * 0.6001],
+                z_axis: [3.0 * mirror, 0.0, 0.0],
+                ..TURNED
+            };
+            let image = sky_image([2, 1], |_, _| ORANGE);
+            let dome = light(LightShape::Dome { image: Some(image) }, matrix);
+            let [index, x, y, z, _, color] = record(dome, [0.0; 3]);
+            assert_eq!(index, [0.0, 0.0, 0.0, DOME]);
+            assert_eq!(color, [6.0, 4.0, 1.0, -1.0]);
+            let axes = [x, y, z].map(wide);
+            for (row, a) in axes.iter().enumerate() {
+                for (column, b) in axes.iter().enumerate() {
+                    let expected = if row == column { 1.0 } else { 0.0 };
+                    assert!((dot(*a, *b) - expected).abs() < 2.0e-7, "{axes:?}");
+                }
+            }
+            assert!(dot(axes[1], TURNED.y_axis) > 0.999);
+            assert_eq!(z[0], if mirror > 0.0 { 1.0 } else { -1.0 });
+        }
+    }
+
+    #[test]
+    fn new_keeps_a_dome_with_a_black_image_black() {
+        let image = sky_image([2, 1], |_, _| Rgb::default());
+        let dome = light(LightShape::Dome { image: Some(image) }, TURNED);
+        let [cone, .., spectrum, color] = record(dome, [0.0; 3]);
+        assert_eq!(cone, [1.0, 0.0, 0.0, DISTANT]);
+        assert_eq!(spectrum[3], 0.0);
+        assert_eq!(color[..3], [0.0; 3]);
+    }
+
+    #[test]
+    fn check_lights_rejects_a_dome_that_is_too_bright_or_has_no_image_file() {
+        let shining = |value: f32, scale: f32| {
+            let image = sky_image([1, 1], |_, _| Rgb {
+                r: value,
+                ..Rgb::default()
+            });
+            let mut dome = light(LightShape::Dome { image: Some(image) }, TURNED);
+            dome.emission.scale = scale;
+            check_lights(&lit([dome]))
+        };
+        shining(1.0e30, 1.0).unwrap();
+        shining(1.0e30, 1.0e-20).unwrap();
+        for (value, scale) in [(1.0e30, 1.0e10), (f32::MAX, 0.0), (1.0e-10, f32::MAX)] {
+            let error = shining(value, scale).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidValue);
+            assert!(error.to_string().contains("is too bright"), "{error}");
+        }
+
+        let image = Image {
+            name: "sky.png".into(),
+            bytes: [1, 2, 3].into(),
+        };
+        let dome = light(LightShape::Dome { image: Some(image) }, TURNED);
+        let error = check_lights(&lit([dome])).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidImage);
+        assert_eq!(
+            error.to_string(),
+            r#"cannot read the image of a dome light: the image "sky.png" of the light "lamp" is neither an OpenEXR nor a Radiance HDR file"#
+        );
     }
 
     #[test]
@@ -494,7 +688,15 @@ mod tests {
             light(sphere.clone(), stretched),
             light(sphere.clone(), sheared),
             light(sphere, TURNED),
-            light(LightShape::Dome { image: None }, TURNED),
+            light(
+                LightShape::Dome {
+                    image: Some(Image {
+                        name: "sky.exr".into(),
+                        bytes: [].into(),
+                    }),
+                },
+                stretched,
+            ),
         ]);
         let error = check_lights(&scene).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedLight);
@@ -503,7 +705,7 @@ mod tests {
             r#"cannot translate the lights of the scene: the renderer does not support a part of them
   light "lamp": the transform makes the sphere an ellipsoid
   light "lamp": the transform makes the sphere an ellipsoid
-  light "lamp": a dome light is not supported"#
+  light "lamp": the transform stretches the image of the dome"#
         );
     }
 
@@ -546,8 +748,8 @@ mod tests {
 
         let far = lit([light(RECT, at([3.0e38, 0.0, 0.0]))]);
         check_lights(&far).unwrap();
-        LightTable::new(&far, [3.0e38, 0.0, 0.0]).unwrap();
-        let error = LightTable::new(&far, [-3.0e38, 0.0, 0.0]).unwrap_err();
+        LightTable::new(&far, [3.0e38, 0.0, 0.0], ColorMode::Rgb).unwrap();
+        let error = LightTable::new(&far, [-3.0e38, 0.0, 0.0], ColorMode::Rgb).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidValue);
         assert!(
             error.to_string().contains("too far from the camera"),

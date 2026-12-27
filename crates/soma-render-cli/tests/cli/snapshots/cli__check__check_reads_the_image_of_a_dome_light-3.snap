@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: "check(directory.path(), &scene, \"\", &[])"
+---
+status: 1
+--- stdout
+the scene can be read
+the renderer supports the materials of all visible instances
+--- stderr
+error: cannot read the image of a dome light: the image "/nodes/sky.hdr" of the light "/Sky" has 99999 by 1 pixels, and the renderer takes at most 16384 by 8192
+--- end

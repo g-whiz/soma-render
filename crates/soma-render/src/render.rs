@@ -26,6 +26,7 @@ mod channel_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
+mod dome;
 mod grid;
 mod identifier;
 mod light;
@@ -133,6 +134,7 @@ pub(crate) fn shader_constants() -> String {
         spectrum::shader_constants(),
         albedo::shader_constants(),
         light::shader_constants(),
+        dome::shader_constants(),
         path::shader_constants(),
     ]
     .concat()
@@ -312,8 +314,8 @@ impl<'gpu> Render<'gpu> {
     ///   precision, or when a material that the path tracer uses has a value
     ///   outside its range, such as a reflectance above 1.
     /// - [`ErrorKind::OutOfGpuMemory`] when the GPU does not provide the
-    ///   memory. The text of the error says how much the scene and the image
-    ///   need.
+    ///   memory. The text of the error says how much the scene, the images of its
+    ///   dome lights, and the rendered image need.
     /// - [`ErrorKind::GpuFailure`] when the GPU fails in another way.
     pub fn new(
         context: &'gpu GpuContext,
@@ -340,6 +342,7 @@ impl<'gpu> Render<'gpu> {
             Some(Plan::Paths(_, lights)) if lights.is_empty() && !materials.emits_light => {
                 vec![Warning::NoLight]
             }
+            Some(Plan::Paths(_, lights)) => lights.warnings(),
             _ => Vec::new(),
         };
         let load = |kernel: &KernelSource| context.load_kernel(kernel, nodes.texture());
@@ -359,9 +362,10 @@ impl<'gpu> Render<'gpu> {
             device: context.device(),
             film: target.film,
             demand: Demand {
-                geometry_bytes: geometry.byte_count(&materials)
+                geometry: geometry.byte_count(&materials)
                     + source.as_ref().map_or(0, Plan::geometry_bytes),
-                film_bytes: layer_total
+                domes: source.as_ref().map_or(0, Plan::dome_bytes),
+                film: layer_total
                     + source
                         .as_ref()
                         .map_or(0, |plan| plan.film_bytes(pixel_count, has_moments)),
@@ -649,7 +653,8 @@ impl Plan {
                 })
             })),
             Kernel::PathTracing(settings) => {
-                let lights = LightTable::new(scene, camera.transform.matrix().translation)?;
+                let lights =
+                    LightTable::new(scene, camera.transform.matrix().translation, settings.color)?;
                 Ok(Some(Self::Paths(settings, lights)))
             }
         }
@@ -659,6 +664,13 @@ impl Plan {
         match self {
             Self::View(_) => 0,
             Self::Paths(_, lights) => lights.byte_count() + SpecularAlbedo::BYTES,
+        }
+    }
+
+    fn dome_bytes(&self) -> u64 {
+        match self {
+            Self::View(_) => 0,
+            Self::Paths(_, lights) => lights.dome_byte_count(),
         }
     }
 

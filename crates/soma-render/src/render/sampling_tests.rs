@@ -150,6 +150,7 @@ fn check_counts_rejects_a_small_difference_of_two_distributions() {
 }
 
 mod gpu {
+    use std::f64::consts::PI;
 
     use slango::{Buffer, Module};
 
@@ -158,7 +159,8 @@ mod gpu {
     use crate::gpu::kernel::KernelSource;
     use crate::math::{Affine3, Rgb, dot};
     use crate::render::light::{LightBuffers, LightTable};
-    use crate::render::testing::{camera, context, memory, scene};
+    use crate::render::material::grey;
+    use crate::render::testing::{SkyReference, camera, context, memory, scene, sky_image};
     use crate::render::{ColorMode, WavelengthCount};
     use crate::scene::{Emission, Light, LightShape, Normalization, Transform};
 
@@ -197,7 +199,7 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
     uint4 others = randomBits(index, 0, 0, 1);
     SceneColor.Domain domain = SceneColor.sampleDomain(unitNumbers(others).x);
 
-    LightSample<SceneColor> sample = sampler.sample(inputs.light, position, random, domain);
+    LightSample sample = sampler.sample(inputs.light, position, random);
     LightHit hit = sampler.intersect(inputs.light, position, sample.incoming);
     outputs.samples[index] = float4(sample.incoming, sample.pdf);
     outputs.checks[index] = float4(
@@ -205,7 +207,8 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
         hit.isFound ? hit.distance : -1.0,
         sampler.pdf(inputs.light, position, sample.incoming),
         sample.isDelta ? 1.0 : 0.0);
-    float3 value = SceneColor.toWorkingRgb(sample.value, domain);
+    SceneColor emission = sampler.emission(inputs.light, sample.incoming, domain);
+    float3 value = sample.pdf > 0.0 ? SceneColor.toWorkingRgb(emission, domain) : 0.0;
     outputs.values[index] = float4(value, float(sampler.choose(position, others.y)));
     outputs.densities[index] =
         sampler.pdf(inputs.light, position, inputs.directions[index].xyz);
@@ -256,14 +259,22 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
         }
     }
 
-    fn upload(context: &GpuContext, shapes: &[LightShape]) -> LightBuffers {
+    fn upload(context: &GpuContext, shapes: &[LightShape], color: ColorMode) -> LightBuffers {
+        upload_lights(context, shapes.iter().cloned().map(light), color)
+    }
+
+    fn upload_lights(
+        context: &GpuContext,
+        lights: impl IntoIterator<Item = Light>,
+        color: ColorMode,
+    ) -> LightBuffers {
         let (mut scene, _) = scene(&[], camera());
         let mut edit = scene.edit();
-        for shape in shapes {
-            edit.add_light(light(shape.clone())).unwrap();
+        for light in lights {
+            edit.add_light(light).unwrap();
         }
         edit.commit().unwrap();
-        let table = LightTable::new(&scene, [0.0; 3]).unwrap();
+        let table = LightTable::new(&scene, [0.0; 3], color).unwrap();
         table.upload(&memory(context)).unwrap()
     }
 
@@ -430,7 +441,7 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
                 .load_kernel(&in_color(&LIGHTS, color), None)
                 .unwrap();
             for (name, (shape, (position, cone))) in &cases {
-                let lights = upload(&context, std::slice::from_ref(shape));
+                let lights = upload(&context, std::slice::from_ref(shape), color);
                 let directions = cone.directions();
                 let probe = (0, *position);
                 let found = run(
@@ -473,6 +484,207 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
         }
     }
 
+    fn local(direction: [f64; 3]) -> [f64; 3] {
+        [MATRIX.x_axis, MATRIX.y_axis, MATRIX.z_axis].map(|axis| dot(direction, axis))
+    }
+
+    type Sky = Box<dyn Fn(usize, usize) -> Rgb + Sync>;
+
+    fn skies() -> [(&'static str, [usize; 2], Sky); 9] {
+        let bright = |places: &'static [[usize; 2]], sky: f32| -> Sky {
+            Box::new(move |column, row| {
+                grey(if places.contains(&[column, row]) {
+                    1000.0
+                } else {
+                    sky
+                })
+            })
+        };
+        [
+            ("one bright texel", [16, 8], bright(&[[5, 2]], 0.0)),
+            ("a bright texel in a sky", [16, 8], bright(&[[5, 2]], 1.0)),
+            ("the top", [16, 8], bright(&[[3, 0]], 0.0)),
+            ("the bottom", [16, 8], bright(&[[12, 7]], 0.0)),
+            ("the left edge", [16, 8], bright(&[[0, 4]], 0.0)),
+            ("the right edge", [16, 8], bright(&[[15, 3]], 0.0)),
+            (
+                "odd sizes",
+                [7, 5],
+                Box::new(|column, row| grey(crate::render::grid::round(count(3 + column + row)))),
+            ),
+            ("one texel", [1, 1], bright(&[], 1.0)),
+            (
+                "colours",
+                [32, 16],
+                Box::new(|column, row| Rgb {
+                    r: crate::render::grid::round(count(column)),
+                    g: crate::render::grid::round(count(row)),
+                    b: crate::render::grid::round(count(column * row % 7)),
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn gpu_dome_samples_follow_the_image() {
+        let context = context();
+        let two_rows = (PI / 8.0).sin().powi(2);
+        for color in colors() {
+            let module = context
+                .load_kernel(&in_color(&LIGHTS, color), None)
+                .unwrap();
+            for (name, size, texel) in &skies() {
+                let cone = match *name {
+                    "the top" => Cone::new(MATRIX.y_axis, two_rows),
+                    "the bottom" => Cone::new(scaled(MATRIX.y_axis, -1.0), two_rows),
+                    _ => Cone::new(MATRIX.y_axis, 1.0),
+                };
+                let directions = cone.directions();
+                let sky = SkyReference {
+                    size: *size,
+                    color: texel,
+                };
+                let image = Some(sky.image());
+                let other = Some(sky_image([3, 7], |column, _| {
+                    grey(if column == 1 { 5.0 } else { 0.0 })
+                }));
+                let shapes = [other, image].map(|image| LightShape::Dome { image });
+                let lights = upload(&context, &shapes, color);
+                let probe = (1, at(1.0, 2.0, 3.0));
+                let found = run(
+                    &context,
+                    &module,
+                    "sampleLight",
+                    &lights,
+                    probe,
+                    &directions,
+                );
+                let name = format!("{name}, {color:?}");
+
+                let mut beside_an_edge = 0;
+                let mut radiance = [0.0; 3];
+                for ((sample, check), value) in
+                    found.samples.iter().zip(&found.checks).zip(&found.values)
+                {
+                    let [distance, met_distance, density, is_delta] = *check;
+                    assert_eq!(
+                        [distance, met_distance, is_delta],
+                        [f32::MAX, f32::MAX, 0.0]
+                    );
+                    assert!(sample[3] > 0.0);
+                    if (density / sample[3] - 1.0).abs() > 1.0e-6 {
+                        beside_an_edge += 1;
+                    }
+                    let towards = local(direction(sample));
+                    let expected = sky.at(towards);
+                    let across = towards[0].hypot(towards[2]);
+                    let azimuth_error = 4.0 * ROUNDING / across.max(ROUNDING);
+                    for axis in [0, 1, 2] {
+                        let value = f64::from(value[axis]);
+                        radiance[axis] += value / f64::from(sample[3]) / count(COUNT);
+                        let expected = RADIANCE[axis] * expected[axis];
+                        assert!(
+                            color != ColorMode::Rgb
+                                || (value - expected).abs()
+                                    < (1.0e-5 + count(size[0]) * azimuth_error)
+                                        * (expected + 6000.0),
+                            "{name}: {value} for {expected}"
+                        );
+                    }
+                }
+                println!("{name}: {beside_an_edge} samples beside an edge");
+                assert!(beside_an_edge < 50, "{name}");
+
+                let sampled: Vec<_> = found.samples.iter().map(direction).collect();
+                check_density(&name, &cone, &sampled, &found.densities);
+                let is_grey = !name.starts_with("colours");
+                if color == ColorMode::Rgb || is_grey {
+                    let expected = sky.integral(|_| 1.0);
+                    for axis in [0, 1, 2] {
+                        let expected = RADIANCE[axis] * expected[axis];
+                        let error = (radiance[axis] - expected).abs();
+                        println!("{name}: {} for {expected}", radiance[axis]);
+                        assert!(error < 0.01 * expected.max(1.0), "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_dome_samples_reach_the_poles_of_a_tall_image() {
+        const ROWS: usize = 8192;
+        let context = context();
+        let module = context
+            .load_kernel(&in_color(&LIGHTS, ColorMode::Rgb), None)
+            .unwrap();
+        let towards = Cone::new([0.0, 0.0, 1.0], 1.0).directions();
+        for (bright, pole) in [(0, 1.0), (ROWS - 1, -1.0)] {
+            let image = sky_image([1, ROWS], |_, row| {
+                grey(if row == bright { 1.0 } else { 0.0 })
+            });
+            let dome = LightShape::Dome { image: Some(image) };
+            let lights = upload(&context, &[dome], ColorMode::Rgb);
+            let probe = (0, [0.0; 3]);
+            let found = run(&context, &module, "sampleLight", &lights, probe, &towards);
+            let height = PI / count(ROWS);
+            let mut inner = 0;
+            let mut beside_an_edge = 0;
+            for (sample, check) in found.samples.iter().zip(&found.checks) {
+                let direction = local(direction(sample));
+                let across = direction[0].hypot(direction[2]);
+                let angle = across.atan2(pole * direction[1]) / height;
+                assert!(angle < 2.0 + 2.0e-3, "{pole}: {angle} rows from the pole");
+                if angle < 1.0 {
+                    inner += 1;
+                }
+                if (check[2] / sample[3] - 1.0).abs() > 1.0e-6 {
+                    beside_an_edge += 1;
+                }
+            }
+            let [near, far] = [7.0 / 8.0, 3.0 / 8.0];
+            let expected = near / (near + far) * count(COUNT);
+            println!("{pole}: {inner} near the pole for {expected}, {beside_an_edge} at an edge");
+            assert!((f64::from(inner) - expected).abs() < 0.01 * expected);
+            assert!(beside_an_edge < COUNT / 500);
+        }
+    }
+
+    #[test]
+    fn gpu_dome_has_a_density_exactly_at_its_poles() {
+        const TOLERANCE: f64 = 1.0e-6;
+        let context = context();
+        let module = context
+            .load_kernel(&in_color(&LIGHTS, ColorMode::Rgb), None)
+            .unwrap();
+        let image = sky_image([4, 2], |column, _| {
+            grey(if column == 2 { 1.0 } else { 0.0 })
+        });
+        let dome = Light {
+            transform: Transform::new(Affine3::IDENTITY).unwrap(),
+            ..light(LightShape::Dome { image: Some(image) })
+        };
+        let lights = upload_lights(&context, [dome], ColorMode::Rgb);
+        let mut directions = vec![[0.0, 1.0, 0.0, 0.0]; COUNT];
+        directions[COUNT / 2..].fill([0.0, -1.0, 0.0, 0.0]);
+        let probe = (0, [0.0; 3]);
+        let found = run(
+            &context,
+            &module,
+            "sampleLight",
+            &lights,
+            probe,
+            &directions,
+        );
+        let [share_of_row, share_of_column] = [0.5, 0.75];
+        let solid_angle = 2.0 * PI / 4.0;
+        let expected = share_of_row * share_of_column / solid_angle;
+        for density in found.densities {
+            let error = (f64::from(density) / expected - 1.0).abs();
+            assert!(error < TOLERANCE, "{density} for {expected}");
+        }
+    }
+
     #[test]
     fn gpu_light_that_does_not_reach_a_point_has_the_density_zero() {
         let context = context();
@@ -489,7 +701,7 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
                 .load_kernel(&in_color(&LIGHTS, color), None)
                 .unwrap();
             for (name, shape, position) in &cases {
-                let lights = upload(&context, std::slice::from_ref(shape));
+                let lights = upload(&context, std::slice::from_ref(shape), color);
                 let probe = (0, *position);
                 let found = run(
                     &context,
@@ -510,9 +722,13 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
     #[test]
     fn gpu_light_of_one_direction_gives_its_irradiance() {
         let context = context();
-        let lights = upload(&context, &[LightShape::Distant { angle_degrees: 0.0 }]);
         let directions = Cone::new([0.0, 0.0, 1.0], 1.0).directions();
         for color in colors() {
+            let lights = upload(
+                &context,
+                &[LightShape::Distant { angle_degrees: 0.0 }],
+                color,
+            );
             let module = context
                 .load_kernel(&in_color(&LIGHTS, color), None)
                 .unwrap();
@@ -542,7 +758,7 @@ void chooseEnds(uint3 thread : SV_DispatchThreadID)
             .unwrap();
         let directions = Cone::new([0.0, 0.0, 1.0], 1.0).directions();
         for size in [1, 3, 256, 1024] {
-            let lights = upload(&context, &vec![RECT; size]);
+            let lights = upload(&context, &vec![RECT; size], ColorMode::Rgb);
             let probe = (0, at(0.0, 0.0, -1.0));
             let found = run(
                 &context,

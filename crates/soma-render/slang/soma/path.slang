@@ -175,7 +175,7 @@ SceneColor lightOnRay(
                 * sampler.pdf(index, ray.origin, ray.direction)
             : 0.0;
         float weight = 1.0 / ratio.plus(lightRatio.scaled(density)).mean();
-        light = light.plus(sampler.emission(index, domain).scaled(weight));
+        light = light.plus(sampler.emission(index, ray.direction, domain).scaled(weight));
     }
     return light;
 }
@@ -249,8 +249,8 @@ void sampleLight(
 {
     UniformLights<SceneColor> sampler = { lights };
     uint light = sampler.choose(vertex.start, settings.bits(pixel, PathDimension.LightChoice).x);
-    LightSample<SceneColor> sample =
-        sampler.sample(light, vertex.start, settings.bits(pixel, PathDimension.Light), domain);
+    LightSample sample =
+        sampler.sample(light, vertex.start, settings.bits(pixel, PathDimension.Light));
     float density = sampler.choicePdf(light, vertex.start) * sample.pdf;
     float3 incoming = toLocal(vertex.normal, sample.incoming);
     if (!(density > 0.0) || !vertex.isScattered(incoming, sample.incoming))
@@ -264,7 +264,7 @@ void sampleLight(
     }
     SceneColor arriving = SceneColor.load(path.throughput, slot)
         .times(bsdf.evaluate(incoming))
-        .times(sample.value)
+        .times(sampler.emission(light, sample.incoming, domain))
         .scaled(1.0 / (density * ratio.mean()));
     if (arriving.largest() == 0.0)
         return;

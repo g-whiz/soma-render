@@ -17,3 +17,7 @@ const _: () = assert!(usize::BITS >= u32::BITS);
 pub(crate) fn to_index(value: u32) -> usize {
     usize::try_from(value).expect("internal error: a usize holds every u32")
 }
+
+pub(crate) fn to_u64(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}

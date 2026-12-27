@@ -33,8 +33,9 @@ pub(super) struct Memory<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Demand {
-    pub(super) geometry_bytes: u64,
-    pub(super) film_bytes: u64,
+    pub(super) geometry: u64,
+    pub(super) domes: u64,
+    pub(super) film: u64,
 }
 
 impl Memory<'_> {
@@ -96,12 +97,13 @@ fn classify(
     demand: Demand,
 ) -> (ErrorKind, String) {
     let Demand {
-        geometry_bytes,
-        film_bytes,
+        geometry,
+        domes,
+        film,
     } = demand;
     if refusal.is_some_and(|(kind, operation)| is_lack_of_memory(kind, operation)) {
         let detail = format!(
-            "the geometry needs {geometry_bytes} bytes and its acceleration structures, and the film needs {film_bytes} bytes"
+            "the geometry needs {geometry} bytes and its acceleration structures, the images of the dome lights need {domes} bytes, and the film needs {film} bytes"
         );
         (ErrorKind::OutOfGpuMemory, detail)
     } else if kind == slango::ErrorKind::InvalidArgument {
@@ -884,10 +886,11 @@ mod tests {
     #[test]
     fn classify_names_what_the_scene_needs_only_when_memory_is_lacking() {
         const DEMAND: Demand = Demand {
-            geometry_bytes: 12,
-            film_bytes: 34,
+            geometry: 12,
+            domes: 56,
+            film: 34,
         };
-        const LACKING: &str = "the geometry needs 12 bytes and its acceleration structures, and the film needs 34 bytes";
+        const LACKING: &str = "the geometry needs 12 bytes and its acceleration structures, the images of the dome lights need 56 bytes, and the film needs 34 bytes";
         const OVERSIZED: &str = "the image is too large";
 
         let refused = Some((Rhi::Failed, Operation::CreateBuffer));

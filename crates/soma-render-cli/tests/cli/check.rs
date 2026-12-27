@@ -51,6 +51,13 @@ fn check(directory: &Path, scene: &str, node: &str, more: &[&str]) -> String {
         .replace(directory.to_str().unwrap(), "/nodes")
 }
 
+const EGG: &str = r#"def SphereLight "Egg"
+{
+    float3 xformOp:scale = (1, 2, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+}
+"#;
+
 #[test]
 fn check_help_lists_the_options() {
     insta::assert_snapshot!(transcript(&soma(&["check", "--help"]).output().unwrap()));
@@ -194,7 +201,22 @@ fn check_reports_that_standard_output_is_full() {
 #[test]
 fn check_reports_a_light_that_the_renderer_does_not_support() {
     let directory = tempfile::tempdir().unwrap();
-    let scene = format!("{SCENE}def DomeLight \"Sky\"\n{{\n}}\n");
+    let scene = format!("{SCENE}{EGG}");
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
+}
+
+#[test]
+fn check_reads_the_image_of_a_dome_light() {
+    let directory = tempfile::tempdir().unwrap();
+    let dome = "def DomeLight \"Sky\"\n{\n    asset inputs:texture:file = @./sky.hdr@\n}\n";
+    let scene = format!("{SCENE}{dome}");
+    let sky = directory.path().join("sky.hdr");
+    std::fs::write(&sky, b"#?RADIANCE\n\n-Y 1 +X 1\n\x80\x80\x80\x81").unwrap();
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
+    let exposed = b"#?RADIANCE\nEXPOSURE=0.5\n\n-Y 1 +X 1\n\x80\x80\x80\x81";
+    std::fs::write(&sky, exposed).unwrap();
+    insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
+    std::fs::write(&sky, b"#?RADIANCE\n\n-Y 1 +X 99999\n").unwrap();
     insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));
 }
 
@@ -263,7 +285,7 @@ fn check_applies_the_rules_of_the_kernel() {
         "        token outputs:out\n",
         "        color3f inputs:specular_color = (1.2, 1.2, 1.2)\n        token outputs:out\n",
     );
-    let scene = format!("{bright}def DomeLight \"Sky\"\n{{\n}}\n");
+    let scene = format!("{bright}{EGG}");
     assert_ne!(bright, SCENE);
     insta::assert_snapshot!(check(directory.path(), &scene, "", &["--kernel", "debug"]));
     insta::assert_snapshot!(check(directory.path(), &scene, "", &[]));

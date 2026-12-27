@@ -47,6 +47,9 @@ pub enum ErrorKind {
     UnsupportedMaterial,
     /// A light has a shape that the renderer does not support.
     UnsupportedLight,
+    /// The image of a light is damaged, too large, or in a format that the
+    /// renderer does not read.
+    InvalidImage,
     /// The renderer cannot write its Slang files to a temporary directory.
     TemporaryFiles,
     /// The path, the type name, or the code of a Slang file from a user is

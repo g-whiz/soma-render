@@ -60,7 +60,8 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `render::camera` | private | The film of the camera in the space of COR-15 |
 | `render::upload` | private | Scene data on the GPU, and the allocation errors of COR-11 |
 | `render::material` | private | Translating a `MaterialGraph` |
-| `render::light` | private | Light records, size factors, and the dome image |
+| `render::light` | private | Light records and size factors |
+| `render::dome` | private | The images of the dome lights. The module `decode` reads an image file, `radiance` reads the pixels of a Radiance HDR file, and `distribution` computes the cumulative sums of COR-53 |
 | `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, the records of COR-32, and the constants of the film, also as Slang source (COR-2) |
 | `render::albedo` | private | The tables of COR-74 with their upload, and their constants for the shaders (COR-2) |
 | `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
@@ -90,7 +91,7 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `film.slang` | `Film`, the check of each sample (COR-56), and the compensated sums of COR-19 |
 | `debug.slang`, `path.slang` | The two kernels |
 
-These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, `render::light`, `render::path`, and `render::albedo`. Examples are the D65 table, the terms of the colour matching functions, the matrix of COR-30, the illuminant codes of COR-32, the codes of the light shapes, the sizes of the albedo tables, and the smallest microfacet width. Each value therefore has one definition, in Rust.
+These files import one more, `constants.slang`, which is not in the source tree. `ShaderFiles` (COR-6) writes it from the values of `render::spectrum`, `render::light`, `render::dome`, `render::path`, and `render::albedo`. Examples are the D65 table, the terms of the colour matching functions, the matrix of COR-30, the illuminant codes of COR-32, the codes of the light shapes, the sizes of the albedo tables, and the smallest microfacet width. Each value therefore has one definition, in Rust.
 
 COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
 
@@ -98,14 +99,12 @@ COR-3. The renderer and the command-line tool have these dependencies. Their ver
 | --- | --- | --- |
 | `slango`, `slang-compiler`, `slang-rhi` 1.0 | `slango` for the GPU, `slang-compiler` for checking node files without a GPU, and `slang-rhi` for the kind of each adapter (COR-4) and for recognizing a failed allocation (COR-11) | MIT OR Apache-2.0, and Apache-2.0 WITH LLVM-exception for the `-sys` crates and `slang-src` |
 | `exr`, without its default features | EXR files, for output and dome images | BSD-3-Clause |
-| `image`, with the feature `png` only | PNG files, for output | MIT OR Apache-2.0 |
+| `image`, with the features `png` and `hdr` only | Writing PNG files, and reading the header of Radiance HDR files, whose pixels `render::dome` reads itself (COR-49) | MIT OR Apache-2.0 |
 | `tempfile` | The directory of the Slang files, and the temporary files of COR-64 | MIT OR Apache-2.0 |
 | `clap` | The command-line tool only | MIT OR Apache-2.0 |
 | `signal-hook`, with the feature `iterator` only | The signals of COR-66, in the command-line tool on Unix only | MIT OR Apache-2.0 |
 
 `slango` is used with `default-features = false` and the feature `rhi`. Its default feature is `wgpu`, and the two exclude each other.
-
-The feature `hdr` of `image`, which reads Radiance HDR files, is enabled only together with the code that reads the dome image (COR-49).
 
 ## 4. GPU Context
 
@@ -237,9 +236,9 @@ COR-11. The renderer allocates every buffer of a render before the first pass. A
 
 The renderer therefore returns `OutOfGpuMemory` for `Failed` when the operation was creating a buffer or an acceleration structure, and for `OutOfMemory` after any operation.
 
-The text of the error gives the bytes of the geometry buffers, of the film, and of the dome image, so that a user knows what to reduce (PRP-6). It names the acceleration structures without a size, because their sizes are not available.
+The text of the error gives the bytes of the geometry buffers, of the dome images, and of the film, so that a user knows what to reduce (PRP-6). It names the acceleration structures without a size, because their sizes are not available.
 
-A buffer above the largest size that `slango` accepts for the device gives `SceneTooLarge` for the geometry and `InvalidRenderTarget` for the film. The renderer creates these buffers before it builds the acceleration structures, because a scene with a buffer above that size could otherwise use up the memory first and give `OutOfGpuMemory`.
+A buffer above the largest size that `slango` accepts for the device gives `SceneTooLarge` for the geometry and the dome images, and `InvalidRenderTarget` for the film. The renderer creates these buffers before it builds the acceleration structures, because a scene with a buffer above that size could otherwise use up the memory first and give `OutOfGpuMemory`.
 
 `slango` has no query for free memory, so the renderer cannot predict the failure. The driver can also place buffers in system memory, in which case the render is slow and gives no error.
 
@@ -265,9 +264,15 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
 | `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
 | `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 10 elements, and the last four hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
-| `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
 
-Only the path tracer binds the lights and the tables of COR-74, so each of the two has a block of its own. `LightTable` holds the number of lights and the buffer `records`, which has six `[f32; 4]` elements for the shape, position, orientation, and emission of each light.
+Only the path tracer binds the lights and the tables of COR-74, so each of the two has a block of its own. `LightTable` holds the number of lights and these buffers:
+
+| Buffer | Element | Contents |
+| --- | --- | --- |
+| `records` | `[f32; 4]` | Six elements for the shape, position, orientation, and emission of each light. The record of a dome light with an image holds the index of that image in `domes` |
+| `domes` | `[u32; 4]` | The offsets of each dome image in `domeTexels` and `domeRows`, and its width and height. The offset in `domeColumns` is that in `domeTexels` |
+| `domeTexels` | `[f32; 4]` | The pixels of the dome images (COR-51) |
+| `domeRows`, `domeColumns` | `u32` | The cumulative sums of COR-53 |
 
 `SpecularAlbedo` holds the first table of COR-74 in the buffer `directional` and the second in `diffuseIntegral`, both with elements of `f32`.
 
@@ -424,13 +429,14 @@ impl CancelToken {
 
 #[non_exhaustive]
 pub enum Warning {
+    IgnoredExposure { image: Arc<str>, exposure: f32 },
     NegativeDomeValues { count: u64 },
     InvalidSamples { count: u64 },
     NoLight,
 }
 ```
 
-`Warning` reports a problem that does not stop the render, and its `Display` text is what the tool prints. COR-49 and COR-56 give the conditions of the first two.
+`Warning` reports a problem that does not stop the render, and its `Display` text is what the tool prints. COR-49 gives the conditions of the first two, and COR-56 that of `InvalidSamples`.
 
 `NoLight` means that the path tracer renders a scene that has no light and no visible instance with an emissive material, so the image is black. It is known before the first pass. A light with a brightness of 0 still counts as a light.
 
@@ -688,11 +694,10 @@ public struct BsdfSample<C : IColor>
     bool isDelta;
     bool isDispersive;
 }
-public struct LightSample<C : IColor>
+public struct LightSample
 {
     float3 incoming;
     float distance;
-    C value;
     float pdf;
     bool isDelta;
 }
@@ -700,8 +705,9 @@ public interface ILightSampler<C : IColor>
 {
     uint choose(float3 position, uint random);
     float choicePdf(uint light, float3 position);
-    LightSample<C> sample(uint light, float3 position, uint4 random, C.Domain domain);
+    LightSample sample(uint light, float3 position, uint4 random);
     float pdf(uint light, float3 position, float3 direction);
+    C emission(uint light, float3 direction, C.Domain domain);
 }
 ```
 
@@ -713,7 +719,9 @@ The two methods of `ITracer` whose names end in `AfterLeaving` are for rays that
 
 The directions of `IBsdf` are in the frame of the shading normal, which is the +Z axis there. `IBsdf.pdf` returns one density for each wavelength, as COR-29 needs. `evaluate` includes the cosine at the surface. A rejected BSDF sample has the density zero. The path ends there without a division by that density, and the sample does not count as invalid.
 
-`choose` selects a light, and `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. `LightSample::value` is the radiance that arrives. For a light of a single direction, `isDelta` is set, `value` is the irradiance instead, and `pdf` is 1. For a distant light and a dome light, `distance` is the largest finite `f32`.
+`choose` selects a light, and `choicePdf` returns the probability of that selection. `sample` then samples a point or a direction on the light, and `pdf` returns the density of that second step alone, in solid angle. For a distant light and a dome light, `distance` is the largest finite `f32`.
+
+`emission` returns the radiance that arrives from a direction, and does not test whether the light covers that direction. For a light of a single direction, `isDelta` is set, `emission` returns the irradiance instead, and the density of the sample is 1. After sampling a light, `shade` calls `emission` only for a direction above the surface, so it evaluates no dome image for the others.
 
 Every sampler of `M1` has an exact density, so the interfaces have no state for "no exact pdf" (PRP-15). The change that adds the first estimator without an exact density adds that state.
 
@@ -946,7 +954,7 @@ For a distant light with the half angle $\theta$, UsdLux gives the factor $\pi \
 
 A sphere light whose transform makes it an ellipsoid gives an `UnsupportedLight` error. The squared lengths of the transformed axes can differ from their mean by at most $10^{-4}$ of that mean, and the same limit holds for the dot product of two axes. A rotation written with four decimals is within the limit.
 
-A sphere light emits outward only. For a point inside it, `sample` returns the value and the density zero, and a ray that starts there collects nothing from it.
+A sphere light emits outward only. For a point inside it, `sample` returns the density zero, and a ray that starts there collects nothing from it.
 
 A rectangle emits on the side to which $M^{-T} (0, 0, -1)$ points. This is the side of the local -Z axis under a mirrored transform too, for the reason in COR-16. For a point behind the rectangle or in its plane, `sample` returns the density zero. The world-space area is $|M_x \times M_y| \, w \, h$ for the first two columns of $M$, the width $w$, and the height $h$.
 
@@ -954,7 +962,9 @@ Lights are visible to every ray, and they neither block nor scatter light. A ray
 
 `intersect` tests every light for each ray, so the cost grows with the number of lights, and more than 1,024 lights give `SceneTooLarge`. `M5` covers many lights.
 
-A light whose size, position, or emission does not fit in `f32` gives an `InvalidValue` error that names the light. `check_lights` finds the errors of the lights without a GPU. It has no camera, and the positions on the GPU are relative to the camera (COR-15), so only `Render::new` finds a light that is too far from it.
+A light whose size, position, or emission does not fit in `f32` gives an `InvalidValue` error that names the light. The same error occurs when twice the largest value of a dome image, or its product with the emission of the light, is not finite in `f32`.
+
+`check_lights` finds the errors of the lights without a GPU, and returns the warnings of COR-49. It has no camera, and the positions on the GPU are relative to the camera (COR-15), so only `Render::new` finds a light that is too far from it.
 
 COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. `choose` multiplies the upper 22 bits of a random number by the number of lights, and with the limit of COR-45 the product fits in 32 bits.
 
@@ -984,18 +994,40 @@ For a direction $d$ in the local space of the light, the position in the image, 
 
 $$u = \frac{1}{2} - \frac{\mathrm{atan2}(d_x, d_z)}{2 \pi}, \quad v = \frac{\mathrm{atan2}\left(\sqrt{d_x^2 + d_z^2}, d_y\right)}{\pi}$$
 
-The arc cosine of $d_y$ is the same angle, but near the poles its rounding error in `f32` can exceed the height of a texel.
+The arc cosine of $d_y$ is the same angle, but near the poles its rounding error in `f32` can exceed the height of a texel. At a pole, where $d_x$ and $d_z$ are both 0, the shader uses the longitude 0, because `atan2(0, 0)` is undefined in SPIR-V.
 
-The linear part of the transform has to be a rotation or a reflection with a uniform scale. Any other gives `UnsupportedLight`, because it would change the solid angle of each pixel. The reader includes the up axis of the stage in the transform, so it needs no code here.
+The linear part of the transform of a dome with an image has to be a rotation or a reflection with a uniform scale, within the limit of COR-45. Any other transform gives `UnsupportedLight`, because it would change the solid angle of each pixel. The renderer makes the axes perpendicular in `f64` before the upload, because the limit accepts axes that are slightly off.
 
-COR-49. The renderer reads the image from the bytes of `Image`, as OpenEXR or Radiance HDR, which it recognizes by the first bytes. These rules apply:
+A dome without an image emits one colour in every direction, so it can have any transform. The renderer treats it as a distant light of 360 degrees, but keeps the size factor 1 of a dome.
 
-- The size comes from the header, and an image above 16,384 by 8,192 pixels is an `InvalidImage` error before any pixel is decoded.
-- A pixel that is not finite is an `InvalidImage` error that gives the count and the first position. The integral of such an image has no value.
-- A negative component becomes 0, and a `Warning` gives the count, because filtering often leaves small negative values in such images.
-- The values are linear Rec. 709. An EXR file that declares other primaries, or has no channels `R`, `G`, and `B`, is an `InvalidImage` error.
+The reader includes the up axis of the stage in the transform, so it needs no code here.
 
-COR-50. `slango` 1.0.0 has no floating-point textures, so `domeTexels` is a storage buffer with one `[f32; 4]` for each pixel, and the shader filters it bilinearly. The filter wraps horizontally and clamps at the top and bottom. The largest allowed image needs 2 GiB, and its distribution another 0.5 GiB. Only `light.slang` reads the buffer, so a float texture can replace it later.
+COR-49. The renderer reads the image from the bytes of `Image`, as OpenEXR or Radiance HDR, which it recognizes by the first bytes. A Radiance file starts with `#?RADIANCE` or `#?RGBE`. A file of another format, a file that cannot be decoded, and a file that breaks a rule below give an `InvalidImage` error. These rules apply to both formats:
+
+- An image has at least one pixel and at most 16,384 by 8,192. The renderer checks the size in the header before it decodes any pixel.
+- The values are linear Rec. 709. When the file declares primaries and a white point, each coordinate is within 0.001 of that of Rec. 709.
+- Every value is finite, because the image otherwise has no usable integral. The error gives the number of invalid pixels and the position of the first.
+
+Of an OpenEXR file, the renderer reads the first part that has the channels `R`, `G`, and `B` and no deep data, at its largest level. These rules apply to the file:
+
+- Every part keeps the limit on the size, no block takes more than 2 GiB when decoded, and the file is long enough for the number of blocks that its parts declare. These checks also come before the decoding.
+- Each block that it reads belongs to that part and level, and no two blocks have the same place.
+- The data window equals the display window, because the image covers the whole sphere.
+- The image is not a cube map.
+
+A line of a Radiance file holds whole pixels. In an image at least 8 pixels wide, it can instead hold each component on its own. These rules apply to the lines:
+
+- A line with separate components states its length, which matches the width of the image.
+- In a line of whole pixels, at most two markers that repeat the previous pixel follow each other.
+- No run of pixels is empty in a line with separate components, and no run goes beyond the end of its line.
+
+A negative value becomes 0, because filtering often leaves small negative values in such images. `NegativeDomeValues` counts these values in all images, up to three for each pixel. An image that is black everywhere gives a light without emission.
+
+Like the image reader of OpenUSD, the renderer does not apply the `EXPOSURE` of a Radiance file. `IgnoredExposure` names the image and gives the product of its `EXPOSURE` lines when that is not 1. It does not apply `COLORCORR` either, and gives no warning for it.
+
+COR-50. `slango` 1.0.0 has no floating-point textures, so `domeTexels` is a storage buffer with one `[f32; 4]` for each pixel, and the shader filters it bilinearly. The filter wraps horizontally and clamps at the top and bottom. Only `light.slang` reads the buffer, so a float texture can replace it later.
+
+A scene can have several domes, and images that share their bytes are stored once. An image takes about 20 bytes for each pixel, of which its distribution takes 4, so the largest allowed image needs about 2.5 GiB. The images of all domes together can have at most 268,435,455 pixels, because one buffer holds the texels of all of them (COR-14). More give `SceneTooLarge`.
 
 COR-51. In the RGB build a texel holds its RGB value. In the spectral build it holds the three coefficients and the scale $2 c_{\max}$ of COR-34, without the illuminant. The shader evaluates the spectrum of each of the four texels and then filters the results, because an interpolated coefficient gives a different colour. The emission of the light supplies the illuminant, so the light at $\lambda$ is the product of the filtered result and the illuminant.
 
@@ -1011,11 +1043,13 @@ $$\Omega = 2 \, \Delta\phi \, \sin\frac{\theta_1 + \theta_2}{2} \, \sin\frac{\th
 
 To sample the polar angle, the shader draws $\zeta$ uniformly between $\sin^2(\theta_1 / 2)$ and $\sin^2(\theta_2 / 2)$ and sets $d_y = 1 - 2 \zeta$ and $\sin\theta = 2 \sqrt{\zeta (1 - \zeta)}$. This is uniform in solid angle. Both formulas avoid a difference of two cosines, which loses its digits near the poles.
 
-COR-53. The probabilities are stored as cumulative sums of `u32` integers with the total $2^{31}$, one array for the rows and one for each row. `sample` searches them with a random integer, and `pdf` takes the difference of two neighbouring entries. Both use the same integers, so rounding of the probabilities cannot make them disagree (PRP-15).
+At the lower pole, $1 - \zeta$ loses all its digits. The shader therefore counts the rows from the nearer pole and changes the sign of $d_y$ in the lower half of the image.
 
-A texel with a positive weight has at least one unit. `sample` returns the density of the texel that it selected. A sampled direction within the rounding error of an edge can fall into the next texel, for which `pdf` returns another density. With the formulas of COR-48 and COR-52 this error is a small fraction of a texel in every row, also at the poles.
+COR-53. The probabilities are stored as cumulative sums of `u32` integers with the total $2^{31}$. Each image has one array for its rows and one for the columns of each row. `sample` searches them with a random integer, and `pdf` takes the difference of two neighbouring entries. Both use the same integers, so rounding of the probabilities cannot make them disagree (PRP-15).
 
-A dome without an image, or with an image that is black everywhere, is sampled uniformly over the sphere.
+A texel with a positive weight has at least one unit. `sample` returns the density of the texel that it selected. A sampled direction within the rounding error of an edge can fall into the next texel, for which `pdf` returns another density.
+
+With the formulas of COR-48 and COR-52, this error is a small fraction of a texel in the local space of the light, also at the poles. The rotation to the world and back adds an error of its own. In the rows beside a pole of the largest image, it can move a direction by about one column.
 
 COR-54. A small, bright sun in the image is found by light sampling with the right probability, so diffuse and rough surfaces converge. Paths that reach the sun only after several reflections stay noisy. The renderer does not clamp such samples, because clamping adds bias.
 
@@ -1315,10 +1349,10 @@ soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view in
 ```
 
 - `devices` prints one adapter name on each line of standard output, followed by ` (software renderer)` for an adapter of the kind `Software`. This mark is not part of the name, so `--adapter` does not accept it.
-- `check` reads the scene, translates the materials of its visible instances and its lights, decodes a dome image, and compiles the kernels with the node file (COR-61), all for the kernel that `--kernel` selects. It needs no GPU and writes no image.
+- `check` reads the scene, translates the materials of its visible instances and its lights, decodes the dome images, and compiles the kernels with the node file (COR-61), all for the kernel that `--kernel` selects. It needs no GPU and writes no image.
 - `render` renders one image.
 
-`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. The line for the shaders names the colour build. With `--default-material`, it prints that it did not check the materials. With `--kernel debug`, it prints that it did not check the lights, which that kernel does not use. It never checks the cameras or whether a GPU accepts the shaders.
+`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. It also prints the warnings that `check_lights` returns. The line for the shaders names the colour build. With `--default-material`, it prints that it did not check the materials. With `--kernel debug`, it prints that it did not check the lights, which that kernel does not use. It never checks the cameras or whether a GPU accepts the shaders.
 
 These options apply to `check` and `render`:
 
@@ -1408,7 +1442,7 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `OutOfGpuMemory` | An allocation failed (COR-11) |
 | `GpuFailure` | Any other failure of the GPU layer, such as a failed listing of the adapters, a listed adapter that does not open, a pipeline that the driver refuses, or a failed pass (COR-12) |
 | `TemporaryFiles` | The files of COR-6 cannot be written, also after `remove_temporary_files` (COR-64), or the path of the temporary directory is not UTF-8 or contains a character that COR-60 rejects |
-| `SceneTooLarge` | A limit of COR-11, COR-14, or COR-45 |
+| `SceneTooLarge` | A limit of COR-11, COR-14, COR-45, or COR-50 |
 | `InvalidRenderTarget` | An unknown camera, a field of view that is too wide (COR-18), an image or a region that COR-11 or COR-19 rejects, another setting outside its range, a diagnostic with the debug kernel, or `read_pass` on a render of channels only (COR-20) |
 | `NoCompletePass` | An image is read before the first complete pass (COR-20) |
 | `UnsupportedMaterial` | COR-43 |
@@ -1478,7 +1512,7 @@ COR-70. The spectral build has these tests of its own:
 COR-71. The dome light has these tests:
 
 - A dome without an image, and one with a constant image, give the image of the furnace test.
-- The test of `sample` against `pdf` uses an image with one bright texel among black ones, texels at both poles, and texels at the seam between the left and right edges.
+- The test of `sample` against `pdf` uses images with one bright texel among black ones, also at both poles and at the seam between the left and right edges.
 - One bright texel lights the side of an object that faces it, for each axis, for a rotated dome, and for a scene in which Z is up. The expected direction is written by hand from the convention of SCN-73, not computed with the code under test.
 
 ## 15. Open Questions

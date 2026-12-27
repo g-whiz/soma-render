@@ -288,7 +288,7 @@ impl Default for TextureInputs {
     }
 }
 
-fn grey(value: f32) -> Rgb {
+pub(super) const fn grey(value: f32) -> Rgb {
     Rgb {
         r: value,
         g: value,
