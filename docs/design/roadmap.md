@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Living document |
 | Date | 2026-12-27 |
-| Applies to | The milestones of Soma Render, what each needs from slang-rust, and the Octane parity track |
+| Applies to | The milestones of Soma Render, what each needs from slang-rust, the Octane parity track, and the rework for exchangeable methods |
 
 ## 1. Scope
 
@@ -27,7 +27,7 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), depth of field (`DEC-30`), noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
 | `M4` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), media that vary with the position inside glass (`DEC-33`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
-| `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, and denoising | `M1` |
+| `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, denoising, and adaptive sampling (`DEC-34`) | `M1`, and `M3` if the optional network of PRP-45 enters the renderer |
 | `M6` | Python bindings and interactive viewer | `M3`, and `M5` if the preview kernel uses a denoiser |
 | `M7` | Blender integration | `M6` for the interactive use of the renderer, and `OPQ-5` |
 
@@ -135,13 +135,14 @@ Deliverables:
 - The interface for path guiding and a first method without a neural network (PRP-35).
 - Shader execution reordering and opacity micromaps.
 - The denoiser interface and a first denoiser behind it (`DEC-26`, PRP-31).
-- Adaptive sampling (`DEC-34`, PRP-44). Its place in this milestone is a proposal (`OPQ-9`).
+- The interface for sample allocation, with uniform sampling and the adaptive method in two rounds behind it (`DEC-34`, PRP-47, PRP-44).
+- Optional: the experiment with a small network that estimates the noise (`DEC-34`, PRP-45). It starts after adaptive sampling works, and the milestone can finish without it.
 
 | Feature of slang-rust | Use |
 | --- | --- |
 | Shader execution reordering | Grouping similar rays before shading |
 | Opacity micromaps | Fewer any-hit calls on cut-out textures |
-| Indirect dispatch | Stages sized by the number of live paths |
+| Indirect dispatch | Stages sized by the number of live paths, which leaves out the finished pixels of adaptive sampling |
 | Timestamps | Measuring each stage on the GPU |
 | Native handles, if the denoiser is an external library | Sharing buffers without a copy through the CPU |
 
@@ -149,7 +150,7 @@ Exit criteria:
 
 - Each technique can be switched off, and its effect on time and noise is measured on a stated set of scenes. One of them has caustics from a small, bright light, so that the owner can answer `OPQ-7`.
 - With denoising off, many-light sampling and guiding converge to the image of the basic path tracer, or the documentation states their bias.
-- If adaptive sampling joins the milestone, it has a lower error than uniform sampling at equal render time on a stated set of scenes. The mean of its images over many seeds agrees with a long render without it within the statistical error, or the documentation states the bias.
+- Adaptive sampling has a lower error than uniform sampling at equal render time, including the pilot round, on a stated set of scenes. The mean of its images over many seeds agrees with a long render with uniform sampling within the statistical error.
 - Data channels stay free of denoising (`DEC-26`).
 - A second denoiser and a second method of path guiding can each replace the first one with no change to the source code of the renderer.
 
@@ -187,7 +188,9 @@ Exit criteria:
 
 These items have a decision or a proposal but no milestone yet:
 
-- Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust. Neural path guiding (PRP-35) and the neural radiance cache (PRP-38) wait for it.
+- Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust. Neural path guiding (PRP-35), the neural radiance cache (PRP-38), and neural Russian roulette and splitting (PRP-46) wait for it.
+- Russian roulette and splitting (`DEC-34`, PRP-46). Its first method uses no neural network and does not wait for training.
+- Interfaces for the features of Section 6.2 (`DEC-35`, PRP-48).
 - Materials and whole kernels as extension points (`DEC-12`).
 - The later debug views of PRP-12.
 - Toon shading and stylized rendering for the look of animation (`DEC-17`, PRP-28). They depend on the path tracer of `M1`, and user-written styles wait for materials as an extension point.
@@ -216,3 +219,42 @@ These items have a decision or a proposal but no milestone yet:
 | Implicit geometry | `M2` | The remaining shapes and operations |
 
 `docs/research/octane-inventory.md` lists the features of Octane in each area and proposes a treatment for each. No document claims a degree of parity, for the reason that Section 1 of the inventory gives.
+
+## 6. Exchangeable Methods for Existing Features
+
+The owner approved the features and milestones of Section 6.1, the features of Section 6.2, and the two features that Section 6.3 leaves without an interface (`DEC-35`). The other columns and remarks are proposals, except where they cite a `DEC` label. PRP-48 describes the general pattern.
+
+### 6.1. Features with a Planned Second Method
+
+The milestone that builds the second method also reworks the feature:
+
+| Feature | Second method | Milestone | What has to change |
+| --- | --- | --- | --- |
+| Camera | The thin lens (PRP-39) | `M2` | The interface returns only a ray, and PRP-40 gives its new form. The debug kernel and its wireframe view use the pinhole camera directly |
+| User textures | Several nodes in one scene, and image textures | `M2` | A kernel has one texture type (COR-59). Several types in one scene need a choice during the render, such as dynamic dispatch, which slang-rust does not offer yet |
+| Geometry | Implicit shapes (`DEC-12`) | `M2` | The hit data, the ray offsets of COR-55, and the ray query assume triangles |
+| USD reader | The reader on C++ OpenUSD (`DEC-25`) | `M2` | The reader is one function without a trait (SCN-3) |
+| Materials | MaterialX graphs (PRP-18), and neural materials (PRP-22) | `M2` and `M3` | A kernel has one BSDF type with fixed inputs (COR-36), and no state for a missing exact density (PRP-15) |
+| Sampling of directions | Path guiding (PRP-35) | `M5` | The BSDF alone chooses the direction, and the neural sampling of materials in `M3` (PRP-34) can stay inside it. Glass uses all four random numbers of its set (COR-78), so a further choice needs another set |
+| Choice of a light | Many lights | `M5` | The sampling of the dome light belongs to the same interface. The choice gets the position and not the normal. The search for the lights that a ray meets is outside the interface, and it visits every light. The kernel names the sampler `UniformLights` directly, and its buffers are fixed |
+| Ray tracing backend | A ray tracing pipeline (COR-37) | `M5` | The debug kernel does not use the interface of the tracing stage |
+| Integrators | The preview kernel (PRP-37) | `M6` | The kernel is a Rust enum, and each kernel has its own buffers and stages |
+| Tone mapping | Open. The viewer needs tone mapping for a display | `M6` | The PNG preview has a fixed curve, and only the exposure is a setting (COR-63) |
+
+### 6.2. Features without a Milestone
+
+An interface for these features would let researchers compare methods:
+
+| Feature | Second method | Obstacle |
+| --- | --- | --- |
+| Russian roulette (COR-47) | The methods of PRP-46 | Splitting needs the changes to the queues that PRP-46 lists |
+| Wavelength sampling (COR-28) | A density that follows the sensitivity of the eye (COR-28) | The density has to be applied after the rotation, or COR-29 no longer holds |
+| Sample sequences (COR-42) | Open | Every random choice depends on the layout of the sets (COR-78), and the golden images change |
+| Conversion of RGB to spectra (COR-33) | Open | The spectra on the GPU are stored as the coefficients of the present method |
+| Pixel filter, a box now (COR-78) | Open | A filter that weights the samples needs the sum of the weights in the film |
+
+### 6.3. Features That Stay Fixed
+
+The MIS weights (COR-29, COR-46) and the compensation for multiple scattering (COR-44) get no interface, because they are part of the path state and of the lobes, and no document names a second method.
+
+The proposal is to leave image formats without an interface too, because the type of the file already selects the code that reads or writes it.

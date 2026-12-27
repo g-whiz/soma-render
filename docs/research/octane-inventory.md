@@ -12,7 +12,7 @@ This document lists the features of Octane in each area of the parity track that
 
 The target of the track is Octane 2027.1, but no manual labelled with that version was found. The main source is the current manual of the Standalone Edition [OCTANE-SE], which states no version. Many of its figure files carry the tag `SE_v2027`, and its copyright notice runs to 2026, so this document infers that it describes 2027.1.
 
-Every treatment is a proposal that the owner has not decided, with three exceptions. `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`, `DEC-27` sets the milestones in the rows that cite it, and `DEC-30` covers lens modelling, depth of field in `M2`, and cameras that users write. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
+Every treatment is a proposal that the owner has not decided, with four exceptions. `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`, and `DEC-27` sets the milestones in the rows that cite it. `DEC-30` covers lens modelling, depth of field in `M2`, and cameras that users write, and `DEC-34` makes adaptive sampling part of `M5`. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
 
 `docs/design/architecture.md` owns the labels `DEC-n`, `PRP-n`, and `RSK-n`, `docs/design/scene-and-usd.md` owns `SCN-n`, and `docs/design/rendering-core.md` owns `COR-n`.
 
@@ -299,7 +299,7 @@ Of this geometry, the roadmap has an area for volumes only. The rest is listed h
 | Path Tracing | Full light transport | `PathTracingKernel` | Manual | The path tracer of `M1` |
 | Direct Lighting | A fast preview that adds bias | `DirectLightingKernel` | Manual | The preview kernel of `M6` has the same purpose (PRP-37), and the solid view of PRP-9 covers part of its use |
 | PMC, Photon Tracing | Two methods for caustics | `PMCKernel`, `PhotonTracingKernel` | Manual | Later, as whole kernels once they are an extension point (`DEC-12`) |
-| Adaptive sampling | Stops sampling pixels whose noise is low | `AdaptiveSampling` | Manual | Planned (`DEC-34`, PRP-44), with `M5` as the proposed milestone (`OPQ-9`) |
+| Adaptive sampling | Stops sampling pixels whose noise is low | `AdaptiveSampling` | Manual | `M5` (`DEC-34`), with a different method first (PRP-44) |
 | Neural Radiance Cache | A network that learns indirect light during the render | `NeuralRadianceCache` | Manual | Later (`DEC-28`), after training in the renderer (PRP-38). It adds bias |
 
 `DEC-17` calls for toon shading and the look of animation, and PRP-28 proposes how the renderer provides them. Octane has few features of this kind and no toon kernel:

@@ -29,7 +29,13 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - debug kernel: A kernel without light transport that shows scene data or a solid view with basic lighting.
 - debug channel: One quantity that the debug kernel can show, such as the shading normal.
 - preview kernel: A path tracing kernel that accepts bias in exchange for speed, for previews in a viewport.
-- adaptive sampling: Sampling that gives noisier pixels more samples than the other pixels.
+- sample allocation: The choice of how many samples each pixel gets. It does not include the choice of the points inside a sample, which come from the Sobol sequences of COR-42.
+- uniform sampling: Sample allocation that gives every pixel the same number of samples.
+- adaptive sampling: Sample allocation that gives noisier pixels more samples than the other pixels.
+- pilot round: The first round of adaptive sampling, which measures the noise of each pixel.
+- main round: The second round of adaptive sampling, whose number of samples for each pixel follows from the pilot round.
+- noise map: An image with the estimated noise of each pixel.
+- splitting: Continuing one path as several copies that share its weight, so that the expected value does not change.
 - path guiding: Sampling that learns where light comes from and sends more paths there.
 - radiance cache: Stored estimates of the light at points of the scene, which a kernel reads instead of tracing a path further.
 - film settings: The resolution and the region of the image.
@@ -121,6 +127,22 @@ The interface has optional inputs for the images and guide images of neighbourin
 
 PRP-32. These candidates follow the first denoiser: the OptiX denoiser of NVIDIA, a neural network of the project's own in Slang, and denoisers that researchers write. The licence of OptiX has to be checked against `DEC-21` and `RSK-6`. A neural denoiser in Slang reuses the shared Slang layer of PRP-20 and the ONNX import of PRP-21.
 
+### 4.6. Exchangeable Methods
+
+`DEC-35` calls for exchangeable methods, and for building each interface together with its second method, because one implementation does not show which shape the interface needs. SIMP-1 and SIMP-2 of `docs/rust-coding-standards.md` ask for the same in Rust code. The rest of the pattern is a proposal.
+
+PRP-48. A feature gets an interface when a second method is planned, or when researchers would compare methods. The Slang interfaces of COR-36 exist already, and each changes with its second method.
+
+A method inside a kernel is chosen when Slang compiles the kernel, through a link-time type as for the colour type and the user texture (COR-7), so the choice costs no time during the render. Each combination compiles on its own, which adds to `RSK-1`. The exception is a feature of which one scene uses several methods at once, such as textures.
+
+A method with buffers of its own also needs a part in Rust that creates and binds them. That part is fixed for each kernel now, so the interface has to cover it too.
+
+Each method states whether it adds bias, and one that does gets a row in the table of COR-57 and is a biased feature under PRP-36. The EXR file names the method that ran. The default method stays the same until a measurement supports a change.
+
+Methods are compared at equal render time as well as at equal sample counts, because a method can lower the noise of each sample and still cost more time than it saves.
+
+An exchangeable method is not automatically one that users can write. `DEC-12` and later decisions name the extension points.
+
 ## 5. Kernels
 
 ### 5.1. Debug Kernel
@@ -160,31 +182,78 @@ PRP-34. Neural sampling of materials comes with the neural materials of `M3`. A 
 
 PRP-35. Path guiding has one interface with exchangeable methods. A method without a neural network comes first, as the baseline. Neural guiding, which learns during the render, follows once the renderer can train (`DEC-8`).
 
-Methods of path guiding are compared at equal render time as well as at equal sample counts, because a network can lower the noise of each sample and still cost more time than it saves.
+`DEC-34` calls for exchangeable methods of sample allocation, for adaptive sampling in two rounds, for an optional network that estimates the noise, and for neural Russian roulette and splitting. How the renderer provides them is a proposal. `docs/research/adaptive-sampling.md` (the research document) holds the published methods and results behind PRP-44 to PRP-47.
 
-`DEC-34` calls for adaptive sampling. How the renderer provides it is a proposal.
+PRP-47. Sample allocation has one interface with exchangeable methods (PRP-48), and a render works in rounds. Before each round, the method reads these inputs:
 
-PRP-44. The user sets a noise target, and a pixel stops when its estimated noise reaches the target. The number of samples in the settings (COR-19) is then the maximum for each pixel. The user can switch adaptive sampling off, so that unbiased rendering stays available (`DEC-2`).
+- The film statistics of the finished rounds (COR-40).
+- The channels of COR-22 that it asks for, such as the normals.
+- The settings, among them the number of samples (COR-19) and the noise target.
 
-The film already keeps the sums and the sample count of each pixel (COR-40). To save time, the path queue has to leave out the finished pixels, and the shaders need indirect dispatch (Section 8.2), because each dispatch now has the size of the film (COR-39).
+It returns the number of samples that each pixel gets in the next round, or that the render is finished. It also states which rounds enter the image and with which weights, and whether it is unbiased. Uniform sampling is one method behind this interface, with a single round, and it is the default.
 
-The main difficulty is bias, which arises when the same samples form the image and decide when a pixel stops. A pixel that missed a rare bright path, such as one of a caustic through glass, has a low noise estimate and stops too early, so the image is too dark on average. The design weighs these options, which can be combined:
+The attribute `soma.samples` counts passes for the whole image (COR-62), so the design has to say what it holds when the pixels differ. The channel `samples` already counts the samples of each pixel.
 
-| Option | Bias | Cost |
-| --- | --- | --- |
-| A minimum number of samples | Smaller, but a pixel can still miss a rarer path | Every pixel takes the minimum |
-| An estimate over neighbouring pixels | Smaller, because a pixel does not stop on its own estimate alone | A region render lacks the neighbours outside its edge |
-| Separate samples for the decision, which the image leaves out | None from stopping | The separate samples do not improve the image |
-| Accepting a small bias | Remains, and the documentation states its measured size | None |
+PRP-44. The first adaptive method takes a noise target from the user and renders in these steps:
 
-If the chosen method adds bias, the change that builds it adds a row to the table of COR-57.
+1. The pilot round gives every pixel the same, fixed number of samples.
+2. The method computes a noise map from the pilot round and smooths it over neighbouring pixels, because the estimate of a single pixel is rough (COR-80).
+3. The noise map and the target give the number of samples of each pixel in the main round. It is rounded up to a power of two, because another number can give a larger error than a smaller power of two (COR-79). It is at least the size of the pilot round, and at most the number of samples in the settings.
+4. The main round renders these samples with sequences that are independent of the pilot round, which have seeds of their own (COR-42).
+5. The image is the result of the main round alone, or a mix of both rounds with a weight that is fixed before the render.
 
-The design also has to settle these interactions:
+The two rounds avoid the bias that arises when the same samples form the image and decide when a pixel stops. If the pilot round misses a rare bright path, such as one of a caustic through glass, the pixel can get too few samples. It is then noisy, and not too dark on average. Section 4.2 of the research document gives the conditions for this.
 
-- Noise estimate: The estimate of COR-80 needs four sequences for each pixel. `DEC-29` allows them only with the channel `variance`, so the design has to settle whether adaptive sampling turns that channel on.
-- Sobol sequences: A pixel can stop at a number of samples that is not a power of two, where the error can be larger than with fewer samples (COR-79).
+This method therefore needs no row in the table of COR-57. The independence of its sequences has the limits that COR-79 states, so a test compares the mean of many images with that of uniform sampling.
+
+The minimum of the main round is higher than the one sample that avoids the bias, because a smaller minimum leaves some pixels extremely noisy (Section 4.4 of the research document). The pilot round must not be too small either, because a map from one sample for each pixel was worse than uniform sampling in a published test (Section 5 of the research document).
+
+A discarded pilot round costs time and does not improve the image, which matters most where the main round is short. No production renderer was found that documents this scheme, so its gain has to be measured.
+
+Two other methods can come later behind the same interface. One uses several adaptive rounds and stays unbiased under the conditions of Section 4.2 of the research document. In the other, a pixel stops on its own samples, as in many production renderers. That adds bias, but it often gives the lower total error on a pixel with a rare event (Section 4.4 of the research document).
+
+To save time, the path queue has to leave out the finished pixels, and the shaders need indirect dispatch (Section 8.2), because each dispatch now has the size of the film (COR-39).
+
+The design chooses the number of pilot samples, the error measure, the default target, the filter, and the weight. It also says what happens when the settings allow fewer samples than the pilot round takes, and it settles these interactions:
+
+- Channel `variance`: The noise estimate needs the four sequences of COR-80, which `DEC-29` allows only with this channel, so the owner has to approve an exception. The four sequences add noise to an image that contains their samples, and a discarded pilot round is not part of the image. The channel itself has to describe the final image, including a pilot round that is mixed in.
 - Denoising: The denoiser (PRP-31) gets an image whose noise varies less between pixels.
-- Reproducible images: The decision depends only on samples and settings, never on timing. A pixel gives the same result in a region render as in the whole image (COR-42).
+- Regions: The smoothing reads neighbours, which a region render lacks at its edge, so a pixel there could differ from the same pixel in the whole image (COR-42). A pilot round that covers a margin around the region would prevent this.
+- Reproducible images: The number of samples depends only on the pilot round and the settings, never on timing. A rounding difference between two GPUs or drivers can still change it, which affects comparisons with golden images.
+- Progress: Until the main round has one sample in every pixel, a caller can see only the pilot round (PRP-7).
+
+PRP-45. The noise estimator inside the method of PRP-44 is exchangeable. Smoothing the noise map is the first estimator, and the optional network of `DEC-34` is another. Neural adaptive sampling is then the same two rounds with this network.
+
+The network is an estimator and not a method of its own, because `DEC-34` limits it to the noise estimate. The rounds and their independence stay as they are, so a wrong estimate costs time or leaves noise, and adds no bias. A comparison then changes one part only. A network that chooses the numbers of samples directly would be a method behind the interface of PRP-47.
+
+The network is a small MLP, trained before the render and outside the renderer. For each pixel or small tile, it estimates the standard deviation from inputs such as these:
+
+- The mean and the variance of the pilot round, and statistics of both over the neighbours.
+- The albedo, normal, depth, and roughness.
+
+A comparison outside the renderer comes first and needs no shader. On scenes that were left out of the training, and at equal render time including the pilot round and the network, it compares the network with these estimates:
+
+- The variance of each pixel without smoothing.
+- The variance smoothed over neighbours.
+- The variance filtered with guide images.
+
+If the network wins as clearly as `DEC-34` requires, it enters the renderer and uses the import of PRP-21 and the shared layer of PRP-20. Section 6.3 of the research document estimates its cost.
+
+PRP-46. Russian roulette and splitting has one interface with exchangeable methods (PRP-48), separate from that of PRP-47. A method decides for each path whether it ends, continues, or splits, from an estimate of the light that the path still brings. The roulette of COR-47 only ends paths, and it uses only the weight that the path has so far.
+
+A method without a neural network comes first, as the baseline: the adjoint-driven method or one of its successors. The neural method, which learns during the render, follows once the renderer can train (`DEC-8`). Section 6.2 of the research document names these methods. The published neural method also needs a hash grid that can be trained (PRP-20) and a denoiser during its training (PRP-31).
+
+The image stays unbiased when every path that can still bring light continues with a probability above 0, and each copy has its weight divided by the expected number of copies. An error of the estimate then costs time or adds noise, and adds no bias.
+
+Splitting creates paths, which the wavefront queues do not support yet. The design has to settle these points:
+
+- Slots: The path data has one slot for each pixel (COR-40). Copies need more slots, and the design sets their number within the GPU memory. When no slot is free, dropping a copy would add bias. A decision that depends on the free slots would make the image depend on the order of the queue. The scaling of the published neural method (Section 6.2 of the research document) limits the number of paths on average only.
+- Sums: Each slot now writes only its own data (COR-39). The light of all copies has to reach one pixel, in a way that does not depend on their order.
+- Random numbers: Two copies of a path have the same pixel, sample index, and depth, so the number of the copy has to take part in the seeds (COR-42).
+- Dispatch size: The number of live paths can exceed the number of pixels, which is the size of each dispatch now (COR-39).
+- Sample count: All copies of one camera path count as one sample, because they are not independent (COR-80).
+
+The user can switch each method off and return to COR-47, because the published neural method loses to plain path tracing in a simple scene (Section 6.2 of the research document).
 
 ### 5.4. Bias
 
@@ -348,7 +417,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-34` on 2026-12-27.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-35` on 2026-12-27.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -383,7 +452,8 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-31`, dispersion: chromatic dispersion is a feature of the spectral build only.
 - `DEC-32`, thin materials: thin-walled glass, such as window panes, and thin films come after the first version of glass.
 - `DEC-33`, media in glass: patterns inside glass are part of `M4`. Gradients that bend light come later.
-- `DEC-34`, adaptive sampling: it is planned, to improve performance, with more samples for the noisier parts of an image.
+- `DEC-34`, adaptive sampling: it is part of `M5`, to improve performance, with more samples for the noisier parts of an image. The methods that decide how many samples each pixel gets are ideally exchangeable, for example uniform, standard adaptive, and neural adaptive sampling. The first adaptive version has no neural network. Its pilot round measures the noise, and an independent main round then spends its samples where they are needed. After that, a small network that improves only the noise estimate of the pilot round is an optional experiment. It stays only if it clearly beats simple smoothing on scenes that it has not seen. Neural Russian roulette and splitting is planned as a separate feature.
+- `DEC-35`, exchangeable methods: existing features are reworked for exchangeable methods, and an interface is built together with its second method. Section 6 of `docs/design/roadmap.md` lists the approved features, their milestones, and the features that stay as they are.
 
 ## 11. Risks
 
@@ -413,7 +483,6 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |
 | `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M5` |
 | `OPQ-8` | Does the owner split `M4`, which has eight deliverables, into two milestones? | `M4` |
-| `OPQ-9` | Does adaptive sampling (PRP-44) join `M5`? The recommendation is yes, because `M5` already has indirect dispatch, denoising, and measurements of time and noise | `M5` |
 
 ## 13. Security Considerations
 
