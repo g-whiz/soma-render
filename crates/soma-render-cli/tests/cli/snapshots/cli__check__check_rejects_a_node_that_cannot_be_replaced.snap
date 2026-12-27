@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: cannot replace a node: "ND_image_color3" is not a node that a file can replace, which only `ND_checkerboard_color3` is
+--- end

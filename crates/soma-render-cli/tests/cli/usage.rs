@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::common::full_device;
 use crate::common::{soma, transcript};
 
 #[test]
@@ -33,12 +35,4 @@ fn soma_with_a_usage_error_exits_with_2_when_standard_error_is_full() {
     let output = soma(&["gpus"]).stderr(full_device()).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
-}
-
-#[cfg(target_os = "linux")]
-fn full_device() -> std::fs::File {
-    std::fs::File::options()
-        .write(true)
-        .open("/dev/full")
-        .unwrap()
 }

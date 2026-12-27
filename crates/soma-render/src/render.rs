@@ -10,10 +10,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
-use slango::{Buffer, Call};
+use slango::{Buffer, Call, Module};
 
 use crate::gpu::GpuContext;
 use crate::gpu::kernel::KernelSource;
+use crate::node::NodeLibrary;
 use crate::output::{Colors, Layer, RenderedImage};
 use crate::scene::Scene;
 use crate::{Error, ErrorKind, Result};
@@ -25,6 +26,8 @@ mod channel_tests;
 mod grid;
 mod identifier;
 mod material;
+#[cfg(test)]
+mod node_tests;
 #[cfg(test)]
 mod offset_tests;
 #[cfg(test)]
@@ -39,6 +42,7 @@ mod view;
 mod view_tests;
 
 pub(crate) use identifier::IDENTIFIER_COLORS;
+pub use material::check_materials;
 pub(crate) use target::Values;
 pub use target::{Channel, FilmSettings, MaterialOverride, Region, RenderTarget, SamplingSettings};
 pub use view::{DebugSettings, Kernel, SolidColoring, View, WireframeBackground};
@@ -54,6 +58,8 @@ const READ: &str = "read the image";
 
 const ACCUMULATION_BUFFERS: u64 = 2;
 const DEFAULT_OCCLUSION_FRACTION: f64 = 0.1;
+
+pub(crate) const KERNELS: [&KernelSource; 1] = [&DEBUG];
 
 pub(crate) const DEBUG: KernelSource = KernelSource {
     file: "debug.slang",
@@ -110,6 +116,7 @@ void showView(uint3 thread : SV_DispatchThreadID)
 ///
 /// ```no_run
 /// use soma_render::gpu::{GpuContext, GpuOptions};
+/// use soma_render::node::NodeLibrary;
 /// use soma_render::output::write_exr;
 /// use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
 /// # use soma_render::scene::{Scene, SceneMetadata, UpAxis};
@@ -126,7 +133,7 @@ void showView(uint3 thread : SV_DispatchThreadID)
 ///     target.aovs = vec![Channel::Depth, Channel::NormalGeometric];
 ///     target.sampling.samples = std::num::NonZeroU32::MIN;
 ///
-///     let mut render = Render::new(&context, &scene, &target)?;
+///     let mut render = Render::new(&context, &scene, &target, &NodeLibrary::new())?;
 ///     while render.render_pass()? != PassStatus::Finished {}
 ///     write_exr("/tmp/image.exr", &render.read_image()?)?;
 /// }
@@ -140,6 +147,7 @@ pub struct Render<'gpu> {
     scene: SceneBuffers,
     layers: Vec<(Channel, Buffer<[u32; 4]>)>,
     accumulation: Option<Accumulation>,
+    module: Module,
     fence: Buffer<u32>,
     progress: Progress,
     thread_bound: PhantomData<*const ()>,
@@ -205,6 +213,11 @@ impl<'gpu> Render<'gpu> {
     /// its distance. The width of the film and the size of the image give the
     /// height of the film, so that pixels are square.
     ///
+    /// The call also compiles the shaders, which can take seconds the first
+    /// time on a context. When `nodes` replaces a node, it checks the file first,
+    /// as [`NodeLibrary::check`] does. A later change of the file has no effect
+    /// on this render.
+    ///
     /// # Examples
     ///
     /// See the example of [`Render`].
@@ -223,6 +236,15 @@ impl<'gpu> Render<'gpu> {
     ///   and a visible instance has a material that the renderer does not
     ///   support. The text of the error lists the first 100 parts that are not
     ///   supported and the number of the others.
+    /// - [`ErrorKind::InvalidNode`] when [`NodeLibrary::check`] rejects a file
+    ///   in `nodes`, or when the file or one that it imports changes during this
+    ///   call.
+    /// - [`ErrorKind::Shader`] when a shader does not compile without a node
+    ///   file, which is a defect of this crate, or when `nodes` replaces a node
+    ///   and the shader compiler does not start or does not list the files that
+    ///   it read.
+    /// - [`ErrorKind::GpuUnsupported`] when the GPU lacks a feature that the
+    ///   shaders need.
     /// - [`ErrorKind::SceneTooLarge`] when the scene has 2^24 or more visible
     ///   instances, or more data of one kind, such as points, than a buffer of
     ///   the GPU can hold.
@@ -233,7 +255,12 @@ impl<'gpu> Render<'gpu> {
     ///   memory. The text of the error says how much the scene and the image
     ///   need.
     /// - [`ErrorKind::GpuFailure`] when the GPU fails in another way.
-    pub fn new(context: &'gpu GpuContext, scene: &Scene, target: &RenderTarget) -> Result<Self> {
+    pub fn new(
+        context: &'gpu GpuContext,
+        scene: &Scene,
+        target: &RenderTarget,
+        nodes: &NodeLibrary,
+    ) -> Result<Self> {
         let camera = target.camera_in(scene)?;
         let pixel_count = target.film.pixel_count()?;
         target.sampling.check()?;
@@ -246,6 +273,7 @@ impl<'gpu> Render<'gpu> {
         } else {
             MaterialTable::default()
         };
+        let module = context.load_kernel(&DEBUG, nodes.texture())?;
 
         let channels = target.channels();
         let shader_view = target.view().shader_view();
@@ -284,6 +312,7 @@ impl<'gpu> Render<'gpu> {
             scene: geometry.upload(&materials, &memory)?,
             layers,
             accumulation,
+            module,
             fence: memory.film(1)?,
             progress: Progress::Complete { passes: 0 },
             thread_bound: PhantomData,
@@ -296,9 +325,8 @@ impl<'gpu> Render<'gpu> {
     /// passes as [`SamplingSettings::samples`] says. A render that shows only
     /// channels has one pass.
     ///
-    /// The first call also compiles the shaders, which can take seconds. After
-    /// a failure, every later call on this render fails with the same kind, so
-    /// create a new [`GpuContext`] to try again.
+    /// After a failure, every later call on this render fails with the same kind,
+    /// so create a new [`GpuContext`] to try again.
     ///
     /// # Examples
     ///
@@ -306,13 +334,8 @@ impl<'gpu> Render<'gpu> {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of one of these kinds:
-    ///
-    /// - [`ErrorKind::GpuFailure`] when the GPU or its driver fails.
-    /// - [`ErrorKind::GpuUnsupported`] when the GPU lacks a feature that the
-    ///   shaders need.
-    /// - [`ErrorKind::Shader`] when a shader does not compile, which is a
-    ///   defect of this crate.
+    /// Returns an [`Error`] of the kind [`ErrorKind::GpuFailure`] when the GPU or
+    /// its driver fails.
     pub fn render_pass(&mut self) -> Result<PassStatus> {
         let mut progress = self.progress;
         let status = progress.advance(self.pass_count(), |sample| self.run_pass(sample));
@@ -330,10 +353,9 @@ impl<'gpu> Render<'gpu> {
 
     fn run_pass(&self, sample: u32) -> Result<()> {
         let failed = |error: slango::Error| gpu_failure(PASS, &error);
-        let module = self.context.load_kernel(&DEBUG, None)?;
         let [width, height] = self.film.rendered_region().size.map(NonZeroU32::get);
         if sample == 0 {
-            let kernel = module.kernel("showChannel").map_err(failed)?;
+            let kernel = self.module.kernel("showChannel").map_err(failed)?;
             for (channel, pixels) in &self.layers {
                 let mut call = kernel.call();
                 self.bind_scene(&mut call);
@@ -344,7 +366,7 @@ impl<'gpu> Render<'gpu> {
             }
         }
         if let Some(accumulation) = &self.accumulation {
-            let mut call = module.kernel("showView").map_err(failed)?.call();
+            let mut call = self.module.kernel("showView").map_err(failed)?.call();
             self.bind_scene(&mut call);
             call.set("view.view", accumulation.view.view)
                 .set("view.coloring", accumulation.view.coloring)
@@ -467,6 +489,7 @@ impl fmt::Debug for Render<'_> {
             scene: _,
             layers: _,
             accumulation: _,
+            module: _,
             fence: _,
             progress,
             thread_bound: _,
@@ -552,6 +575,7 @@ mod tests {
         use crate::ErrorKind;
         use crate::gpu::{GpuContext, GpuOptions};
         use crate::math::Affine3;
+        use crate::node::NodeLibrary;
         use crate::output::RenderedImage;
         use crate::render::ray_caster::{
             Expected, HEIGHT, Surface, WIDTH, cast, film_ray, length, minus,
@@ -756,7 +780,8 @@ mod tests {
         fn gpu_read_image_needs_a_complete_pass() {
             let context = GpuContext::new(&GpuOptions::default()).unwrap();
             let (scene, id) = scene(&[(triangle(), Affine3::IDENTITY)], camera());
-            let mut render = Render::new(&context, &scene, &target(id)).unwrap();
+            let mut render =
+                Render::new(&context, &scene, &target(id), &NodeLibrary::new()).unwrap();
             let error = render.read_image().unwrap_err();
             assert_eq!(error.kind(), ErrorKind::NoCompletePass);
 
@@ -772,7 +797,8 @@ mod tests {
         fn gpu_render_repeats_the_kind_of_an_earlier_failure() {
             let context = GpuContext::new(&GpuOptions::default()).unwrap();
             let (scene, id) = scene(&[], camera());
-            let mut render = Render::new(&context, &scene, &target(id)).unwrap();
+            let mut render =
+                Render::new(&context, &scene, &target(id), &NodeLibrary::new()).unwrap();
             render.progress = Progress::Failed(ErrorKind::Shader);
             assert_eq!(render.render_pass().unwrap_err().kind(), ErrorKind::Shader);
             assert_eq!(render.read_image().unwrap_err().kind(), ErrorKind::Shader);
@@ -783,7 +809,8 @@ mod tests {
             let context = GpuContext::new(&GpuOptions::default()).unwrap();
             let (scene, id) = scene(&[(square(100.0), at([0.0, 0.0, -1.0]))], camera());
             for corner in [0.0, f32::NAN, f32::INFINITY] {
-                let mut render = Render::new(&context, &scene, &target(id)).unwrap();
+                let mut render =
+                    Render::new(&context, &scene, &target(id), &NodeLibrary::new()).unwrap();
                 render.camera.corner = [corner; 3];
                 render.camera.right = [0.0; 3];
                 render.camera.down = [0.0; 3];

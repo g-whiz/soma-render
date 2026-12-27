@@ -294,12 +294,11 @@ impl<'scene> Geometry<'scene> {
 
     fn add_materials(&mut self, object: &Object, material_override: MaterialOverride) -> u32 {
         let first = checked_u32(self.instance_materials.len());
-        let identifier = |id: &Option<MaterialId>| match material_override {
-            MaterialOverride::None => id.map_or(0, |id| id.get().get()),
-            MaterialOverride::Default => 0,
-        };
         self.instance_materials
-            .extend(object.materials.iter().map(identifier));
+            .extend(object.materials.iter().map(|id| match material_override {
+                MaterialOverride::None => identifier(*id),
+                MaterialOverride::Default => 0,
+            }));
         first
     }
 
@@ -466,6 +465,16 @@ fn values_of<T>(data: &VertexData<T>) -> &[T] {
     match data {
         VertexData::PerPoint(values) | VertexData::PerCorner(values) => values,
     }
+}
+
+pub(super) fn visible_materials(scene: &Scene) -> Vec<u32> {
+    let visible = visible_instances(scene);
+    let materials = visible.iter().flat_map(|it| &it.object.materials);
+    materials.map(|&id| identifier(id)).collect()
+}
+
+fn identifier(id: Option<MaterialId>) -> u32 {
+    id.map_or(0, |id| id.get().get())
 }
 
 fn visible_instances(scene: &Scene) -> Vec<VisibleInstance<'_>> {

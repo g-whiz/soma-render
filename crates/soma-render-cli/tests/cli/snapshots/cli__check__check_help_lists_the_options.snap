@@ -1,0 +1,36 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: "transcript(&soma(&[\"check\", \"--help\"]).output().unwrap())"
+---
+status: 0
+--- stdout
+Read a scene, translate its materials, and compile the shaders with the node files, without a GPU
+
+It does not check the cameras, the lights, or whether a GPU accepts the shaders.
+
+Usage: soma check [OPTIONS] <SCENE>
+
+Arguments:
+  <SCENE>
+          The USD file with the scene
+
+Options:
+      --node <NAME=FILE:TYPE>
+          Replace the node NAME, such as `ND_checkerboard_color3`, by the type TYPE of the Slang file FILE
+
+      --default-material
+          Replace every material with the default one, which is a light grey
+
+      --time <CODE>
+          The time code at which animated values are read [default: the values without animation]
+
+      --lenient
+          Leave out broken content of the scene instead of failing
+
+      --asset-root <DIR>
+          Another directory from which the scene can open files, which can be repeated
+
+  -h, --help
+          Print help (see a summary with '-h')
+--- stderr
+--- end

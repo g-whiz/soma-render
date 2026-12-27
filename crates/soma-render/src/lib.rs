@@ -81,7 +81,7 @@
 mod error;
 pub mod gpu;
 pub mod math;
-mod node;
+pub mod node;
 pub mod output;
 pub mod render;
 pub mod scene;

@@ -44,10 +44,11 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | Module | Visibility | Contents |
 | --- | --- | --- |
 | `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
-| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `CancelToken`, `Warning` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `CancelToken`, `Warning`, `check_materials` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
 | `output` | public | `RenderedImage`, `PreviewSource`, `ImagerSettings`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
+| `gpu::kernel::check` | private | Checking a node file and compiling the kernels on the CPU (COR-61) |
 | `output::preview` | private | Mapping the image or a channel to the colours of the preview (COR-63) |
 | `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, and `Channel`, which `render` exports, and their checks |
 | `render::view` | private | `Kernel`, `DebugSettings`, `View`, `SolidColoring`, and `WireframeBackground`, which `render` exports, and the studio lights |
@@ -141,16 +142,21 @@ export struct SceneTexture : ITexture = Stripes;
 
 ParameterBlock<SceneData> scene;
 ParameterBlock<PathData> paths;
+ParameterBlock<StageSettings> settings;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void intersect(uint3 thread : SV_DispatchThreadID, uniform uint width, uniform uint depth)
+void intersect(uint3 thread : SV_DispatchThreadID)
 {
-    if (thread.x >= width)
+    if (thread.x >= settings.width)
         return;
-    intersectStage(scene, paths, thread.y * width + thread.x, depth);
+    intersectStage(scene, paths, thread.y * settings.width + thread.x, settings.depth);
 }
 ```
+
+An entry point has no `uniform` parameters, so such values go into a `ParameterBlock`. When the only other parameters of the wrapper are parameter blocks, slang-rhi on Vulkan binds these blocks to the wrong descriptor sets, so the shader writes nothing or crashes the process [SLANG-12349].
+
+One function in `gpu::kernel` writes the lines that choose the node, so that little else has to change if link sessions of slang-rust replace the generated wrapper. That needs a release that has them (`DEC-20`).
 
 The kernel module declares `extern struct SceneColor : IColor` and `extern struct SceneTexture : ITexture = Checker`. With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
@@ -163,7 +169,7 @@ These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 - An import without `__exported` does not pass on the names that the imported file itself imports, so the wrapper imports `texture.slang` when it names `ITexture`.
 - A resource has to be in a `ParameterBlock` or be a parameter of its own, because a plain structure cannot hold one.
 - A structure used in a `ParameterBlock` does not inherit from anything, because that crashes the process.
-- A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own and loads on first use.
+- A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own, and a context loads a kernel only for a render that uses it.
 
 Slang resolves an import in this order:
 
@@ -175,17 +181,25 @@ With a relative import in the wrapper, a file in the working directory could the
 
 The files of the renderer import each other as `soma.name`, such as `soma.texture`, and the wrapper imports the kernel first. Only the two together load these names before Slang reads the node file. A file `soma/texture.slang` beside a node file then cannot replace the one of the renderer, and a node file can import a neighbour that has the same name as a file of the renderer.
 
-COR-8. A context keeps each loaded module and uses it again while the text of the wrapper and the text of the node file stay the same, because `slango` compiles every import again on each load. When a later release can compose modules in memory, only `gpu::kernel` changes.
+A kernel file is an exception, because the wrapper imports it by path and not as `soma.name`. A node file that imports `soma.debug` gets a file `soma/debug.slang` beside it, if one exists.
 
-The context reads the node file before and after it compiles a module, and it does not keep the module when the two texts differ. Slang could have compiled either text, so a kept module could belong to the wrong one.
+COR-8. A context keeps each loaded module, because `slango` compiles every import again on each load. Without a node file, it uses the kept module whenever the text of the wrapper is the same. With one, each `Render::new` takes these steps:
 
-A change in a file that the node file imports has no effect until the text of the node file changes or the caller creates a new context.
+1. The context loads the wrapper with `slang-compiler` in a new session and lists every file that Slang read, with its path and contents. A wrapper that does not compile gives no list.
+2. When the context has a kept module for the same wrapper and the same list, it uses that module and skips the other steps.
+3. The context runs steps 1 to 6 of COR-61 for this kernel, with its own `ShaderFiles`.
+4. It loads the wrapper on the device.
+5. It lists the files again. When this list is the same as the first, it keeps the module with the list. Otherwise it returns an `InvalidNode` error and keeps nothing, because Slang could have compiled a text that was not checked.
+
+Slang searches for the files anew for each list and resolves symbolic links in the paths. A changed import or include therefore gives another list, and so does a link with a new target or a new file that Slang prefers.
+
+The comparison in step 5 misses a change after the first list that is undone before the second.
 
 ### 4.3. Buffers
 
 COR-9. Kernels read and write storage buffers of the element types `f32`, `u32`, `[f32; 4]`, and `[u32; 4]`, with one buffer for each quantity. `slango` checks these types at dispatch and needs no generated Rust structures for them. A record of several values occupies consecutive elements, and `scene.slang` holds the only code that decodes it.
 
-`Buffer::write` replaces a whole buffer, so a value that changes for each dispatch is a uniform set with `Call::set`.
+`Buffer::write` replaces a whole buffer, so a value that changes for each dispatch is a field of a `ParameterBlock` set with `Call::set`.
 
 ### 4.4. Submission and Waiting
 
@@ -380,6 +394,8 @@ COR-21. The debug kernel needs one pass for all channels. Each channel has one d
 
 `Finished` means that the requested samples exist and that the call did no work.
 
+`Render::new` loads the kernel, and every pass uses that module, so a later change in a node file has no effect on the render.
+
 ## 7. Debug Kernel
 
 ### 7.1. Channels
@@ -434,6 +450,8 @@ Of the studio lights and the MatCap of PRP-9, `M1` has only the lights, because 
 ### 7.3. Translating Materials on Demand
 
 COR-25. The renderer translates materials only for a channel, view, or kernel that reads their parameters, and only those of visible instances. The channel `material` and the colouring `Material` read only the identifier. A scene with a material that `M1` cannot render therefore still shows its geometry.
+
+`check_materials` translates the materials of all visible instances without a GPU, so it reports the problems of COR-43 whatever an image would show.
 
 ## 8. Colour
 
@@ -972,10 +990,10 @@ COR-58. A texture in `M1` is a Slang type that implements this interface:
 ```slang
 public struct TextureInputs
 {
-    SpectrumRecord color1;
-    SpectrumRecord color2;
-    float2 tiling;
-    float2 offset;
+    public SpectrumRecord color1;
+    public SpectrumRecord color2;
+    public float2 tiling;
+    public float2 offset;
 }
 
 public interface ITexture
@@ -993,7 +1011,7 @@ public struct Stripes : ITexture
 {
     public static C evaluate<C : IColor>(TextureInputs inputs, SurfacePoint point, C.Domain domain)
     {
-        float position = point.uv.x * inputs.tiling.x + inputs.offset.x;
+        float position = point.uv.x * inputs.tiling.x - inputs.offset.x;
         bool first = frac(position) < 0.5;
         if (first)
             return C.evaluate(inputs.color1, domain);
@@ -1011,7 +1029,7 @@ COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX,
 ```rust
 pub struct NodeFile { /* private */ }
 impl NodeFile {
-    pub fn new(path: impl AsRef<Path>, type_name: &str) -> Result<Self>;
+    pub fn new(path: impl AsRef<Path>, type_name: impl Into<String>) -> Result<Self>;
 }
 
 pub struct NodeLibrary { /* private */ }
@@ -1022,7 +1040,9 @@ impl NodeLibrary {
 }
 ```
 
-`replace` accepts only `ND_checkerboard_color3` in `M1`, and any other name is an `UnknownNode` error. A replacement receives the inputs of the original node. It applies to every material, because the link-time type is one for each kernel.
+`replace` accepts only `ND_checkerboard_color3` in `M1`, and any other name is an `UnknownNode` error. A second file for the same node is a `NodeAlreadyReplaced` error. The parameter `color` of `check` comes with step 6 of COR-72.
+
+A replacement receives the inputs of the original node. It applies to every material, because the link-time type is one for each kernel.
 
 This answers `OPQ-3` for `M1` alone: a node library is one Slang file and a type name. New node names, inputs that a node declares itself, several textures in one scene, and a library of many files wait for `M2`, which can use dynamic dispatch when slang-rust offers it.
 
@@ -1030,17 +1050,39 @@ COR-60. `NodeFile::new` accepts a type name that is one identifier of ASCII lett
 
 The file name needs the extension `.slang`, because Slang adds it to any other name and would open another file.
 
-`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. A type alias of `SceneTexture` in the node file still aborts the process, and no check of names can find it.
+`NodeFile::new` also rejects the type names `SceneTexture`, the link-time type of the kernel, and `ITexture`, its interface, because a wrapper that exports either one as the texture crashes the process. An alias of `SceneTexture` has the same effect, and COR-61 finds it.
 
-COR-61. `NodeLibrary::check` compiles in three steps with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. `Render::new` runs the same steps first, with the kernels that it needs and the `ShaderFiles` of its context:
+The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, such as `scene`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
 
-1. It loads `soma.texture` and then compiles the node file alone in the same session. With this order, a file beside the node file cannot replace `soma.texture` (COR-7). An error in the node file gives the text of Slang unchanged, with its file, line, and column.
-2. It compiles a small module that exports the named type as `ITexture`. An error means that the type is missing, misspelled, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message, such as ``the file `stripes.slang` has no public type `Stripes` that implements `ITexture` ``.
-3. It compiles the path tracing kernel with the node for the colour build that `color` selects, and the debug kernel with the node for `Rgb`, the only colour type of that kernel. An error here gives the lines that name the user's file first, and the full text through `Error::shader_log`.
+No other public type of the node file may have the name of a type of the renderer, because Slang can then report an ambiguous name. In a file without any visibility modifier, every declaration is public.
 
-Without a node file, only the third step runs, with the built-in texture.
+COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper.
 
-The kinds are `InvalidNode` for these steps and `Shader` for a failure without a node file, which is a defect of the renderer. `slang-compiler` returns diagnostics as text only, so the renderer finds the user's lines by the path in them. When no line matches, it shows the whole text.
+The check has these steps:
+
+1. It reads the node file, and rejects one that is not UTF-8 or contains a zero byte.
+2. It loads the wrapper of each kernel without the node file, and rejects a type name that is already in use (COR-60). This also loads the modules of the renderer before the node file, as COR-7 requires.
+3. It compiles the node file in the same session. The error gives the text of Slang with its file, line, and column.
+4. It rejects each shader parameter that the file or its imports declare, such as a global `uniform` value or a buffer, because the renderer sets none of them. The error gives their names. The step also rejects a specialization constant, even one with a default value. Functions and `static const` values are allowed.
+5. It looks up the type through a small generated module that imports the node file as the wrapper does, so a private type of the same name in an import does no harm. It rejects a type that is missing, and one that stands for `SceneTexture`: as an alias, through an import, or with `SceneTexture` as a type argument. When the file also passes on another type of the same name with `__exported import`, the type counts as missing, and the message names this cause too.
+6. It compiles another generated module, which exports the named type as `ITexture`. An error here, or in step 5 for a type that exists, means that the type is not public, has type parameters, or lacks the interface. Slang reports this only against the generated module, so the renderer writes its own message.
+7. It compiles the path tracing kernel with the node for the colour build that `color` selects, and the debug kernel with the node for `Rgb`, the only colour type of that kernel.
+
+Without a node file, `NodeLibrary::check` runs only step 7, with the built-in texture.
+
+`Render::new` runs only a part of the check, as COR-8 specifies.
+
+The check compiles with the settings that `slang-rhi` uses on Vulkan: SPIR-V without a profile, the macro `__VULKAN__` with the value `1`, the scalar layout, and row-major matrices. Code that depends on them is therefore checked as the device compiles it.
+
+The check also assumes `spvRayQueryKHR`, the capability of the ray queries that COR-4 requires. `slang-rhi` passes every capability that the GPU reports to Slang, and the check does not know the others. It can therefore accept a file with a `__target_switch` on one of those that the device rejects, or reject one that the device accepts.
+
+Slang loads a compiled module `name.slang-module` in place of `name.slang`, even when it is out of date, and gives no message. `slango` 1.0.0 has no option against this. In steps 3, 5, and 6, and whenever a context lists the files (COR-8), the renderer therefore asks Slang which modules it loaded, and rejects a compiled one with an error that names it. This covers the node file and every module that it imports, so a node file cannot use a library that exists only as a compiled module.
+
+A compile error in step 7, or in the load on the device, shows the errors in the node file and in the files that it imports. Slang returns diagnostics as text only, so the renderer keeps each error whose place is neither in the wrapper nor in a file of the renderer. When there is none, the error shows the whole text, and if that text reports an ambiguous name, it advises the user to rename the type or the function.
+
+The text of an error in step 3 or 7, or in the load on the device, cuts each long line of Slang, except one that gives a place. `Error::shader_log` has the whole text.
+
+A problem with the node file is an `InvalidNode` error, and so is a shader that does not compile with a node file. A shader that does not compile without one is a `Shader` error, which is a defect of the renderer. A failure to start the compiler, to load the modules of the renderer, or to list the files that Slang read has the same kind.
 
 ## 11. Image Output
 
@@ -1109,8 +1151,10 @@ soma render /tmp/scenes/room.usda --output /tmp/ids.exr --kernel debug --view in
 ```
 
 - `devices` prints one adapter name on each line of standard output, followed by ` (software renderer)` for an adapter of the kind `Software`. This mark is not part of the name, so `--adapter` does not accept it.
-- `check` reads the scene, translates its materials and lights, decodes a dome image, and compiles the kernels with the node files (COR-61). It needs no GPU and writes no image.
+- `check` reads the scene, translates the materials of its visible instances and its lights, decodes a dome image, and compiles the kernels with the node file (COR-61). It needs no GPU and writes no image.
 - `render` renders one image.
+
+`check` prints one line for each part that passes and stops at the first part that fails, so a later part can hold another error. With `--default-material`, it prints that it did not check the materials. It never checks the cameras or whether a GPU accepts the shaders. The lights and the dome image come with steps 7 and 9 of COR-72.
 
 These options apply to `check` and `render`:
 
@@ -1119,7 +1163,7 @@ These options apply to `check` and `render`:
 | `--time CODE` | The default time | The time code to read |
 | `--lenient` | Off, which is strict | Use `Strictness::Lenient` in the reader. It does not affect errors of the renderer |
 | `--asset-root DIR` | None | Another asset root. It can be repeated |
-| `--node NAME=FILE:TYPE` | None | Replace a built-in node |
+| `--node NAME=FILE:TYPE` | None | Replace a built-in node (COR-59). The name ends at the first `=`, and the type starts after the last `:` |
 | `--default-material` | Off | Replace every material with the default one |
 | `--color rgb\|spectral` | `spectral` | The colour build |
 | `--wavelengths N` | 4 | Wavelengths of a path in the spectral build |
@@ -1149,13 +1193,15 @@ These options apply to `render` only:
 
 When the scene has no camera with the name that `--camera` gives, or has several cameras and the option is absent, the error lists every camera of the scene.
 
-The tool ignores no option silently, so each of these is a usage error:
+Each of these is a usage error, because the tool would otherwise ignore an option silently:
 
 - An option of another kernel or view.
 - `--solid-color` with `--wireframe-over none`.
 - `--samples`, `--seed`, or `--exposure` when `--view` names a channel.
 - `--exposure` without `--preview`.
 - `--wavelengths` with `--color rgb`.
+
+A `--node` without a visible effect is not an error. When the output shows no texture, as with `--view depth` alone, the tool still checks the node file, but it does not say that the option has no effect.
 
 It is also a usage error when `--output` and `--preview` name the same file, directly or through a symbolic link, because the preview would replace the image.
 
@@ -1171,7 +1217,7 @@ The first interrupt from the keyboard cancels the pass, writes the image of the 
 | --- | --- |
 | 0 | Success, including a run with warnings |
 | 1 | The scene, a material, a light, or a node file has an error, or the scene is too large (`SceneTooLarge`) |
-| 2 | The command line is wrong, its values give an `InvalidRenderTarget` error or an `InvalidOptions` error of the reader, or it does not determine a camera of the scene |
+| 2 | The command line is wrong or does not determine a camera of the scene, or its values give an `InvalidRenderTarget`, `UnknownNode`, or `NodeAlreadyReplaced` error or an `InvalidOptions` error of the reader |
 | 3 | No suitable GPU, a software renderer without `--adapter`, not enough GPU memory, or a failure of the GPU |
 | 4 | An output file, standard output, or the files of COR-6 (`TemporaryFiles`) cannot be written. When only the preview cannot be written, the error says that the image was written |
 | 5 | A shader of the renderer does not compile (`Shader`), which is a defect of the renderer |
@@ -1194,11 +1240,16 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `UnsupportedMaterial` | COR-43 |
 | `UnsupportedLight` | COR-45 and COR-48 |
 | `InvalidImage` | COR-49 |
-| `UnknownNode`, `InvalidNode` | COR-59 to COR-61 |
-| `Shader` | A shader of the renderer does not compile |
+| `UnknownNode`, `NodeAlreadyReplaced` | COR-59 |
+| `InvalidNode` | COR-8, COR-60, and COR-61 |
+| `Shader` | COR-61 |
 | `Output` | An image file cannot be written, or the image lacks what the preview shows (COR-63) |
 
 The source of an error holds its text in a private type, so no type of `slango` becomes part of the API.
+
+The text of an error and of its sources can quote a file of the user, and some characters change what a terminal shows. The text therefore escapes all control characters except newline and tab, the line and paragraph separators of Unicode, and the characters that change the direction of text.
+
+When the code of a shader is the cause, `Error::shader_log` returns the whole text of the Slang compiler without escapes, so a caller escapes it before showing it in a terminal.
 
 ## 14. Tests
 
@@ -1227,6 +1278,7 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | --- | --- | --- |
 | Debug channels | A ray caster on the CPU, written for the tests | A ray query whose hit or distance differs from the reference beyond a tolerance, and a wrong transform, index, or normal, including mirrored instances |
 | Views | The same ray caster, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
+| Node files | The colours that the node gives for the UVs of the same image | A node that is ignored, that receives wrong inputs, or that changes during a render |
 | Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
 | `sample` against `pdf` | A chi-squared test of the histogram of directions, with a bin of its own for the rejected samples of the microfacet lobe, which point below the surface. The integral of the density and the share of that bin add up to 1 | A mismatch in a BSDF, a light, or the dome |
 | Furnace | The known radiance of a constant environment | Energy that a BSDF creates, and wrong weights |
@@ -1260,7 +1312,6 @@ COR-71. The dome light has these tests:
 | `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | The option `--color` |
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
-| `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date, and gives no message. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists. | The option `--node`, with which a user passes a node file |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
 | `COQ-9` | How does the offset of COR-55 reach the shader `shade`? It needs the transform that the ray query reports, and the buffer `hit` of COR-40 does not hold it. The proposal is that `intersect` computes $\delta$ and stores it, because that needs one value for each path. The other choice is a buffer for the whole transform. | The path tracer |
 | `COQ-11` | Which term does the triangle test need in COR-55 for a driver that computes the edge functions in single precision? A narrow triangle can need more than $8u$ there. | GPU tests on a newer version of lavapipe |
@@ -1284,7 +1335,15 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 
 ## 17. Security Considerations
 
-A node file is code that the user chose to run (PRP-27). Slang can import any file that the user can read, and `slango` adds no bounds checks, so a faulty node can read or write outside a buffer on the GPU. A scene file cannot name a node file, and the renderer never derives a path of Slang code from a scene.
+A node file and the files that it imports are programs that run on the GPU, so a user runs only those from a source that they trust (PRP-27). A scene file cannot name a node file, and the renderer never derives a path of Slang code from a scene.
+
+The checks of COR-61 find mistakes, such as code that does not compile, a shader parameter that nothing sets, or a compiled module that can be out of date. They do not show that a file is safe. A file that passes them can still have these effects, which the renderer does not prevent:
+
+- An endless loop can block the GPU until the driver resets it.
+- An access outside the bounds of an array or a buffer can read or write other data on the GPU, because `slango` adds no bounds checks.
+- A read from a `static` buffer or texture that nothing sets, or through a `DescriptorHandle` that the file makes up, can give any value. The check sees neither.
+
+The check itself also carries a risk, because it compiles the node file. An `import` or an `#include` can make Slang read any file that the user can read, even when the node file then fails the check. An error message and `Error::shader_log` can quote lines of such a file, so a user who shares them can disclose its contents.
 
 The directory of COR-6 is readable and writable only by the user. Another user could otherwise replace a kernel between its writing and its compilation.
 
@@ -1295,6 +1354,8 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 Each CI job caches the compiled Slang, because the native build is slow. The cache has to hold the file `CACHEDIR.TAG` beside the folder `slang-src`, because the build ignores the folder without that file. `.github/workflows/ci.yml` defines the rest of the caching.
 
 A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
+
+COR-60 rejects a backslash in the path of a node file, so an absolute Windows path does not work. On Windows, `slango` uses Direct3D 12, whose settings differ from those of the check in COR-61. The renderer does not show the warnings of Slang about a node file that compiles.
 
 The process can abort when a C++ exception escapes from Slang or slang-rhi. The tool cannot catch this, so it prints no message of its own.
 
@@ -1309,6 +1370,7 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 - [OPTIX-TOOLKIT] NVIDIA OptiX Toolkit, the file `SelfIntersectionAvoidanceImpl.h` at commit `95670aba45819970ec06380f0ed3d7c388fcb184`, under BSD-3-Clause, <https://github.com/NVIDIA/optix-toolkit/blob/95670aba45819970ec06380f0ed3d7c388fcb184/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance/SelfIntersectionAvoidanceImpl.h>.
 - [PBRT4] pbrt-v4, the file `src/pbrt/util/spectrum.cpp`, under Apache-2.0, <https://github.com/mmp/pbrt-v4>.
 - [RGB2SPEC] The reference code of [JAKOB2019], <https://github.com/mitsuba-renderer/rgb2spec>.
+- [SLANG-12349] Slang, issue 12349, "[Vulkan] Global ParameterBlock resource omitted from pipeline layout when entry point has a uniform parameter", <https://github.com/shader-slang/slang/issues/12349>.
 - [USDLUX] OpenUSD, the schema UsdLux, attribute `inputs:normalize` of `LightAPI`, <https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/release/pxr/usd/usdLux/schema.usda>.
 - [VEACH1997] Veach, "Robust Monte Carlo Methods for Light Transport Simulation", Ph.D. dissertation, 1997, <https://graphics.stanford.edu/papers/veach_thesis/>.
 - [VULKAN-SPIRV] Khronos Group, Vulkan Specification, appendix "Vulkan Environment for SPIR-V", <https://docs.vulkan.org/spec/latest/appendices/spirvenv.html>.

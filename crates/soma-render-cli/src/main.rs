@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 use soma_render::ErrorKind;
 use soma_render::gpu::AdapterKind;
 
+mod check;
 mod render;
+mod scene;
 
 /// Render scenes with the path tracer Soma Render
 #[derive(Parser)]
@@ -24,6 +26,11 @@ struct Arguments {
 enum Command {
     /// Print the name of each GPU on a line of its own, and mark software renderers
     Devices,
+    /// Read a scene, translate its materials, and compile the shaders with the node files, without a GPU
+    ///
+    /// It does not check the cameras, the lights, or whether a GPU accepts the
+    /// shaders.
+    Check(check::CheckArguments),
     /// Render a USD scene to an EXR file
     Render(Box<render::RenderArguments>),
 }
@@ -56,7 +63,9 @@ impl Failure {
 
 fn exit_status(kind: ErrorKind) -> u8 {
     match kind {
-        ErrorKind::InvalidRenderTarget => 2,
+        ErrorKind::InvalidRenderTarget
+        | ErrorKind::UnknownNode
+        | ErrorKind::NodeAlreadyReplaced => 2,
         ErrorKind::NoGpu
         | ErrorKind::GpuUnsupported
         | ErrorKind::OutOfGpuMemory
@@ -121,6 +130,7 @@ fn run() -> Result<ExitCode, Failure> {
     };
     match arguments.command {
         Command::Devices => devices()?,
+        Command::Check(arguments) => check::check(&arguments)?,
         Command::Render(arguments) => render::render(*arguments)?,
     }
     Ok(ExitCode::SUCCESS)
@@ -162,7 +172,7 @@ fn report(output: &mut impl io::Write, failure: &Failure) -> io::Result<()> {
         )?;
     }
     if let Failure::Scene(error) = failure {
-        render::write_diagnostics(output, error.diagnostics(), error.dropped())?;
+        scene::write_diagnostics(output, error.diagnostics(), error.dropped())?;
     }
     Ok(())
 }
@@ -190,6 +200,8 @@ mod tests {
             (ErrorKind::SceneTooLarge, 1),
             (ErrorKind::UnsupportedMaterial, 1),
             (ErrorKind::InvalidRenderTarget, 2),
+            (ErrorKind::UnknownNode, 2),
+            (ErrorKind::NodeAlreadyReplaced, 2),
             (ErrorKind::NoGpu, 3),
             (ErrorKind::OutOfGpuMemory, 3),
             (ErrorKind::GpuUnsupported, 3),

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::{Channel, PassStatus, Render, RenderTarget};
 use crate::gpu::{GpuContext, GpuOptions};
 use crate::math::{Affine3, Vec3};
+use crate::node::NodeLibrary;
 use crate::output::RenderedImage;
 use crate::scene::{
     Camera, CameraId, Input, Instance, Material, MaterialGraph, Mesh, Node, Object, OutputRef,
@@ -87,7 +88,7 @@ pub(super) fn render_on(
     scene: &Scene,
     target: &RenderTarget,
 ) -> RenderedImage {
-    let mut render = Render::new(context, scene, target).unwrap();
+    let mut render = Render::new(context, scene, target, &NodeLibrary::new()).unwrap();
     while render.render_pass().unwrap() != PassStatus::Finished {}
     render.read_image().unwrap()
 }

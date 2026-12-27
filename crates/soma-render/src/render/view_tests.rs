@@ -4,6 +4,7 @@ mod gpu {
     use crate::ErrorKind;
     use crate::gpu::GpuContext;
     use crate::math::{Affine3, Vec3, dot};
+    use crate::node::NodeLibrary;
     use crate::output::RenderedImage;
     use crate::render::channel_tests::gpu::{
         Placed, camera_away_from_the_origin, expected_values, scene_with_gaps_in_the_identifiers,
@@ -660,7 +661,7 @@ mod gpu {
         target: &RenderTarget,
         passes: u32,
     ) -> RenderedImage {
-        let mut render = Render::new(context, scene, target).unwrap();
+        let mut render = Render::new(context, scene, target, &NodeLibrary::new()).unwrap();
         for samples in 1..=passes {
             let status = render.render_pass().unwrap();
             assert_eq!(status, PassStatus::Added { samples });
@@ -734,7 +735,7 @@ mod gpu {
         for view in ALL_VIEWS {
             let mut target = target(id, view, 1);
             target.aovs = vec![Channel::Depth, Channel::Material];
-            let render = Render::new(&context, &scene, &target).map(|_| ());
+            let render = Render::new(&context, &scene, &target, &NodeLibrary::new()).map(|_| ());
             let texture = View::Solid {
                 coloring: SolidColoring::Texture,
             };
@@ -753,7 +754,7 @@ mod gpu {
         assert!(image.colors.is_none());
         assert!(layer(&image, Channel::Material).iter().all(|it| it[0] == 1));
         target.aovs.push(Channel::Opacity);
-        let error = Render::new(&context, &scene, &target).unwrap_err();
+        let error = Render::new(&context, &scene, &target, &NodeLibrary::new()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedMaterial);
     }
 

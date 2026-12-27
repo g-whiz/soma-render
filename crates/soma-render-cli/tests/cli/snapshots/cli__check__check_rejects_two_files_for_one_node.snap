@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: cannot replace a node: `ND_checkerboard_color3` is already replaced by `A` of `/tmp/a.slang`
+--- end

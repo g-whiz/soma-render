@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: "check(directory.path(), &scene, \"\", &[\"--default-material\"])"
+---
+status: 0
+--- stdout
+the scene can be read
+the materials were not checked, because --default-material replaces them
+the shaders compile
+--- stderr
+--- end

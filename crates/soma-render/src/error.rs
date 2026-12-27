@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// The category of an [`Error`].
 ///
@@ -50,6 +50,10 @@ pub enum ErrorKind {
     /// The path, the type name, or the code of a Slang file from a user is
     /// not usable.
     InvalidNode,
+    /// No node with this name can be replaced.
+    UnknownNode,
+    /// The node was already replaced by another file.
+    NodeAlreadyReplaced,
     /// A shader of the renderer does not compile, which is a defect of this
     /// crate.
     Shader,
@@ -76,7 +80,8 @@ pub enum ErrorKind {
 pub struct Error {
     kind: ErrorKind,
     operation: &'static str,
-    detail: String,
+    detail: Box<str>,
+    shader_log: Option<Box<str>>,
     source: Option<Cause>,
 }
 
@@ -97,7 +102,7 @@ impl Cause {
 
 impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        write!(f, "{}", Escaped(&self.text))
     }
 }
 
@@ -108,12 +113,42 @@ impl StdError for Cause {
     }
 }
 
+struct Escaped<'a>(&'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for character in self.0.chars() {
+            let is_layout = matches!(character, '\n' | '\t');
+            if !is_layout && (character.is_control() || changes_text_direction(character)) {
+                write!(f, "{}", character.escape_default())?;
+            } else {
+                f.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn changes_text_direction(character: char) -> bool {
+    matches!(
+        character,
+        '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
 impl Error {
     pub(crate) fn new(kind: ErrorKind, operation: &'static str, detail: impl Into<String>) -> Self {
         Self {
             kind,
             operation,
-            detail: detail.into(),
+            detail: detail.into().into_boxed_str(),
+            shader_log: None,
             source: None,
         }
     }
@@ -121,6 +156,25 @@ impl Error {
     pub(crate) fn caused_by(mut self, error: &(dyn StdError + 'static)) -> Self {
         self.source = Some(Cause::new(error));
         self
+    }
+
+    pub(crate) fn with_shader_log(mut self, log: &str) -> Self {
+        self.shader_log = (!log.is_empty()).then(|| log.into());
+        self
+    }
+
+    /// Returns everything that the shader compiler said, when the code of a
+    /// shader is the cause.
+    ///
+    /// The text of the error shows the part of it that concerns the file of the
+    /// user. The rest names files that the renderer generates.
+    ///
+    /// The log is unchanged, so it can quote control characters of the file.
+    /// Escape them before you show the log in a terminal. The text of the error
+    /// has them escaped already.
+    #[must_use]
+    pub fn shader_log(&self) -> Option<&str> {
+        self.shader_log.as_deref()
     }
 
     /// Returns the category of this error.
@@ -132,7 +186,7 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot {}: {}", self.operation, self.detail)
+        write!(f, "cannot {}: {}", self.operation, Escaped(&self.detail))
     }
 }
 
@@ -159,6 +213,18 @@ mod tests {
     use std::error::Error as StdError;
 
     use super::{Error, ErrorKind};
+
+    #[test]
+    fn display_escapes_control_and_direction_characters_except_lines_and_tabs() {
+        let text = "a\u{1b}\u{85}\u{202e}b\n\tc\r\u{e9}";
+        let escaped = "a\\u{1b}\\u{85}\\u{202e}b\n\tc\\r\u{e9}";
+        let error = Error::new(ErrorKind::Shader, "load", text)
+            .caused_by(&std::io::Error::other(text))
+            .with_shader_log(text);
+        assert_eq!(error.to_string(), format!("cannot load: {escaped}"));
+        assert_eq!(error.source().unwrap().to_string(), escaped);
+        assert_eq!(error.shader_log(), Some(text));
+    }
 
     #[test]
     fn caused_by_keeps_the_text_of_every_source() {

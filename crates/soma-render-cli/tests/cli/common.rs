@@ -14,3 +14,11 @@ pub(crate) fn transcript(output: &Output) -> String {
         String::from_utf8(output.stderr.clone()).unwrap(),
     )
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) fn full_device() -> std::fs::File {
+    std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap()
+}

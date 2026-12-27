@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::discriminant;
 
-use super::upload::{check_size, checked_u32};
+use super::upload::{check_size, checked_u32, visible_materials};
 use crate::math::{Rgb, Vec2, Vec3};
+use crate::node::CHECKERBOARD;
 use crate::scene::{Input, Material, Node, OutputRef, Scene, Value};
 use crate::{Error, ErrorKind, Result};
 
@@ -11,7 +12,6 @@ const TRANSLATE: &str = "translate the materials of the scene";
 
 const OPEN_PBR: &str = "ND_open_pbr_surface_surfaceshader";
 const PREVIEW_SURFACE: &str = "UsdPreviewSurface";
-const CHECKERBOARD: &str = "ND_checkerboard_color3";
 
 const MAX_PROBLEMS: usize = 100;
 const MAX_QUOTED_BYTES: usize = 1024;
@@ -44,6 +44,40 @@ impl MaterialTable {
             records,
         })
     }
+}
+
+/// Checks that the renderer supports the materials of a scene.
+///
+/// Use it to find every unsupported part of a scene without a GPU.
+/// [`Render::new`](super::Render::new) reports the same problems, but only when
+/// the image shows a parameter of a material. This function checks every
+/// material of a visible instance, whatever an image would show.
+///
+/// # Examples
+///
+/// ```
+/// use soma_render::render::check_materials;
+/// # use soma_render::scene::{Scene, SceneMetadata, UpAxis};
+/// # let scene = Scene::new(SceneMetadata {
+/// #     up_axis: UpAxis::Y,
+/// #     metres_per_unit: 1.0,
+/// #     time_codes_per_second: 24.0,
+/// #     time_range: None,
+/// # })?;
+///
+/// check_materials(&scene)?;
+/// # Ok::<(), soma_render::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns an [`Error`] of the kind [`ErrorKind::UnsupportedMaterial`] when a
+/// material has a part that the renderer does not support. The text of the error
+/// lists the first 100 such parts and the number of the others. The kind is
+/// [`ErrorKind::SceneTooLarge`] when the materials do not fit in a buffer of a
+/// GPU.
+pub fn check_materials(scene: &Scene) -> Result<()> {
+    MaterialTable::new(scene, &visible_materials(scene)).map(drop)
 }
 
 #[derive(Default)]
@@ -495,12 +529,13 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BaseColor, MAX_PROBLEMS, MaterialTable, OpenPbr, Problems, TextureInputs, translate,
+        BaseColor, MAX_PROBLEMS, MaterialTable, OpenPbr, Problems, TextureInputs, check_materials,
+        translate,
     };
     use crate::ErrorKind;
     use crate::math::{Rgb, Vec2, Vec3};
-    use crate::render::testing::{camera, connection, material, node, scene};
-    use crate::scene::{Input, Material, Value};
+    use crate::render::testing::{at, camera, connection, material, node, scene, triangle};
+    use crate::scene::{Input, Material, Value, Visibility};
 
     const RED: Rgb = Rgb {
         r: 0.75,
@@ -978,6 +1013,33 @@ mod tests {
         let table = MaterialTable::new(&scene, &[2, 0, 2]).unwrap();
         assert_eq!(table.indices, [1, 0, 1]);
         assert_eq!(table.records, [OpenPbr::default().to_record(); 2]);
+    }
+
+    #[test]
+    fn check_materials_looks_only_at_the_materials_of_visible_instances() {
+        let (mut scene, _) = scene(&[(triangle(), at([0.0; 3]))], camera());
+        let (object, _) = scene.objects().next().unwrap();
+        let (instance, _) = scene.instances().next().unwrap();
+        let mut edit = scene.edit();
+        let coated = edit
+            .add_material(open_pbr(&[("coat_weight", number(0.5))]))
+            .unwrap();
+        edit.commit().unwrap();
+        check_materials(&scene).unwrap();
+
+        let mut edit = scene.edit();
+        edit.set_object_materials(object, vec![Some(coated)])
+            .unwrap();
+        edit.commit().unwrap();
+        let error = check_materials(&scene).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedMaterial);
+        assert!(error.to_string().contains("coat_weight"), "{error}");
+
+        let mut edit = scene.edit();
+        edit.set_instance_visibility(instance, Visibility::Hidden)
+            .unwrap();
+        edit.commit().unwrap();
+        check_materials(&scene).unwrap();
     }
 
     #[test]

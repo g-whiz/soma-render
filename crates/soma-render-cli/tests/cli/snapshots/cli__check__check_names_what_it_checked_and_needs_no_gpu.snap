@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: "check(directory.path(), SCENE, \"\", &[])"
+---
+status: 0
+--- stdout
+the scene can be read
+the renderer supports the materials of all visible instances
+the shaders compile
+--- stderr
+--- end

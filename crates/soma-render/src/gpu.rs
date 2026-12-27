@@ -11,7 +11,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use slang_rhi::AdapterType;
-use slango::{AdapterSelection, Device, DeviceOptions, DeviceType};
+use slango::{AdapterSelection, Device, DeviceOptions, DeviceType, RayTracingSupport};
 
 use crate::{Error, ErrorKind, Result};
 
@@ -19,6 +19,25 @@ pub(crate) mod kernel;
 
 const CREATE: &str = "create the GPU context";
 const LIST: &str = "list the GPUs";
+
+pub(crate) struct Feature {
+    name: &'static str,
+    is_supported: fn(RayTracingSupport) -> bool,
+    pub(crate) capability: Option<&'static str>,
+}
+
+pub(crate) const REQUIRED: [Feature; 2] = [
+    Feature {
+        name: "acceleration structures",
+        is_supported: RayTracingSupport::acceleration_structures,
+        capability: None,
+    },
+    Feature {
+        name: "ray queries",
+        is_supported: RayTracingSupport::ray_queries,
+        capability: Some("spvRayQueryKHR"),
+    },
+];
 
 const NONE_FOUND: &str = "no GPU was found, or the driver of the GPU does not load";
 const UNLISTED: &str = "the graphics library failed";
@@ -117,10 +136,7 @@ impl GpuContext {
         let support = device.ray_tracing_support();
         check_features(
             device.adapter_name(),
-            [
-                ("acceleration structures", support.acceleration_structures()),
-                ("ray queries", support.ray_queries()),
-            ],
+            REQUIRED.map(|feature| (feature.name, (feature.is_supported)(support))),
         )?;
         let adapter_kind = kind_of(device.adapter_name(), &adapters()?);
         Ok(Self {

@@ -1,4 +1,3 @@
-use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -10,15 +9,15 @@ use soma_render::render::{
     Channel, FilmSettings, MaterialOverride, PassStatus, Region, Render, RenderTarget,
     SamplingSettings, SolidColoring, View, WireframeBackground,
 };
-use soma_render::scene::{CameraId, Scene, SceneTime, TimeCode};
-use soma_render_usd::{Diagnostic, DroppedDiagnostics, ReadOptions, Strictness, read_scene};
+use soma_render::scene::{CameraId, Scene};
 
 use crate::Failure;
+use crate::scene::SceneArguments;
 
 #[derive(Args)]
 pub(crate) struct RenderArguments {
-    /// The USD file with the scene
-    scene: PathBuf,
+    #[command(flatten)]
+    scene: SceneArguments,
     /// The EXR file to write, which replaces an existing file
     #[arg(long, value_name = "FILE")]
     output: PathBuf,
@@ -65,9 +64,6 @@ pub(crate) struct RenderArguments {
     /// The number that selects the random samples [default: 0]
     #[arg(long, value_name = "N")]
     seed: Option<u32>,
-    /// Replace every material with the default one, which is a light grey
-    #[arg(long)]
-    default_material: bool,
     /// The prim path of the camera, which is needed when the scene has several
     #[arg(long, value_name = "NAME")]
     camera: Option<String>,
@@ -77,15 +73,6 @@ pub(crate) struct RenderArguments {
     /// The part of the image to render, as the pixels to its left and above it, its width, and its height [default: the whole image]
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region)]
     region: Option<Region>,
-    /// The time code at which animated values are read [default: the values without animation]
-    #[arg(long, value_name = "CODE", allow_negative_numbers = true, value_parser = parse_time)]
-    time: Option<TimeCode>,
-    /// Leave out broken content of the scene instead of failing
-    #[arg(long)]
-    lenient: bool,
-    /// Another directory from which the scene can open files, which can be repeated
-    #[arg(long, value_name = "DIR")]
-    asset_root: Vec<PathBuf>,
     /// A part of the name of the GPU to use, as `soma devices` prints it without the mark ` (software renderer)`
     #[arg(long, value_name = "TEXT")]
     adapter: Option<String>,
@@ -186,13 +173,6 @@ fn parse_region(text: &str) -> Result<Region, &'static str> {
     )
 }
 
-fn parse_time(text: &str) -> Result<TimeCode, String> {
-    let value = text
-        .parse()
-        .map_err(|error: std::num::ParseFloatError| error.to_string())?;
-    TimeCode::new(value).map_err(|error| error.to_string())
-}
-
 pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     let film = film_settings(&arguments);
     film.check().map_err(Failure::Renderer)?;
@@ -200,32 +180,22 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     sampling.check().map_err(Failure::Renderer)?;
     let view = view(&arguments)?;
     check_outputs(&arguments.output, arguments.preview.as_deref())?;
-    let outcome =
-        read_scene(&arguments.scene, &read_options(&arguments)).map_err(Failure::Scene)?;
-    #[expect(
-        let_underscore_drop,
-        clippy::let_underscore_must_use,
-        reason = "a failed write to standard error has no other stream to be reported on, and the image does not depend on it"
-    )]
-    let _ = write_diagnostics(
-        &mut io::stderr().lock(),
-        &outcome.diagnostics,
-        outcome.dropped,
-    );
+    let nodes = arguments.scene.nodes()?;
+    let scene = arguments.scene.read()?;
 
     let mut imager = ImagerSettings::default();
     imager.exposure = arguments.exposure.unwrap_or(imager.exposure);
-    let mut target = RenderTarget::new(find_camera(&outcome.scene, arguments.camera.as_deref())?);
+    let mut target = RenderTarget::new(find_camera(&scene, arguments.camera.as_deref())?);
     target.film = film;
     target.kernel = view.into();
     target.sampling = sampling;
     target.aovs = arguments.aov;
-    if arguments.default_material {
+    if arguments.scene.replaces_materials() {
         target.material_override = MaterialOverride::Default;
     }
 
     let context = open_gpu(arguments.adapter)?;
-    let mut render = Render::new(&context, &outcome.scene, &target).map_err(Failure::Renderer)?;
+    let mut render = Render::new(&context, &scene, &target, &nodes).map_err(Failure::Renderer)?;
     while render.render_pass().map_err(Failure::Renderer)? != PassStatus::Finished {}
     let image = render.read_image().map_err(Failure::Renderer)?;
     write_exr(&arguments.output, &image).map_err(Failure::Renderer)?;
@@ -355,34 +325,6 @@ fn real_path(path: &Path) -> PathBuf {
     existing.or_else(new).unwrap_or_else(|| path.to_owned())
 }
 
-fn read_options(arguments: &RenderArguments) -> ReadOptions {
-    let mut options = ReadOptions::default();
-    options.time = arguments.time.map_or(SceneTime::Default, SceneTime::At);
-    options.asset_roots.clone_from(&arguments.asset_root);
-    if arguments.lenient {
-        options.strictness = Strictness::Lenient;
-    }
-    options
-}
-
-pub(crate) fn write_diagnostics(
-    output: &mut impl Write,
-    diagnostics: &[Diagnostic],
-    dropped: Option<DroppedDiagnostics>,
-) -> io::Result<()> {
-    for diagnostic in diagnostics {
-        writeln!(output, "{diagnostic}")?;
-    }
-    if let Some(dropped) = dropped {
-        writeln!(
-            output,
-            "{}: {} more problems of the scene are not shown",
-            dropped.highest_severity, dropped.count
-        )?;
-    }
-    Ok(())
-}
-
 fn find_camera(scene: &Scene, wanted: Option<&str>) -> Result<CameraId, Failure> {
     let mut candidates = scene
         .cameras()
@@ -427,15 +369,11 @@ fn check_adapter(name: &str, kind: AdapterKind, is_named: bool) -> Result<(), Fa
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
-    use std::path::{Path, PathBuf};
 
     use clap::Parser as _;
     use soma_render::gpu::AdapterKind;
     use soma_render::math::Affine3;
-    use soma_render::scene::{
-        Camera, Scene, SceneMetadata, SceneTime, TimeCode, Transform, UpAxis,
-    };
-    use soma_render_usd::Strictness;
+    use soma_render::scene::{Camera, Scene, SceneMetadata, Transform, UpAxis};
 
     use soma_render::output::{ImagerSettings, PreviewSource};
     use soma_render::render::{
@@ -444,8 +382,7 @@ mod tests {
 
     use super::{
         RenderArguments, check_adapter, check_outputs, find_camera, parse_distance, parse_exposure,
-        parse_region, parse_resolution, parse_time, preview_source, read_options,
-        sampling_settings, view,
+        parse_region, parse_resolution, preview_source, sampling_settings, view,
     };
     use crate::{Arguments, Command, Failure};
 
@@ -631,28 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn read_options_follow_the_arguments() {
-        let options = |more: &[&str]| read_options(&arguments(more));
-        let default = options(&[]);
-        assert_eq!(default.time, SceneTime::Default);
-        assert_eq!(default.strictness, Strictness::Strict);
-        assert_eq!(default.asset_roots, Vec::<PathBuf>::new());
-
-        let changed = options(&[
-            "--time",
-            "-2.5",
-            "--lenient",
-            "--asset-root",
-            "one",
-            "--asset-root",
-            "two",
-        ]);
-        assert_eq!(changed.time, SceneTime::At(TimeCode::new(-2.5).unwrap()));
-        assert_eq!(changed.strictness, Strictness::Lenient);
-        assert_eq!(changed.asset_roots, [Path::new("one"), Path::new("two")]);
-    }
-
-    #[test]
     fn parse_resolution_accepts_two_positive_numbers_only() {
         let sides = parse_resolution("640x480").unwrap().map(NonZeroU32::get);
         assert_eq!(sides, [640, 480]);
@@ -707,17 +622,6 @@ mod tests {
             std::os::unix::fs::symlink("image", &other).unwrap();
             let failure = check_outputs(&image, Some(&other)).unwrap_err();
             assert!(matches!(failure, Failure::Usage(_)), "{failure}");
-        }
-    }
-
-    #[test]
-    fn parse_time_rejects_what_is_not_finite() {
-        assert_eq!(
-            parse_time("-1.5").unwrap().value().to_bits(),
-            (-1.5_f64).to_bits()
-        );
-        for text in ["", "noon", "NaN", "inf"] {
-            assert!(parse_time(text).is_err(), "{text}");
         }
     }
 }

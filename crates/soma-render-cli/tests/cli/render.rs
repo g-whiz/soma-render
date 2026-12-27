@@ -135,6 +135,17 @@ fn render_reports_a_scene_that_does_not_exist() {
 }
 
 #[test]
+fn render_rejects_a_node_that_cannot_be_replaced_before_it_reads_the_scene() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = soma(&RENDER)
+        .args(["--node", "ND_image_color3=a.slang:A"])
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
 fn render_prints_every_problem_of_a_broken_scene() {
     let directory = tempfile::tempdir().unwrap();
     let scene = SCENE.replace("[0, 1, 2]", "[0, 1, 9]");
@@ -432,6 +443,50 @@ def Material "Look"
         assert_eq!(red, same);
         let [before, after] = [&preview, &brighter].map(|it| it.get_pixel(2, 2).0[0]);
         assert!(before > 0 && after > before, "{before} {after}");
+    }
+
+    #[test]
+    fn gpu_render_shows_the_node_of_a_file_in_place_of_the_checkerboard() {
+        let directory = tempfile::tempdir().unwrap();
+        let stripes = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang");
+        std::fs::write(directory.path().join("stripes.slang"), stripes).unwrap();
+        let more = [
+            "--solid-color",
+            "texture",
+            "--preview",
+            "image.png",
+            "--node",
+            "ND_checkerboard_color3=stripes.slang:Stripes",
+        ];
+        let output = render_checker(directory.path(), "", &more);
+        assert_eq!(output.stderr, b"");
+        assert_eq!(output.status.code(), Some(0));
+
+        let preview = image::open(directory.path().join("image.png")).unwrap();
+        let preview = preview.into_rgb8();
+        let is_red = |column, row| {
+            let [red, _, blue] = preview.get_pixel(column, row).0;
+            red > blue
+        };
+        for column in [2, 29] {
+            assert_eq!(is_red(column, 2), is_red(column, 13), "{column}");
+        }
+        let reds = (0..32).filter(|&column| is_red(column, 2)).count();
+        assert!((8..=24).contains(&reds), "{reds}");
+    }
+
+    #[test]
+    fn gpu_render_writes_no_image_when_the_node_file_does_not_compile() {
+        let directory = tempfile::tempdir().unwrap();
+        let stripes = include_str!("../../../soma-render/src/gpu/testdata/stripes.slang");
+        let broken = stripes.replace("inputs.tiling", "inputs.scale");
+        std::fs::write(directory.path().join("stripes.slang"), broken).unwrap();
+        let node = "ND_checkerboard_color3=stripes.slang:Stripes";
+        let output = render_checker(directory.path(), "", &["--node", node]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("stripes.slang:7:46"), "{message}");
+        assert!(!directory.path().join("image.exr").exists());
     }
 
     #[test]

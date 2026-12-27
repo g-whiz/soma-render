@@ -12,6 +12,11 @@ Arguments:
   <SCENE>  The USD file with the scene
 
 Options:
+      --node <NAME=FILE:TYPE>   Replace the node NAME, such as `ND_checkerboard_color3`, by the type TYPE of the Slang file FILE
+      --default-material        Replace every material with the default one, which is a light grey
+      --time <CODE>             The time code at which animated values are read [default: the values without animation]
+      --lenient                 Leave out broken content of the scene instead of failing
+      --asset-root <DIR>        Another directory from which the scene can open files, which can be repeated
       --output <FILE>           The EXR file to write, which replaces an existing file
       --preview <FILE>          An additional PNG file, which shows what `--view` names as a picture
       --exposure <STOPS>        The brightness of the preview in stops, where each stop doubles it [default: 0]
@@ -22,13 +27,9 @@ Options:
       --aov <NAMES>             The channels to write in addition to the view, separated by commas [possible values: depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
       --samples <N>             The number of random samples of each pixel in a colour image [default: 64]
       --seed <N>                The number that selects the random samples [default: 0]
-      --default-material        Replace every material with the default one, which is a light grey
       --camera <NAME>           The prim path of the camera, which is needed when the scene has several
       --resolution <WxH>        The width and the height of the image in pixels [default: 1280x720]
       --region <X,Y,W,H>        The part of the image to render, as the pixels to its left and above it, its width, and its height [default: the whole image]
-      --time <CODE>             The time code at which animated values are read [default: the values without animation]
-      --lenient                 Leave out broken content of the scene instead of failing
-      --asset-root <DIR>        Another directory from which the scene can open files, which can be repeated
       --adapter <TEXT>          A part of the name of the GPU to use, as `soma devices` prints it without the mark ` (software renderer)`
   -h, --help                    Print help
 --- stderr

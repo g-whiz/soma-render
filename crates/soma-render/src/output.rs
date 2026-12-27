@@ -200,6 +200,7 @@ pub struct ImagerSettings {
 /// This example needs a GPU driver, so it is compiled but not run:
 ///
 /// ```no_run
+/// use soma_render::node::NodeLibrary;
 /// use soma_render::output::{ImagerSettings, PreviewSource, write_png};
 /// use soma_render::render::{Channel, PassStatus, Render, RenderTarget};
 /// # fn example(
@@ -210,7 +211,7 @@ pub struct ImagerSettings {
 ///
 /// let mut target = RenderTarget::new(camera);
 /// target.aovs = vec![Channel::Instance];
-/// let mut render = Render::new(context, scene, &target)?;
+/// let mut render = Render::new(context, scene, &target, &NodeLibrary::new())?;
 /// while render.render_pass()? != PassStatus::Finished {}
 /// let image = render.read_image()?;
 /// let colors = PreviewSource::Image(ImagerSettings::default());

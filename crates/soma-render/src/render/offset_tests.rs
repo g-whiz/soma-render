@@ -6,6 +6,7 @@ mod gpu {
     use crate::gpu::GpuContext;
     use crate::gpu::kernel::KernelSource;
     use crate::math::{Affine3, cross, dot};
+    use crate::node::NodeLibrary;
     use crate::render::testing::{camera, context, layer, mesh, render_on, scene};
     use crate::render::{Channel, Render, RenderTarget, View};
     use crate::scene::{Camera, Mesh, Transform};
@@ -102,7 +103,7 @@ void leave(uint3 thread : SV_DispatchThreadID)
         let (scene, id) = scene(placed, camera);
         let mut target = RenderTarget::new(id);
         target.film.resolution = RESOLUTION.map(|size| NonZeroU32::new(size).unwrap());
-        let render = Render::new(context, &scene, &target).unwrap();
+        let render = Render::new(context, &scene, &target, &NodeLibrary::new()).unwrap();
         let [width, height] = RESOLUTION;
         let count = usize::try_from(width * height).unwrap();
         let counts = Buffer::<[u32; 4]>::zeroed(context.device(), count).unwrap();

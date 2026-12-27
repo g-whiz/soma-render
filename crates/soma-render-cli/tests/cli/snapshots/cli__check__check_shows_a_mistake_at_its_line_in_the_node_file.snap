@@ -1,0 +1,20 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: "check(directory.path(), SCENE, &node, &[\"--node\", NODE])"
+---
+status: 1
+--- stdout
+the scene can be read
+the renderer supports the materials of all visible instances
+--- stderr
+error: cannot use a node file: the file `/nodes/stripes.slang` does not compile:
+error[E30027]: member not found
+ --> /nodes/stripes.slang:7:46
+  |
+7 | float position = point.uv.x * inputs.scale.x - inputs.offset.x;
+  |                                      ^^^^^ 'scale' is not a member of 'TextureInputs'.
+--'
+error[E39999]: import failed due to compilation error
+fatal error[E40003]: compilation ceased
+abort compilation: fatal error[E40003]: compilation ceased
+--- end

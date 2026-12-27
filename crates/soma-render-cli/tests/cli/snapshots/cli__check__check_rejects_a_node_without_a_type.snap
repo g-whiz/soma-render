@@ -1,0 +1,11 @@
+---
+source: crates/soma-render-cli/tests/cli/check.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'ND_checkerboard_color3=a.slang' for '--node <NAME=FILE:TYPE>': it is not NAME=FILE:TYPE, such as ND_checkerboard_color3=stripes.slang:Stripes
+
+For more information, try '--help'.
+--- end
