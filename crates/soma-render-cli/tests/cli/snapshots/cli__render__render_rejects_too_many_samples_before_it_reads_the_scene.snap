@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: cannot accept the render target: 16777217 samples are more than the limit of 16777216
+--- end

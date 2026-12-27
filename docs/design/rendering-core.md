@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-26 |
+| Date | 2026-12-27 |
 | Applies to | The GPU context, kernels, colour, user nodes, image output, and command-line tool, for `M1` |
 
 ## 1. Scope
@@ -44,12 +44,14 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | Module | Visibility | Contents |
 | --- | --- | --- |
 | `gpu` | public | `GpuContext`, `GpuOptions`, `adapters`, `Adapter`, `AdapterKind` |
-| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `Render`, `PassStatus`, the settings of each kernel, `Channel`, `CancelToken`, `Warning` |
+| `render` | public | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, `Render`, `PassStatus`, `Kernel` with the settings of each kernel, `View` with its parts, `Channel`, `CancelToken`, `Warning` |
 | `node` | public | `NodeLibrary`, `NodeFile` |
-| `output` | public | `RenderedImage`, `write_exr`, `write_png`, `check_output_path` |
+| `output` | public | `RenderedImage`, `PreviewSource`, `ImagerSettings`, `write_exr`, `write_png`, `check_output_path` |
 | `gpu::kernel` | private | Writing the Slang files, generating wrappers, and loading modules |
-| `output::preview` | private | Mapping the values of a channel to the colours of the preview (COR-63) |
-| `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, and `Channel`, which `render` exports, and their checks |
+| `output::preview` | private | Mapping the image or a channel to the colours of the preview (COR-63) |
+| `render::target` | private | `RenderTarget`, `FilmSettings`, `Region`, `SamplingSettings`, `MaterialOverride`, and `Channel`, which `render` exports, and their checks |
+| `render::view` | private | `Kernel`, `DebugSettings`, `View`, `SolidColoring`, and `WireframeBackground`, which `render` exports, and the studio lights |
+| `render::identifier` | private | The colours of identifiers (COR-24), for the views and for `output::preview` |
 | `render::camera` | private | The film of the camera in the space of COR-15 |
 | `render::upload` | private | Scene data on the GPU, and the allocation errors of COR-11 |
 | `render::material` | private | Translating a `MaterialGraph` |
@@ -68,8 +70,12 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `random.slang` | The random number generator |
 | `scene.slang` | `SceneData`, and the functions that build a `SurfacePoint` from a hit |
 | `camera.slang`, `tracer.slang`, `light.slang`, `bsdf.slang` | The interfaces and types of the stages |
+| `offset.slang` | The offset of rays that leave a surface, and the check of their hits (COR-55) |
 | `texture.slang` | `ITexture`, `Checker` |
+| `material.slang` | The base colour and the emission of a material |
 | `channel.slang` | The one definition of each debug channel |
+| `view.slang` | The views of the debug kernel (COR-24) |
+| `film.slang` | The compensated sums of COR-19 |
 | `debug.slang`, `path_tracing.slang` | The two kernels |
 
 COR-3. The renderer and the command-line tool have these dependencies. Their versions go into the workspace manifest, and their licences into `deny.toml`:
@@ -215,9 +221,10 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `triangleSlots` | `u32` | The material slot of each triangle |
 | `instances` | `[u32; 4]` | Two elements for each instance. The first holds the offsets in `points`, `triangles`, `normals`, and `uvs`. The second holds the offset in `instanceMaterials`, the `ObjectId`, the `InstanceId`, and flags for the presence and layout of normals and UVs |
 | `normalTransforms` | `[f32; 4]` | Three rows of the inverse transpose of object to world, divided by its largest component |
-| `instanceTransforms` | `[f32; 4]` | Three rows of object to world, for the channels `position` and `tangent` |
+| `instanceTransforms` | `[f32; 4]` | Three rows of object to world |
 | `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
-| `materials` | `[f32; 4]` | The parameters of Section 9.4, and `MaterialId` |
+| `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
+| `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one |
 | `specularAlbedo` | `f32` | The tables of the specular lobe (COR-74) |
 | `lights` | `[f32; 4]` | Shape, frame, density constants, and emission |
 | `domeTexels`, `domeRows`, `domeColumns` | `[f32; 4]`, `u32`, `u32` | The dome image and its distribution (Section 9.6) |
@@ -271,7 +278,6 @@ pub struct RenderTarget {
     pub kernel: Kernel,
     pub film: FilmSettings,
     pub sampling: SamplingSettings,
-    pub imager: Imager,
     pub aovs: Vec<Channel>,
     pub material_override: MaterialOverride,
 }
@@ -288,8 +294,11 @@ impl FilmSettings {
     pub fn check(self) -> Result<()>;
 }
 pub struct Region { pub offset: [u32; 2], pub size: [NonZeroU32; 2] }
+#[non_exhaustive]
 pub struct SamplingSettings { pub samples: NonZeroU32, pub seed: u32 }
-pub struct Imager { pub exposure: f32 }
+impl SamplingSettings {
+    pub fn check(self) -> Result<()>;
+}
 pub enum MaterialOverride { None, Default }
 
 #[non_exhaustive]
@@ -301,6 +310,9 @@ pub enum View {
     Wireframe { background: WireframeBackground },
     Occlusion { distance: Option<f32> },
 }
+impl View {
+    pub fn check(self) -> Result<()>;
+}
 pub enum SolidColoring { Material, Object, Random, Texture }
 pub enum WireframeBackground { None, Solid(SolidColoring) }
 
@@ -311,13 +323,13 @@ pub enum ColorMode { Rgb, Spectral { wavelengths: WavelengthCount } }
 
 `RenderTarget::new` sets the default of every field but the camera.
 
-COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each with one name and one default (PRP-2). The defaults are 1280 by 720 pixels, the whole image, 64 samples, seed 0, exposure 0, and no override.
+COR-19. `FilmSettings` and `SamplingSettings` hold what both kernels use, each with one name and one default (PRP-2). The defaults are 1280 by 720 pixels, the whole image, 64 samples, seed 0, and no override.
 
-`samples` is at most $2^{24}$, the largest count up to which an `f32` holds every integer. The accumulation uses compensated summation, which keeps the rounding error of each addition and corrects the next one with it. The error of a sum is then about $2^{-23}$ of the sum of the absolute values, whatever the count. The shader marks these operations as `precise`, or else the compiler could remove the correction.
+`samples` is at most $2^{24}$, the largest count up to which an `f32` holds every integer, and a larger count is an `InvalidRenderTarget` error. The accumulation uses compensated summation, which keeps the rounding error of each addition and corrects the next one with it. The error of a sum is then about $2^{-23}$ of the sum of the absolute values, whatever the count. The shader marks these operations as `precise`, or else the compiler could remove the correction.
 
 A region that is not completely inside the image is an `InvalidRenderTarget` error. So is an image with a side of more than 65,535 thread groups of 8 pixels, whatever its region. The buffer of a channel holds only the region, or the whole image without one, and a buffer of more than `u32::MAX` bytes gives the same error.
 
-`FilmSettings::check` finds these errors without a GPU, and `soma render` calls it before it reads the scene.
+`FilmSettings::check` and `SamplingSettings::check` find these errors without a GPU, and `View::check` finds a wrong distance of the occlusion view (COR-24). `soma render` uses all three before it reads the scene.
 
 `aovs` is empty by default, and a channel that it names twice is rendered once.
 
@@ -395,7 +407,7 @@ For every other channel, `channel.slang` holds one function that returns the val
 
 `tangent` is the direction of increasing U, as a vector of length 1. It is 0 on a mesh without UVs and where the UVs of a triangle lie on a line. `barycentrics` holds the weights of the second and the third vertex of the triangle.
 
-An identifier is the number from the scene model, and 0 means none, such as a surface with the default material. The material channels are linear Rec. 709 values and use the colour type `Rgb`.
+An identifier is the number from the scene model, and 0 means none, such as a surface with the default material. The colours of the material channels are linear Rec. 709 values and use the colour type `Rgb`. `base-color` is `base_weight` times `base_color`, with its texture, and `emission` is `emission_luminance` times `emission_color`.
 
 The path tracer writes a channel only when `RenderTarget::aovs`, or the option `--aov`, names it. A diagnostic together with the debug kernel is an `InvalidRenderTarget` error.
 
@@ -403,19 +415,25 @@ COR-23. The debug kernel writes every channel as `[u32; 4]`, with the bits of a 
 
 ### 7.2. Views
 
-COR-24. `View` selects what the debug kernel shows, and each variant holds its own settings. `View::Channel` shows one channel. The others are RGB images for a person to look at:
+COR-24. `View` selects what the debug kernel shows, and each variant holds its own settings. `View::Channel` shows one channel. The others are RGB images for a person to look at, and they are black where a ray meets no surface:
 
 - `Solid` lights the surface with three fixed directional studio lights that move with the camera. `SolidColoring` selects its colour, and the default is `Material`.
-- `Wireframe` draws the triangle edges one pixel wide, alone or over the solid view. The default is over the solid view with its default colouring. It shows the triangulation, not the source faces.
-- `Occlusion` traces rays from the surface over the hemisphere, weighted by the cosine, up to `distance` in scene units. `None`, the default, is a tenth of the diagonal of the bounding box of the scene. A distance that is not finite and above zero is an `InvalidRenderTarget` error.
+- `Wireframe` draws the triangle edges one pixel wide. Alone, the lines are white on black. Over the solid view, they are a dark shade of the surface colour. The default is over the solid view with its default colouring. It shows the triangulation, not the source faces. At a silhouette, only the half of the line that lies on the surface is visible.
+- `Occlusion` traces rays from the surface over the hemisphere around the shading normal, weighted by the cosine, up to `distance` in scene units. A distance that is not finite and above zero is an `InvalidRenderTarget` error.
 
-`Material`, `Object`, and `Random` give each surface a colour from a hash of its `MaterialId`, `ObjectId`, or `InstanceId`. `Texture` uses the base colour of the material, with its texture. The default view is `Solid`.
+When `distance` is `None`, the default, it is a tenth of the diagonal of a box along the axes of the world. The box contains the transformed bounding box of the mesh of each visible instance, so it can be larger than the exact bounding box of the scene.
+
+`Material`, `Object`, and `Random` give each surface a colour from its `MaterialId`, `ObjectId`, or `InstanceId`. The hue advances by the golden ratio from one identifier to the next, and the saturation and the brightness also vary, so neighbouring identifiers differ clearly. Identifiers that are far apart can get similar colours. Identifier 0 is light grey.
+
+The steps of the hue, the saturation, and the brightness between identifiers, and the ranges of the last two, have one definition in Rust, which the shader receives.
+
+`Texture` uses the value of the channel `base-color`. The default view is `Solid`.
 
 Of the studio lights and the MatCap of PRP-9, `M1` has only the lights, because a MatCap needs an image texture.
 
 ### 7.3. Translating Materials on Demand
 
-COR-25. The renderer translates materials only for a channel, view, or kernel that reads them. A scene with a material that `M1` cannot render therefore still shows its geometry.
+COR-25. The renderer translates materials only for a channel, view, or kernel that reads their parameters, and only those of visible instances. The channel `material` and the colouring `Material` read only the identifier. A scene with a material that `M1` cannot render therefore still shows its geometry.
 
 ## 8. Colour
 
@@ -665,7 +683,45 @@ COR-43. The renderer translates these node definitions into one OpenPBR paramete
 | `emission_luminance`, `emission_color` | Emission of the surface, in the unit of the lights |
 | `geometry_opacity` | The debug channel only |
 
-Any other definition, and any other input with a value that differs from its default, gives an `UnsupportedMaterial` error that lists every material, node, and input concerned. The path tracer also returns it for an opacity below 1 and for a `specular_ior` below 1. An ignored input would give a wrong image without a message.
+The squares of the checkerboard have the integer coordinates $\lfloor t_x x - o_x \rfloor$ and $\lfloor t_y y - o_y \rfloor$ for the UV coordinates $(x, y)$, the input `uvtiling` $(t_x, t_y)$, and the input `uvoffset` $(o_x, o_y)$. A square has `color2` when the sum of its coordinates is even, and `color1` when it is odd.
+
+The renderer ignores an input that cannot have an effect, even when it is connected to another node, because an authoring tool can write such an input for a lobe that is off. A condition in this table holds when the input has exactly that value, as a constant or by default. It also holds when the value has the wrong type, so the renderer reports that input once and not the inputs that depend on it:
+
+| Definition | Condition | Ignored inputs |
+| --- | --- | --- |
+| OpenPBR | `coat_weight` is 0 | `coat_color`, `coat_roughness`, `coat_roughness_anisotropy`, `coat_ior`, `coat_darkening`, `geometry_coat_normal`, `geometry_coat_tangent` |
+| OpenPBR | `fuzz_weight` is 0 | `fuzz_color`, `fuzz_roughness` |
+| OpenPBR | `thin_film_weight` is 0 | `thin_film_thickness`, `thin_film_ior` |
+| OpenPBR | `transmission_weight` is 0, or `base_metalness` is 1 | `transmission_color`, `transmission_depth`, `transmission_scatter`, `transmission_scatter_anisotropy`, `transmission_dispersion_scale`, `transmission_dispersion_abbe_number` |
+| OpenPBR | `subsurface_weight` is 0, or `base_metalness` is 1 | `subsurface_color`, `subsurface_radius`, `subsurface_radius_scale`, `subsurface_scatter_anisotropy` |
+| OpenPBR | `base_metalness` is 1, or both `transmission_weight` and `subsurface_weight` are 0 | `geometry_thin_walled` |
+| OpenPBR | `base_metalness` is 1 | `transmission_weight`, `subsurface_weight`, `base_diffuse_roughness` |
+| OpenPBR | `base_weight` is 0 | `base_color`, `base_diffuse_roughness` |
+| OpenPBR | `specular_weight` is 0 | `specular_color` |
+| OpenPBR | `specular_roughness` is 0 | `specular_roughness_anisotropy`, `geometry_tangent` |
+| OpenPBR | `specular_roughness_anisotropy` is 0 | `geometry_tangent` |
+| OpenPBR | `emission_luminance` is 0 | `emission_color` |
+| `UsdPreviewSurface` | `clearcoat` is 0 | `clearcoatRoughness` |
+| `UsdPreviewSurface` | `useSpecularWorkflow` is 0 | `specularColor` |
+| `UsdPreviewSurface` | `opacity` is 1 | `opacityMode`, `opacityThreshold` |
+| `UsdPreviewSurface` | Always | `occlusion`, `displacement` |
+
+In OpenPBR, `geometry_thin_walled` also makes an opaque surface double-sided. That has no effect here, because the renderer shades both sides of every surface (COR-17).
+
+`occlusion` is for renderers that do not trace the light between surfaces, and `displacement` affects only an output that the reader ignores (SCN-37).
+
+Any other definition gives an `UnsupportedMaterial` error. So does a connection to an output that the definition does not support, from an input or from the surface of the material. The supported output is `surface` for `UsdPreviewSurface` and `out` for the other two definitions.
+
+Each of these inputs gives the same error, unless the table of ignored inputs names it:
+
+- An input that the renderer does not support, with a value that differs from its default.
+- An input other than a base colour that is connected to another node.
+- An input whose value has the wrong type.
+- An input that the definition does not have.
+
+The error lists the first 100 problems, each with its material, its node, and the input or output concerned, and gives the number of the others. A quoted name is cut after 1,024 bytes. Without these limits, a scene could fill the memory with one error.
+
+Without the error, an ignored input that has an effect would give a wrong image without a message. The path tracer also returns the error for an opacity below 1 and for a `specular_ior` below 1.
 
 `MaterialOverride::Default` replaces every material, so a user can still render the shapes and the lights of such a scene.
 
@@ -815,7 +871,71 @@ A file in 16-bit floating point cannot hold more than 65,504, so the sun of such
 
 ### 9.7. Numerical Care
 
-COR-55. The position of a hit is interpolated from the points of the triangle, because the error of a position computed from the length of the ray grows with the distance. A new ray starts at an offset along the geometric normal, on the side into which it leaves, with the method of Waechter and Binder [WAECHTER2019]. A shadow ray to a sphere or a rectangle ends slightly before the light.
+COR-55. The position of a hit is interpolated from the points of the triangle, because the error of a position computed from the length of the ray grows with the distance. A shadow ray to a sphere or a rectangle ends slightly before the light.
+
+Rounding can make a ray hit the surface that it starts from. Every ray that leaves a surface, such as a shadow ray, a ray after a BSDF sample, or a ray of the occlusion view, therefore needs both an offset of its origin and a check of its hit. A camera ray needs neither, because it does not start on a surface.
+
+The offset covers the triangle that the ray leaves. The check covers a neighbour in the same plane, whose error depends on its own size and can exceed the offset when it is much larger.
+
+The method follows the self-intersection avoidance of the NVIDIA OptiX Toolkit [OPTIX-TOOLKIT], but the bound and the code are the project's own. The toolkit assumes a limit for the error of the transforms and has no term for the rounding of the ray direction. The bound here measures the error of the reported transform at each hit and has such a term.
+
+The bound uses these symbols. A tilde marks the absolute value of each component of a vector or a matrix, and "world" means the space of COR-15:
+
+- $u = 2^{-24}$: The largest relative error of one rounding in `f32`.
+- $v_0$, $e_1$, $e_2$: The first point and the two edges of the triangle in object space.
+- $E$: The extent of the triangle in object space, a vector that holds for each axis the largest absolute component of $e_1$, $e_2$, and $e_1 - e_2$.
+- $R$: The largest component of $E$.
+- $n$, $n_w$: The computed geometric normal in object space and in the world, each of length 1.
+- $p$, $x$: The computed position of the hit in object space and in the world.
+- $A$: The linear part of the transform from object to world.
+- $B$, $b$: The linear part and the translation of the transform from world to object that the driver reports for the hit.
+- $s = n^T B n_w$: The change of the height above the plane of the triangle, in object space, for each unit of length along $n_w$.
+- $g^T = n^T B - s \, n_w^T$: The part of $n^T B$ that is not along $n_w$.
+- $\delta$: The offset, as a length in the world.
+
+The new origin is $x + \delta n_w$ for a ray that leaves on the front, and $x - \delta n_w$ on the back. The traversal transforms the ray to object space, where an origin $o$ has the height $n^T (B o + b - v_0)$ above the plane of the triangle.
+
+The offset changes this height by $\delta s$. The ray cannot hit the triangle when $\delta s$ is at least the sum of the errors of the height:
+
+| Error | Source | Bound |
+| --- | --- | --- |
+| $\varepsilon_1$ | Rounding of $x$, and the error of the reported transform as an inverse | $\lvert n^T (B x + b - p) \rvert$, computed for each hit |
+| $\varepsilon_2$ | Computing $\varepsilon_1$ ($8u$ for $B x + b$, $4u$ for $p$), the transform of the origin in the traversal ($4u$), and rounding of the new origin ($u$) | $13 u \, (\tilde{n}^T \tilde{B} \tilde{x} + \tilde{n}^T \tilde{b}) + 4 u \, \tilde{n}^T \tilde{p}$ |
+| $\varepsilon_3$ | The direction of the ray | $(\tilde{g}^T + 8 u \, \tilde{n}^T \tilde{B}) \, \tilde{A} E$ |
+| $\varepsilon_4$ | The tilt of the computed normal against the triangle | $\lvert n^T e_1 \rvert + \lvert n^T e_2 \rvert$ |
+| $\varepsilon_5$ | Interpolating $p$ ($4u$ for the edges, $2u$ for $v_0$), computing $\varepsilon_4$ ($8u$), and the triangle test of the traversal ($8u$) | $20 u R \, (\tilde{n}_x + \tilde{n}_y + \tilde{n}_z) + 2 u \, \tilde{n}^T \tilde{v}_0$ |
+
+Each factor of $u$ counts the roundings that a value goes through. Computing $\varepsilon_1$ subtracts $p$ from $B x + b$ and takes the dot product with $n$, which is one subtraction, one multiplication, and two additions, so the factor of $p$ is 4. A product in $B x + b$ goes through one multiplication and three additions before these four, so its factor is 8. The transform of the origin in the traversal has only the first four.
+
+The position $p$ is computed as $(v_0 + \beta_1 e_1) + \beta_2 e_2$ with the barycentric weights $\beta_1$ and $\beta_2$. The point $v_0$ goes through the two additions. An edge also has the rounding of its own subtraction and that of the multiplication by its weight, which makes four. In $\varepsilon_4$, each of the two edges has its own subtraction, one multiplication, and two additions, which makes eight.
+
+The bound $\varepsilon_3$ follows from the change of the height along a direction $d$, which is $n^T B d = s \, n_w^T d + g^T d$ for each unit of length. For a ray that leaves on the front, $n_w^T d$ is not negative, so only $g^T d$ and rounding can lower the ray.
+
+Within the extent of the triangle, the ray moves by at most $E$ on the axes of object space, and so by at most $\tilde{A} E$ on those of the world. The back is symmetric.
+
+The offset is the sum of the errors divided by a lower bound of $s$, and the first factor covers the rounding of this formula itself:
+
+$$\delta = (1 + 32 u) \, \frac{\varepsilon_1 + \varepsilon_2 + \varepsilon_3 + \varepsilon_4 + \varepsilon_5}{s - 8 u \, \tilde{n}^T \tilde{B} \tilde{n}_w}$$
+
+$\delta$ is 0 when the denominator is not positive or the result is not finite. This includes a triangle whose computed normal is zero (COR-16).
+
+The check of a hit uses the values of the triangle that the ray hits. With the height $h = n^T (B o + b - v_0)$ of the origin $o$ and its change $v = n^T B d$ along the direction $d$ of the ray, the bounds $\varepsilon_h$ and $\varepsilon_v$ of their errors are:
+
+$$\varepsilon_h = \lvert n^T e_1 \rvert + \lvert n^T e_2 \rvert + 8 u \, (\tilde{n}^T \tilde{B} \tilde{o} + \tilde{n}^T \tilde{b}) + 4 u \, \tilde{n}^T (\tilde{v}_0 + \tilde{e}_1 + \tilde{e}_2), \quad \varepsilon_v = 8 u \, \tilde{n}^T \tilde{B} \tilde{d}$$
+
+The hit counts only when the ray starts on one side of the plane and moves towards it, both by more than the errors, which means $h > \varepsilon_h$ and $v < -\varepsilon_v$, or $h < -\varepsilon_h$ and $v > \varepsilon_v$.
+
+A hit on a triangle whose computed normal is zero never counts, because its area is zero up to rounding, and the ray can start on it without an offset. A point whose shading normal is zero counts as open in the occlusion view, because no direction is defined for its rays.
+
+When the check rejects a hit, the search goes through the hits in the order of distance, and it continues from the next `f32` after the distance of each one that the check rejects. After eight rejected hits in that order, the ray counts as one without a hit.
+
+The bound relies on two properties of the driver that this design takes from no specification. The transform that the driver reports is the one that its traversal uses, and the traversal rounds no more than the table says. The $8u$ of the triangle test covers the constant of the OptiX Toolkit and the triangle test of lavapipe in Mesa 25.0.7, which computes the edge functions in double precision [MESA-LAVAPIPE]. `COQ-11` asks about single precision.
+
+Where a driver breaks either property, a ray can hit the surface that it leaves.
+
+The offset $\delta$ has to stay below the limit $2^{-17} L$, or else a ray can start behind a second surface that is farther from the first than this limit, and miss it. $L$ is the larger of two lengths. One is the largest distance of a point of the mesh from the origin of its object, times the largest scale of the instance. The other is the largest distance of a point of the mesh from the camera.
+
+For a triangle whose width is the fraction $r$ of its length, the limit rises by $4 u L / r$, because the computed normal of a narrow triangle is less exact.
 
 A scattered direction that lies on different sides of the shading and the geometric normal has the value zero. The solid angle of a small cone is computed as $4 \pi \sin^2(\theta / 2)$, because $1 - \cos\theta$ loses its digits.
 
@@ -836,7 +956,7 @@ COR-57. This table lists every choice of the path tracer that changes the expect
 | Choice | Effect |
 | --- | --- |
 | `max_depth`, 8 by default | Light from longer paths is missing |
-| Ray offsets and shortened shadow rays | Light can leak or be lost at details smaller than the offset |
+| Ray offsets, the check of hits, and shortened shadow rays | Light can leak or be lost between surfaces that are closer than the limit of COR-55, and light can leak after eight rejected hits or through a triangle whose computed normal is zero |
 | Shading normals | Light is lost where the shading and geometric normals disagree |
 | Replacing invalid samples | Light is lost, and the count is reported |
 | `f32` sums | Rounding, within the bound of COR-19 for any number of samples |
@@ -886,7 +1006,7 @@ The interface is generic over the colour type, so one node file works in both co
 
 A node file imports the interface as `import soma.texture;`. The quoted form `import "soma/texture.slang";` takes a file of that name beside the node file instead, if one exists.
 
-COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
+COR-59. The built-in `Checker` implements `ND_checkerboard_color3` of MaterialX, whose inputs fill `TextureInputs`, with the squares of COR-43. A connected `texcoord` input is unsupported, and the texture uses the UVs of the mesh.
 
 ```rust
 pub struct NodeFile { /* private */ }
@@ -926,14 +1046,43 @@ The kinds are `InvalidNode` for these steps and `Shader` for a failure without a
 
 COR-62. `RenderedImage` holds the image, the AOVs, and the metadata in host memory. `write_exr` writes one OpenEXR file with one part and lossless compression. The image is `R`, `G`, `B` as 32-bit floats, in linear Rec. 709, and an AOV uses the channel names of Section 7.1. The name before the full stop is its layer. Identifiers are 32-bit unsigned integers. The data window is the rendered region, and the display window is the whole image.
 
-One part was chosen over one part for each layer, because all layers have the same size. The attribute `software` holds the name and the version of the renderer. The file also has attributes for the samples, the seed, the colour build, and the number of wavelengths.
+A render whose view is a channel has no image, so its file holds only channels.
 
-COR-63. `write_png` writes an 8-bit preview of the rendered region and takes the channel to show. For the image, it multiplies the values by $2^e$ for the exposure $e$, clamps them, and applies the sRGB transfer function.
+One part was chosen over one part for each layer, because all layers have the same size. The attribute `software` holds the name and the version of the renderer.
 
-The values of a data channel are mapped as follows and written without the transfer function:
+In a file with an image, the attribute `soma.samples` holds the number of complete passes as an integer. `soma.seed` holds the seed as text, because the integers of the format are signed and cannot hold every seed. A file that holds only channels has neither.
+
+The attributes for the colour build and the number of wavelengths come with step 6 of COR-72. Those for the kernel and the biased features, which PRP-36 proposes, come with the path tracer in step 7.
+
+COR-63. `write_png` writes an 8-bit preview of the rendered region and takes a `PreviewSource`, which says what to show:
+
+```rust
+#[non_exhaustive]
+pub enum PreviewSource { Image(ImagerSettings), Channel(Channel) }
+
+#[non_exhaustive]
+#[derive(Default)]
+pub struct ImagerSettings { pub exposure: f32 }
+
+pub fn write_png(
+    path: impl AsRef<Path>,
+    image: &RenderedImage,
+    source: PreviewSource,
+) -> Result<()>;
+```
+
+For `Image`, it multiplies the values by $2^e$ for the exposure $e$, which is 0 by default, clamps them, and applies the sRGB transfer function. The exposure belongs to the preview alone, so a caller can change it without another render.
+
+An exposure that is not finite is an `InvalidValue` error, and a source that the image does not hold is an `Output` error.
+
+Two kinds of channels are shown as colours, with the transfer function:
+
+- `base-color` and `emission` are shown like the image with the exposure 0.
+- An identifier gets its colour of the solid view (COR-24), except 0, which is black. `facing` is shown in the same way.
+
+The values of the other channels are mapped as follows and written without the transfer function:
 
 - Normals and tangents map from -1 to 1 onto 0 to 1.
-- Each identifier gets a random colour, except 0, which is black.
 - Other values map from the smallest to the largest finite value onto 0 to 1, with one range for all components of a channel. Positive infinity is white.
 
 The EXR file never contains mapped values.
@@ -980,7 +1129,7 @@ These options apply to `render` only:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--output FILE` | Required | The EXR file |
-| `--preview FILE` | None | An additional PNG file (COR-63). When the render produces no image, it shows the first channel of `--aov` |
+| `--preview FILE` | None | An additional PNG file (COR-63). It shows the image of the path tracer, or what `--view` names |
 | `--exposure STOPS` | 0 | Exposure of the preview |
 | `--camera NAME` | The only camera | The prim path of a camera. It is required when the scene has several |
 | `--resolution WxH` | `1280x720` | The size of the image |
@@ -989,7 +1138,7 @@ These options apply to `render` only:
 | `--view NAME` | `solid` | What the debug kernel shows: `solid`, `wireframe`, `occlusion`, or a channel |
 | `--solid-color NAME` | `material` | The colouring of the solid view, also behind a wireframe: `material`, `object`, `random`, or `texture` |
 | `--wireframe-over solid\|none` | `solid` | Whether the wireframe lies over the solid view or stands alone |
-| `--occlusion-distance X` | A tenth of the diagonal of the scene | The length of the rays of `occlusion`, in scene units |
+| `--occlusion-distance X` | The default of COR-24 | The length of the rays of `occlusion`, in scene units |
 | `--aov NAMES` | None | Channels of COR-22 to add, separated by commas |
 | `--samples N` | 64 | Samples for each pixel |
 | `--seed N` | 0 | Seed of the random numbers |
@@ -1000,7 +1149,15 @@ These options apply to `render` only:
 
 When the scene has no camera with the name that `--camera` gives, or has several cameras and the option is absent, the error lists every camera of the scene.
 
-An option of another kernel or view, `--samples` with a debug channel, or `--wavelengths` with `--color rgb`, is a usage error, so the tool ignores no option silently. It is also a usage error when `--output` and `--preview` name the same file, directly or through a symbolic link, because the preview would replace the image.
+The tool ignores no option silently, so each of these is a usage error:
+
+- An option of another kernel or view.
+- `--solid-color` with `--wireframe-over none`.
+- `--samples`, `--seed`, or `--exposure` when `--view` names a channel.
+- `--exposure` without `--preview`.
+- `--wavelengths` with `--color rgb`.
+
+It is also a usage error when `--output` and `--preview` name the same file, directly or through a symbolic link, because the preview would replace the image.
 
 ### 12.2. Output and Exit Status
 
@@ -1039,7 +1196,7 @@ COR-67. The renderer adds these kinds to `soma_render::ErrorKind`, beside those 
 | `InvalidImage` | COR-49 |
 | `UnknownNode`, `InvalidNode` | COR-59 to COR-61 |
 | `Shader` | A shader of the renderer does not compile |
-| `Output` | An image file cannot be written |
+| `Output` | An image file cannot be written, or the image lacks what the preview shows (COR-63) |
 
 The source of an error holds its text in a private type, so no type of `slango` becomes part of the API.
 
@@ -1057,7 +1214,7 @@ These layers run in CI, without a GPU:
 | --- | --- | --- |
 | Albedo tables | A sample of the entries, computed again (COR-74), and a separate integration of the lobe | Shipped data that no longer matches the generator, and a wrong generator |
 | Spectra and film constants | Integration on a finer grid in independent code, and published CIE values | A fit that misses its RGB value, a wrong white point, and wrong colour matching functions |
-| Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input ignored silently |
+| Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input that has an effect and is ignored silently |
 | Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
 | Node files | Snapshots of the messages | An error that names the wrapper instead of the user's file |
 | Compiling every kernel | Slang, for both colour builds | A kernel that compiles with one colour type only |
@@ -1069,6 +1226,8 @@ These layers run on a GPU, in both colour builds where a kernel carries light:
 | Layer | Oracle | What it catches |
 | --- | --- | --- |
 | Debug channels | A ray caster on the CPU, written for the tests | A ray query whose hit or distance differs from the reference beyond a tolerance, and a wrong transform, index, or normal, including mirrored instances |
+| Views | The same ray caster, the projected edges of the triangles, and the known occlusion of simple scenes | A wrong light, colour, line, or distribution of rays |
+| Rays that leave a surface | A plane, which no ray that leaves it can hit, and a second surface close to the first, which every ray towards it hits | An offset that is too small or too large, and a check that accepts false hits or rejects real ones |
 | `sample` against `pdf` | A chi-squared test of the histogram of directions, with a bin of its own for the rejected samples of the microfacet lobe, which point below the surface. The integral of the density and the share of that bin add up to 1 | A mismatch in a BSDF, a light, or the dome |
 | Furnace | The known radiance of a constant environment | Energy that a BSDF creates, and wrong weights |
 | Analytic scenes | The irradiance of a sphere, rectangle, and distant light on a diffuse plane | A wrong unit, area, or density |
@@ -1103,6 +1262,8 @@ COR-71. The dome light has these tests:
 | `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
 | `COQ-7` | How does the renderer keep an old binary module from replacing a source file? Slang prefers a precompiled `name.slang-module` beside `name.slang`, even when it is out of date, and gives no message. One choice is a compiler option that uses a binary module only when it is up to date. `slang-compiler` 1.0.0 has it as `use_up_to_date_binary_module`, but `DeviceOptions` of `slango` 1.0.0 does not. The other is an `InvalidNode` error when such a file exists. | The option `--node`, with which a user passes a node file |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
+| `COQ-9` | How does the offset of COR-55 reach the shader `shade`? It needs the transform that the ray query reports, and the buffer `hit` of COR-40 does not hold it. The proposal is that `intersect` computes $\delta$ and stores it, because that needs one value for each path. The other choice is a buffer for the whole transform. | The path tracer |
+| `COQ-11` | Which term does the triangle test need in COR-55 for a driver that computes the edge functions in single precision? A narrow triangle can need more than $8u$ there. | GPU tests on a newer version of lavapipe |
 
 ## 16. Order of Implementation
 
@@ -1114,7 +1275,7 @@ COR-72. Each step leaves `just check` passing and ends with a result that a pers
 4. Add the translation of materials with the override, `Checker`, the material channels, and the views with their samples.
 5. Add node files with their messages, and `soma check`.
 6. Add both colour types with the tests of COR-70 that need no light transport.
-7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, and the diagnostics, tested by the furnace.
+7. Add the path tracer with a diffuse surface, the sphere, rectangle, and distant lights, cancellation, the progress output and the interruption of COR-66, and the diagnostics, tested by the furnace.
 8. Add the specular and metal lobes, which read the tables of COR-74.
 9. Add the dome light.
 10. Add the golden images, and check the exit criteria of `M1` in `docs/design/roadmap.md`.
@@ -1143,12 +1304,13 @@ The process can abort when a C++ exception escapes from Slang or slang-rhi. The 
 - [DUPUY2023] Dupuy and Benyoub, "Sampling Visible GGX Normals with Spherical Caps", Computer Graphics Forum 42(8), 2023, <https://doi.org/10.1111/cgf.14867>.
 - [JAKOB2019] Jakob and Hanika, "A Low-Dimensional Function Space for Efficient Spectral Upsampling", Computer Graphics Forum 38(2), 2019, <https://rgl.epfl.ch/publications/Jakob2019Spectral>.
 - [JARZYNSKI2020] Jarzynski and Olano, "Hash Functions for GPU Rendering", Journal of Computer Graphics Techniques 9(3), 2020, <https://jcgt.org/published/0009/03/02/>.
+- [MESA-LAVAPIPE] Mesa, the function `lvp_build_intersect_ray_tri` in the file `src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c` at the tag `mesa-25.0.7`, under MIT, <https://gitlab.freedesktop.org/mesa/mesa/-/raw/mesa-25.0.7/src/gallium/frontends/lavapipe/lvp_nir_ray_tracing.c>.
 - [MITSUBA3] Mitsuba 3, the file `include/mitsuba/core/spectrum.h`, <https://github.com/mitsuba-renderer/mitsuba3>.
+- [OPTIX-TOOLKIT] NVIDIA OptiX Toolkit, the file `SelfIntersectionAvoidanceImpl.h` at commit `95670aba45819970ec06380f0ed3d7c388fcb184`, under BSD-3-Clause, <https://github.com/NVIDIA/optix-toolkit/blob/95670aba45819970ec06380f0ed3d7c388fcb184/ShaderUtil/include/OptiXToolkit/ShaderUtil/SelfIntersectionAvoidance/SelfIntersectionAvoidanceImpl.h>.
 - [PBRT4] pbrt-v4, the file `src/pbrt/util/spectrum.cpp`, under Apache-2.0, <https://github.com/mmp/pbrt-v4>.
 - [RGB2SPEC] The reference code of [JAKOB2019], <https://github.com/mitsuba-renderer/rgb2spec>.
 - [USDLUX] OpenUSD, the schema UsdLux, attribute `inputs:normalize` of `LightAPI`, <https://raw.githubusercontent.com/PixarAnimationStudios/OpenUSD/release/pxr/usd/usdLux/schema.usda>.
 - [VEACH1997] Veach, "Robust Monte Carlo Methods for Light Transport Simulation", Ph.D. dissertation, 1997, <https://graphics.stanford.edu/papers/veach_thesis/>.
 - [VULKAN-SPIRV] Khronos Group, Vulkan Specification, appendix "Vulkan Environment for SPIR-V", <https://docs.vulkan.org/spec/latest/appendices/spirvenv.html>.
-- [WAECHTER2019] Waechter and Binder, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing Gems, 2019, <https://research.nvidia.com/publication/2019-03_fast-and-robust-method-avoiding-self-intersection>.
 - [WILKIE2014] Wilkie et al., "Hero Wavelength Spectral Sampling", Computer Graphics Forum, 2014, <https://cgg.mff.cuni.cz/publications/hero-wavelength-spectral-sampling/>.
 - [WYMAN2013] Wyman, Sloan, and Shirley, `Simple Analytic Approximations to the CIE XYZ Color Matching Functions`, Journal of Computer Graphics Techniques 2(2), 2013, <https://jcgt.org/published/0002/02/01/>.

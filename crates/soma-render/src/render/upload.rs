@@ -5,8 +5,9 @@ use std::error::Error as StdError;
 use slango::{Blas, BlasGeometry, BlasOptions, Buffer, Call, Device, Element, Tlas, TlasOptions};
 
 use super::grid::round;
-use super::target::FilmSettings;
-use crate::math::Affine3;
+use super::material::MaterialTable;
+use super::target::{FilmSettings, MaterialOverride};
+use crate::math::{Affine3, dot};
 use crate::scene::check::to_index;
 use crate::scene::{
     Instance, InstanceId, MaterialId, MaterialSlots, Mesh, Object, ObjectId, Scene, VertexData,
@@ -201,7 +202,11 @@ struct VisibleInstance<'scene> {
 }
 
 impl<'scene> Geometry<'scene> {
-    pub(super) fn new(scene: &'scene Scene, origin: [f64; 3]) -> Result<Self> {
+    pub(super) fn new(
+        scene: &'scene Scene,
+        origin: [f64; 3],
+        material_override: MaterialOverride,
+    ) -> Result<Self> {
         let visible = visible_instances(scene);
         check_instance_count(visible.len())?;
         let (meshes, mesh_of_instance) = distinct_meshes(&visible);
@@ -211,7 +216,7 @@ impl<'scene> Geometry<'scene> {
         let records: Vec<MeshRecord> = meshes.iter().map(|mesh| geometry.add_mesh(mesh)).collect();
         let first_materials: HashMap<ObjectId, u32> = objects
             .into_iter()
-            .map(|(id, object)| (id, geometry.add_materials(object)))
+            .map(|(id, object)| (id, geometry.add_materials(object, material_override)))
             .collect();
         for (visible, &mesh) in visible.iter().zip(&mesh_of_instance) {
             let object = visible.instance.object;
@@ -287,9 +292,12 @@ impl<'scene> Geometry<'scene> {
         }
     }
 
-    fn add_materials(&mut self, object: &Object) -> u32 {
+    fn add_materials(&mut self, object: &Object, material_override: MaterialOverride) -> u32 {
         let first = checked_u32(self.instance_materials.len());
-        let identifier = |id: &Option<MaterialId>| id.map_or(0, |id| id.get().get());
+        let identifier = |id: &Option<MaterialId>| match material_override {
+            MaterialOverride::None => id.map_or(0, |id| id.get().get()),
+            MaterialOverride::Default => 0,
+        };
         self.instance_materials
             .extend(object.materials.iter().map(identifier));
         first
@@ -308,7 +316,35 @@ impl<'scene> Geometry<'scene> {
         Ok(())
     }
 
-    pub(super) fn byte_count(&self) -> u64 {
+    pub(super) fn instance_materials(&self) -> &[u32] {
+        &self.instance_materials
+    }
+
+    pub(super) fn diagonal(&self) -> f64 {
+        let boxes: Vec<[[f64; 3]; 2]> = self.meshes.iter().map(|mesh| bounds(mesh)).collect();
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for (&mesh, rows) in self.mesh_of_instance.iter().zip(&self.instance_transforms) {
+            for (axis, row) in rows.iter().enumerate() {
+                let [x, y, z, offset] = row.map(f64::from);
+                let ends = |pick: fn(f64, f64) -> f64| {
+                    let [first, last] = boxes[mesh];
+                    let factors = [x, y, z].into_iter().zip(first.into_iter().zip(last));
+                    let terms = factors.map(|(factor, (a, b))| pick(factor * a, factor * b));
+                    offset + terms.sum::<f64>()
+                };
+                low[axis] = low[axis].min(ends(f64::min));
+                high[axis] = high[axis].max(ends(f64::max));
+            }
+        }
+        if self.mesh_of_instance.is_empty() {
+            return 0.0;
+        }
+        let size = [0, 1, 2].map(|axis| high[axis] - low[axis]);
+        dot(size, size).sqrt()
+    }
+
+    pub(super) fn byte_count(&self, materials: &MaterialTable) -> u64 {
         [
             size_of_val(self.points.as_slice()),
             size_of_val(self.normals.as_slice()),
@@ -319,13 +355,19 @@ impl<'scene> Geometry<'scene> {
             size_of_val(self.instance_transforms.as_slice()),
             size_of_val(self.normal_transforms.as_slice()),
             size_of_val(self.instance_materials.as_slice()),
+            size_of_val(materials.indices.as_slice()),
+            size_of_val(materials.records.as_slice()),
         ]
         .into_iter()
         .map(|bytes| u64::from(checked_u32(bytes)))
         .sum()
     }
 
-    pub(super) fn upload(&self, memory: &Memory<'_>) -> Result<SceneBuffers> {
+    pub(super) fn upload(
+        &self,
+        materials: &MaterialTable,
+        memory: &Memory<'_>,
+    ) -> Result<SceneBuffers> {
         Ok(SceneBuffers {
             points: memory.geometry(self.points.as_flattened())?,
             normals: memory.geometry(self.normals.as_flattened())?,
@@ -336,6 +378,8 @@ impl<'scene> Geometry<'scene> {
             instance_transforms: memory.geometry(self.instance_transforms.as_flattened())?,
             normal_transforms: memory.geometry(self.normal_transforms.as_flattened())?,
             instance_materials: memory.geometry(&self.instance_materials)?,
+            material_indices: memory.geometry(&materials.indices)?,
+            materials: memory.geometry(materials.records.as_flattened())?,
             surfaces: self.build_surfaces(memory)?,
         })
     }
@@ -382,6 +426,8 @@ pub(super) struct SceneBuffers {
     instance_transforms: Buffer<[f32; 4]>,
     normal_transforms: Buffer<[f32; 4]>,
     instance_materials: Buffer<u32>,
+    material_indices: Buffer<u32>,
+    materials: Buffer<[f32; 4]>,
 }
 
 impl SceneBuffers {
@@ -395,7 +441,9 @@ impl SceneBuffers {
             .bind("scene.instances", &self.instances)
             .bind("scene.instanceTransforms", &self.instance_transforms)
             .bind("scene.normalTransforms", &self.normal_transforms)
-            .bind("scene.instanceMaterials", &self.instance_materials);
+            .bind("scene.instanceMaterials", &self.instance_materials)
+            .bind("scene.materialIndices", &self.material_indices)
+            .bind("scene.materials", &self.materials);
     }
 }
 
@@ -471,6 +519,17 @@ fn distinct_objects<'scene>(
     objects.filter(|&(id, _)| known.insert(id)).collect()
 }
 
+fn bounds(mesh: &Mesh) -> [[f64; 3]; 2] {
+    let points = mesh.points().iter().map(|point| point.to_f64());
+    let nothing = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    points.fold(nothing, |[low, high], point| {
+        [
+            [0, 1, 2].map(|axis| low[axis].min(point[axis])),
+            [0, 1, 2].map(|axis| high[axis].max(point[axis])),
+        ]
+    })
+}
+
 fn relative_transform(instance: &Instance, origin: [f64; 3]) -> Result<Affine3> {
     let mut relative = *instance.transform.matrix();
     for (component, origin) in relative.translation.iter_mut().zip(origin) {
@@ -529,7 +588,7 @@ fn check_instance_count(count: usize) -> Result<()> {
     )))
 }
 
-fn check_size(name: &str, count: usize, stride: usize) -> Result<()> {
+pub(super) fn check_size(name: &str, count: usize, stride: usize) -> Result<()> {
     let is_bindable = count
         .checked_mul(stride)
         .is_some_and(|bytes| u32::try_from(bytes).is_ok());
@@ -545,7 +604,7 @@ fn check_size(name: &str, count: usize, stride: usize) -> Result<()> {
     clippy::expect_used,
     reason = "the scene is rejected before this when an array has more bytes than a u32 can count"
 )]
-fn checked_u32(count: usize) -> u32 {
+pub(super) fn checked_u32(count: usize) -> u32 {
     u32::try_from(count).expect("internal error: no array has more than u32::MAX bytes")
 }
 
@@ -561,12 +620,18 @@ mod tests {
         Demand, Geometry, INSTANCE_LIMIT, check_instance_count, check_size, classify,
         is_lack_of_memory,
     };
-    use crate::ErrorKind;
     use crate::math::{Affine3, Vec2, Vec3};
-    use crate::render::testing::{at, camera, mesh, scene, triangle};
-    use crate::scene::{Instance, Interpolation, Mesh, Object, Transform, Visibility};
+    use crate::render::MaterialOverride;
+    use crate::render::material::MaterialTable;
+    use crate::render::testing::{at, camera, material, mesh, node, scene, triangle};
+    use crate::scene::{Instance, Interpolation, Mesh, Object, Scene, Transform, Visibility};
+    use crate::{ErrorKind, Result};
 
     const ORIGIN: [f64; 3] = [0.0; 3];
+
+    fn geometry(scene: &Scene, origin: [f64; 3]) -> Result<Geometry<'_>> {
+        Geometry::new(scene, origin, MaterialOverride::None)
+    }
 
     #[test]
     fn new_uploads_shared_arrays_once_and_leaves_out_what_is_not_seen() {
@@ -594,7 +659,7 @@ mod tests {
             .unwrap();
         edit.commit().unwrap();
 
-        let geometry = Geometry::new(&scene, ORIGIN).unwrap();
+        let geometry = geometry(&scene, ORIGIN).unwrap();
 
         assert_eq!(geometry.points.len(), 3 + 4);
         assert_eq!(
@@ -613,7 +678,7 @@ mod tests {
         let offsets: Vec<f32> = transforms.map(|rows| rows[0][3]).collect();
         assert_eq!(offsets, [0.0, 1.0, 2.0]);
         assert_eq!(
-            geometry.byte_count(),
+            geometry.byte_count(&MaterialTable::default()),
             7 * 12 + 3 * (16 + 4) + 3 * (32 + 48 + 48 + 4)
         );
     }
@@ -657,7 +722,7 @@ mod tests {
         }
         edit.commit().unwrap();
 
-        let geometry = Geometry::new(&scene, ORIGIN).unwrap();
+        let geometry = geometry(&scene, ORIGIN).unwrap();
 
         let first = geometry.normals.iter().map(|normal| normal[0]);
         assert_eq!(
@@ -678,14 +743,59 @@ mod tests {
         );
         let meshes = 8 * 12 + 10 * 12 + 10 * 8 + 4 * (16 + 4);
         let instances = 3 * (32 + 48 + 48) + 3 * 4;
-        assert_eq!(geometry.byte_count(), meshes + instances);
+        assert_eq!(
+            geometry.byte_count(&MaterialTable::default()),
+            meshes + instances
+        );
+    }
+
+    #[test]
+    fn new_keeps_the_identifiers_of_materials_unless_they_are_overridden() {
+        let (mut scene, _) = scene(&[(triangle(), at(ORIGIN))], camera());
+        let object = scene.objects().next().unwrap().0;
+        let mut edit = scene.edit();
+        let nodes = || vec![node("surface", "ND_unknown", &[])];
+        let _unused = edit.add_material(material("one", nodes(), "out")).unwrap();
+        let used = edit.add_material(material("two", nodes(), "out")).unwrap();
+        edit.set_object_materials(object, vec![Some(used)]).unwrap();
+        edit.commit().unwrap();
+
+        for (material_override, expected) in
+            [(MaterialOverride::None, 2), (MaterialOverride::Default, 0)]
+        {
+            let geometry = Geometry::new(&scene, ORIGIN, material_override).unwrap();
+            assert_eq!(geometry.instance_materials(), [expected]);
+        }
+    }
+
+    #[test]
+    fn diagonal_measures_a_box_around_the_boxes_of_the_visible_instances() {
+        let shape = mesh(
+            &[[1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [1.0, 2.0, 1.0]],
+            &[[0, 1, 2]],
+        );
+        let quarter_turn = Affine3 {
+            x_axis: [0.0, 1.0, 0.0],
+            y_axis: [-1.0, 0.0, 0.0],
+            translation: [10.0, 0.0, 0.0],
+            ..Affine3::IDENTITY
+        };
+        let diagonal = |placed: &[(Mesh, Affine3)]| {
+            let (scene, _) = scene(placed, camera());
+            geometry(&scene, [5.0, 6.0, 7.0]).unwrap().diagonal()
+        };
+        assert!((diagonal(&[(shape.clone(), at([4.0; 3]))]) - 3.0).abs() < 1.0e-6);
+        let both = diagonal(&[(shape.clone(), at(ORIGIN)), (shape, quarter_turn)]);
+        let expected = (9.0_f64 * 9.0 + 3.0 * 3.0 + 1.0).sqrt();
+        assert!((both - expected).abs() < 1.0e-6, "{both}");
+        assert_eq!(diagonal(&[]).to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
     fn new_subtracts_the_origin_before_it_rounds() {
         let far = 1.0e9;
         let (scene, _) = scene(&[(triangle(), at([far + 0.25, -far, 0.0]))], camera());
-        let geometry = Geometry::new(&scene, [far, -far - 0.5, 1.0]).unwrap();
+        let geometry = geometry(&scene, [far, -far - 0.5, 1.0]).unwrap();
         let translation = geometry.instance_transforms[0].map(|row| row[3]);
         assert_eq!(translation, [0.25, 0.5, -1.0]);
     }
@@ -698,7 +808,7 @@ mod tests {
             ..Affine3::IDENTITY
         };
         let (scene, _) = scene(&[(triangle(), mirror)], camera());
-        let geometry = Geometry::new(&scene, ORIGIN).unwrap();
+        let geometry = geometry(&scene, ORIGIN).unwrap();
         assert_eq!(
             geometry.normal_transforms[0],
             [
@@ -719,7 +829,7 @@ mod tests {
         let far = f64::from(f32::MAX);
         for (matrix, origin) in [(flat, ORIGIN), (at([far, 0.0, 0.0]), [-far, 0.0, 0.0])] {
             let (scene, _) = scene(&[(triangle(), matrix)], camera());
-            let error = Geometry::new(&scene, origin).unwrap_err();
+            let error = geometry(&scene, origin).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidValue, "{matrix:?}");
         }
     }

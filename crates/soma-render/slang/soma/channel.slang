@@ -1,4 +1,6 @@
+import soma.material;
 import soma.scene;
+import soma.texture;
 
 static const uint POSITIVE_INFINITY = 0x7F800000;
 
@@ -18,9 +20,15 @@ public enum Channel : uint
     Object = 11,
     Instance = 12,
     Primitive = 13,
+    BaseColor = 14,
+    Emission = 15,
+    Roughness = 16,
+    Metallic = 17,
+    Ior = 18,
+    Opacity = 19,
 }
 
-public uint4 channelValue(Channel channel, SurfacePoint point)
+public uint4 channelValue<T : ITexture>(Channel channel, SceneData scene, SurfacePoint point)
 {
     switch (channel)
     {
@@ -52,6 +60,18 @@ public uint4 channelValue(Channel channel, SurfacePoint point)
         return uint4(point.instance, 0, 0, 0);
     case Channel.Primitive:
         return uint4(point.sourceFace + 1, 0, 0, 0);
+    case Channel.BaseColor:
+        return uint4(asuint(baseColor<T>(loadMaterial(scene, point.materialSlot), point)), 0);
+    case Channel.Emission:
+        return uint4(asuint(emission(loadMaterial(scene, point.materialSlot))), 0);
+    case Channel.Roughness:
+        return uint4(asuint(loadMaterial(scene, point.materialSlot).roughness), 0, 0, 0);
+    case Channel.Metallic:
+        return uint4(asuint(loadMaterial(scene, point.materialSlot).metalness), 0, 0, 0);
+    case Channel.Ior:
+        return uint4(asuint(loadMaterial(scene, point.materialSlot).ior), 0, 0, 0);
+    case Channel.Opacity:
+        return uint4(asuint(loadMaterial(scene, point.materialSlot).opacity), 0, 0, 0);
     default:
         return uint4(0);
     }

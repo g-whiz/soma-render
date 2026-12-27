@@ -1,0 +1,10 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 1
+--- stdout
+--- stderr
+error: cannot translate the materials of the scene: the renderer does not support a part of them
+  material "/Look", node "/Look/Surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "coat_weight", which is supported only with its default value
+--- end

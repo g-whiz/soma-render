@@ -30,21 +30,37 @@ pub(super) fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+pub(super) fn pixel_centre(column: u32, row: u32) -> [f64; 2] {
+    [column, row].map(|index| f64::from(index) + 0.5)
+}
+
 pub(super) fn film_ray(camera: &Camera, column: u32, row: u32) -> [f64; 3] {
+    film_ray_through(camera, pixel_centre(column, row))
+}
+
+fn film_ray_through(camera: &Camera, [column, row]: [f64; 2]) -> [f64; 3] {
     let [width, height] = [WIDTH, HEIGHT].map(f64::from);
     let film_width = f64::from(camera.aperture[0]);
     let film_height = film_width * height / width;
     let [shift_x, shift_y] = camera.aperture_offset.map(f64::from);
     [
-        film_width * ((f64::from(column) + 0.5) / width - 0.5) + shift_x,
-        film_height * (0.5 - (f64::from(row) + 0.5) / height) + shift_y,
+        film_width * (column / width - 0.5) + shift_x,
+        film_height * (0.5 - row / height) + shift_y,
         -f64::from(camera.focal_length),
     ]
 }
 
 pub(super) fn cast(placed: &[(Mesh, Affine3)], camera: &Camera, column: u32, row: u32) -> Expected {
+    cast_through(placed, camera, pixel_centre(column, row))
+}
+
+pub(super) fn cast_through(
+    placed: &[(Mesh, Affine3)],
+    camera: &Camera,
+    film_position: [f64; 2],
+) -> Expected {
     let view = camera.transform.matrix();
-    let local = film_ray(camera, column, row);
+    let local = film_ray_through(camera, film_position);
     let direction = view.apply_linear(local);
     let axis_length = length(view.z_axis);
     let [near, far] = camera.clipping_range.map(f64::from);

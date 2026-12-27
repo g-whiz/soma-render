@@ -1,0 +1,9 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&output)
+---
+status: 2
+--- stdout
+--- stderr
+error: --samples has no effect on a channel, so --view has to name a colour image
+--- end

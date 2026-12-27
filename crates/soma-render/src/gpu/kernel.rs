@@ -13,7 +13,7 @@ const LOAD: &str = "load a shader";
 
 const PACKAGE: &str = "soma";
 
-const SOURCES: [(&str, &str); 7] = [
+const SOURCES: [(&str, &str); 12] = [
     (
         "camera.slang",
         include_str!("../../slang/soma/camera.slang"),
@@ -24,6 +24,19 @@ const SOURCES: [(&str, &str); 7] = [
     ),
     ("color.slang", include_str!("../../slang/soma/color.slang")),
     ("debug.slang", include_str!("../../slang/soma/debug.slang")),
+    ("film.slang", include_str!("../../slang/soma/film.slang")),
+    (
+        "material.slang",
+        include_str!("../../slang/soma/material.slang"),
+    ),
+    (
+        "offset.slang",
+        include_str!("../../slang/soma/offset.slang"),
+    ),
+    (
+        "random.slang",
+        include_str!("../../slang/soma/random.slang"),
+    ),
     ("scene.slang", include_str!("../../slang/soma/scene.slang")),
     (
         "texture.slang",
@@ -33,6 +46,7 @@ const SOURCES: [(&str, &str); 7] = [
         "tracer.slang",
         include_str!("../../slang/soma/tracer.slang"),
     ),
+    ("view.slang", include_str!("../../slang/soma/view.slang")),
 ];
 
 #[derive(Debug)]
@@ -327,9 +341,15 @@ void probe(uint3 thread : SV_DispatchThreadID)
     fn wrapper_compiles_with_every_kernel_of_the_renderer() {
         let global = GlobalSession::new().unwrap();
         let files = ShaderFiles::new().unwrap();
-        let source = wrapper(files.directory(), &DEBUG, None);
-        if let Err(error) = compile(&global, &files, &source, "showChannel") {
-            panic!("{error}");
+        let (_directory, path) = write_node("stripes.slang", STRIPES);
+        let node = NodeFile::new(&path, "Stripes").unwrap();
+        for texture in [None, Some(&node)] {
+            let source = wrapper(files.directory(), &DEBUG, texture);
+            for entry_point in ["showChannel", "showView"] {
+                if let Err(error) = compile(&global, &files, &source, entry_point) {
+                    panic!("{entry_point}: {error}");
+                }
+            }
         }
     }
 

@@ -1,3 +1,5 @@
+import soma.color;
+
 public struct SceneData
 {
     public RaytracingAccelerationStructure surfaces;
@@ -10,6 +12,8 @@ public struct SceneData
     public StructuredBuffer<float4> normalTransforms;
     public StructuredBuffer<float4> instanceTransforms;
     public StructuredBuffer<uint> instanceMaterials;
+    public StructuredBuffer<uint> materialIndices;
+    public StructuredBuffer<float4> materials;
 }
 
 public struct Hit
@@ -19,6 +23,7 @@ public struct Hit
     public float2 barycentrics;
     public uint instance;
     public uint triangle;
+    public float3x4 worldToObject;
 }
 
 public struct SurfacePoint
@@ -33,6 +38,7 @@ public struct SurfacePoint
     public float3 tangent;
     public bool isFront;
     public uint sourceFace;
+    public uint materialSlot;
     public uint material;
     public uint object;
     public uint instance;
@@ -91,12 +97,12 @@ uint3 vertexIndices(VertexLayout layout, uint first, uint triangle, uint3 corner
     return first + (layout == VertexLayout.PerCorner ? 3 * triangle + uint3(0, 1, 2) : corners);
 }
 
-float largestComponent(float3 vector)
+public float largestComponent(float3 vector)
 {
     return max(abs(vector.x), max(abs(vector.y), abs(vector.z)));
 }
 
-float3 unitVector(float3 direction)
+public float3 unitVector(float3 direction)
 {
     float largest = largestComponent(direction);
     return largest > 0.0 ? normalize(direction / largest) : float3(0.0);
@@ -177,6 +183,48 @@ float3 normalInWorld(SceneData scene, uint instance, float3 objectNormal)
     return unitVector(applyRows(scene.normalTransforms, instance, float4(objectNormal, 0.0)));
 }
 
+public struct ObjectTriangle
+{
+    public float3 first;
+    public float3 edge1;
+    public float3 edge2;
+
+    public float3 at(float2 barycentrics)
+    {
+        return first + barycentrics.x * edge1 + barycentrics.y * edge2;
+    }
+
+    public float3 normal()
+    {
+        return unitVector(uncontractedCross(unitVector(edge1), unitVector(edge2)));
+    }
+}
+
+float3[3] trianglePoints(SceneData scene, InstanceRecord record, uint3 corners)
+{
+    return {
+        loadTriple(scene.points, record.firstPoint + corners.x),
+        loadTriple(scene.points, record.firstPoint + corners.y),
+        loadTriple(scene.points, record.firstPoint + corners.z),
+    };
+}
+
+ObjectTriangle loadTriangle(SceneData scene, InstanceRecord record, uint3 corners)
+{
+    float3 points[3] = trianglePoints(scene, record, corners);
+    ObjectTriangle triangle;
+    triangle.first = points[0];
+    triangle.edge1 = points[1] - points[0];
+    triangle.edge2 = points[2] - points[0];
+    return triangle;
+}
+
+public ObjectTriangle objectTriangle(SceneData scene, Hit hit)
+{
+    InstanceRecord record = loadInstance(scene, hit.instance);
+    return loadTriangle(scene, record, scene.triangles[record.firstTriangle + hit.triangle].xyz);
+}
+
 public SurfacePoint surfacePoint(SceneData scene, Hit hit, float3 direction)
 {
     InstanceRecord record = loadInstance(scene, hit.instance);
@@ -185,15 +233,13 @@ public SurfacePoint surfacePoint(SceneData scene, Hit hit, float3 direction)
     uint3 corners = triangle.xyz;
     float3 weights = float3(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
 
-    float3 first = loadTriple(scene.points, record.firstPoint + corners.x);
-    float3 edge1 = loadTriple(scene.points, record.firstPoint + corners.y) - first;
-    float3 edge2 = loadTriple(scene.points, record.firstPoint + corners.z) - first;
-    float3 objectPosition = first + weights.y * edge1 + weights.z * edge2;
-    float3 objectNormal = unitVector(uncontractedCross(unitVector(edge1), unitVector(edge2)));
+    ObjectTriangle shape = loadTriangle(scene, record, corners);
+    float3 objectPosition = shape.at(hit.barycentrics);
+    float3 objectNormal = shape.normal();
     float3 objectSmoothNormal =
         smoothObjectNormal(scene, record, hit.triangle, corners, weights, objectNormal);
     TexturePoint texture =
-        texturePoint(scene, record, hit.triangle, corners, weights, edge1, edge2);
+        texturePoint(scene, record, hit.triangle, corners, weights, shape.edge1, shape.edge2);
 
     SurfacePoint point;
     point.uv = texture.uv;
@@ -208,8 +254,84 @@ public SurfacePoint surfacePoint(SceneData scene, Hit hit, float3 direction)
     point.tangent = unitVector(
         applyRows(scene.instanceTransforms, hit.instance, float4(texture.objectTangent, 0.0)));
     point.sourceFace = triangle.w;
-    point.material = scene.instanceMaterials[record.firstMaterial + scene.triangleSlots[triangleIndex]];
+    point.materialSlot = record.firstMaterial + scene.triangleSlots[triangleIndex];
+    point.material = scene.instanceMaterials[point.materialSlot];
     point.object = record.object;
     point.instance = record.instance;
     return point;
+}
+
+public struct TriangleCorners
+{
+    public float3 points[3];
+    public float3 edges[3];
+}
+
+public TriangleCorners triangleCorners(SceneData scene, Hit hit)
+{
+    InstanceRecord record = loadInstance(scene, hit.instance);
+    uint3 corners = scene.triangles[record.firstTriangle + hit.triangle].xyz;
+    float3 points[3] = trianglePoints(scene, record, corners);
+
+    TriangleCorners triangle;
+    for (uint corner = 0; corner < 3; corner++)
+    {
+        float3 edge = points[(corner + 1) % 3] - points[corner];
+        triangle.points[corner] =
+            applyRows(scene.instanceTransforms, hit.instance, float4(points[corner], 1.0));
+        triangle.edges[corner] =
+            applyRows(scene.instanceTransforms, hit.instance, float4(edge, 0.0));
+    }
+    return triangle;
+}
+
+static const uint MATERIAL_ELEMENTS = 6;
+
+public struct Material
+{
+    public SpectrumRecord baseColor;
+    public SpectrumRecord secondBaseColor;
+    public SpectrumRecord emissionColor;
+    public float2 tiling;
+    public float2 offset;
+    public float baseWeight;
+    public float metalness;
+    public float emissionLuminance;
+    public float roughness;
+    public float ior;
+    public float opacity;
+    public bool hasTexture;
+}
+
+SpectrumRecord spectrumOf(float3 rgb)
+{
+    SpectrumRecord spectrum;
+    spectrum.coefficients = float4(0.0);
+    spectrum.rgb = float4(rgb, 0.0);
+    return spectrum;
+}
+
+public Material loadMaterial(SceneData scene, uint materialSlot)
+{
+    uint first = MATERIAL_ELEMENTS * scene.materialIndices[materialSlot];
+    float4 base = scene.materials[first];
+    float4 second = scene.materials[first + 1];
+    float4 emission = scene.materials[first + 3];
+    float4 surface = scene.materials[first + 4];
+    float4 placement = scene.materials[first + 5];
+
+    Material material;
+    material.baseColor = spectrumOf(base.xyz);
+    material.baseWeight = base.w;
+    material.secondBaseColor = spectrumOf(second.xyz);
+    material.metalness = second.w;
+    material.emissionColor = spectrumOf(emission.xyz);
+    material.emissionLuminance = emission.w;
+    material.roughness = surface.x;
+    material.ior = surface.y;
+    material.opacity = surface.z;
+    material.hasTexture = surface.w != 0.0;
+    material.tiling = placement.xy;
+    material.offset = placement.zw;
+    return material;
 }

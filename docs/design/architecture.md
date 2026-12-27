@@ -34,7 +34,7 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - film settings: The resolution and the region of the image.
 - imager: The step that turns the accumulated result into a displayable image, such as exposure and tone mapping.
 - guide image: An image that a denoiser reads beside the rendered image, such as the normals.
-- render target: The object that combines a camera, a kernel, film settings, an imager, and AOVs.
+- render target: The object that combines a camera, a kernel, film settings, and AOVs.
 - Slang node: A function in Slang with declared inputs and outputs that a node graph can use.
 - node library: A set of Slang nodes that scenes refer to by name.
 - wavefront schedule: A schedule that runs each tracing stage for many paths before the next stage starts.
@@ -66,7 +66,9 @@ The owner set these goals:
 
 ### 4.1. Render Target
 
-PRP-1. A render target is the unit that the renderer executes. Its camera, kernel, film settings, imager, and AOVs can each be replaced without changing the others. This follows the structure of the Octane documentation [OCTANE-KERNELS], which `DEC-9` names as a model.
+PRP-1. A render target is the unit that the renderer executes. Its camera, kernel, film settings, and AOVs can each be replaced without changing the others. This follows the structure of the Octane documentation [OCTANE-KERNELS], which `DEC-9` names as a model.
+
+The imager is a setting of the output (COR-63), because it changes only how a finished image is shown.
 
 PRP-2. Settings that every kernel has are defined in one place, and a kernel declares only its own settings. A setting such as the number of samples then has one name and one default.
 

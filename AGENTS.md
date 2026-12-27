@@ -37,7 +37,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-26, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. Its module `render` renders the geometry channels and the identifiers with the debug kernel, for the whole image or a region. Its module `output` writes them to an EXR file, and a preview of one channel to a PNG file. Only tests load a node file or use the albedo tables of the specular lobe and the spectra.
+As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, `GpuContext` in its module `gpu`, and the first Slang interfaces. Its module `render` renders the debug channels and the solid, wireframe, and occlusion views with the debug kernel, for the whole image or a region. It translates materials whose inputs are constants or a checkerboard. Its module `output` writes the result to an EXR file, and a preview of the view or of one channel to a PNG file. Only tests load a node file or use the albedo tables of the specular lobe and the spectra.
 
 `soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices` and `soma render`.
 

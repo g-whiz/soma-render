@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use super::{Channel, PassStatus, Render, RenderTarget};
 use crate::gpu::{GpuContext, GpuOptions};
 use crate::math::{Affine3, Vec3};
 use crate::output::RenderedImage;
 use crate::scene::{
-    Camera, CameraId, Instance, Mesh, Object, Scene, SceneMetadata, Transform, UpAxis, Visibility,
+    Camera, CameraId, Input, Instance, Material, MaterialGraph, Mesh, Node, Object, OutputRef,
+    Scene, SceneMetadata, Transform, UpAxis, Visibility,
 };
 
 pub(super) fn camera() -> Camera {
@@ -71,9 +74,20 @@ pub(super) fn scene(placed: &[(Mesh, Affine3)], camera: Camera) -> (Scene, Camer
     (scene, camera)
 }
 
+pub(super) fn context() -> GpuContext {
+    GpuContext::new(&GpuOptions::default()).unwrap()
+}
+
 pub(super) fn render(scene: &Scene, target: &RenderTarget) -> RenderedImage {
-    let context = GpuContext::new(&GpuOptions::default()).unwrap();
-    let mut render = Render::new(&context, scene, target).unwrap();
+    render_on(&context(), scene, target)
+}
+
+pub(super) fn render_on(
+    context: &GpuContext,
+    scene: &Scene,
+    target: &RenderTarget,
+) -> RenderedImage {
+    let mut render = Render::new(context, scene, target).unwrap();
     while render.render_pass().unwrap() != PassStatus::Finished {}
     render.read_image().unwrap()
 }
@@ -82,4 +96,34 @@ pub(super) fn layer(image: &RenderedImage, channel: Channel) -> &[[u32; 4]] {
     let mut layers = image.layers.iter();
     let layer = layers.find(|layer| layer.channel == channel);
     &layer.unwrap().pixels
+}
+
+pub(super) fn node(name: &str, definition: &str, inputs: &[(&str, Input)]) -> Node {
+    let inputs = inputs
+        .iter()
+        .map(|(name, input)| ((*name).into(), input.clone()))
+        .collect::<BTreeMap<_, _>>();
+    Node {
+        name: name.into(),
+        definition: definition.into(),
+        inputs,
+    }
+}
+
+pub(super) fn connection(node: usize, output: &str) -> Input {
+    Input::Connection(OutputRef {
+        node,
+        output: output.into(),
+    })
+}
+
+pub(super) fn material(name: &str, nodes: Vec<Node>, output: &str) -> Material {
+    let surface = OutputRef {
+        node: 0,
+        output: output.into(),
+    };
+    Material {
+        name: name.into(),
+        graph: MaterialGraph::new(nodes, surface).unwrap(),
+    }
 }

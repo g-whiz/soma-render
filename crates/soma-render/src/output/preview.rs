@@ -1,14 +1,14 @@
-use crate::render::{Channel, Values};
+use crate::render::{Channel, IDENTIFIER_COLORS, Values};
 
 const WHITE: f64 = 255.0;
-const DARKEST_COLOR: u8 = 0x40;
 
 pub(super) fn rgb_bytes(channel: Channel, pixels: &[[u32; 4]]) -> Vec<u8> {
     match channel.values() {
         Values::Identifier => pixels
             .iter()
-            .flat_map(|&[id, ..]| random_color(id))
+            .flat_map(|&[id, ..]| identifier_color(id).map(|it| to_byte(srgb_curve(it))))
             .collect(),
+        Values::Color => rgb_bytes_of_colors(pixels, 0.0),
         Values::Direction => rgb_from_range(pixels, 3, [-1.0, 1.0]),
         Values::Measurement => {
             let count = channel.components().len();
@@ -17,16 +17,23 @@ pub(super) fn rgb_bytes(channel: Channel, pixels: &[[u32; 4]]) -> Vec<u8> {
     }
 }
 
-fn random_color(id: u32) -> [u8; 3] {
-    if id == 0 {
-        return [0; 3];
+pub(super) fn rgb_bytes_of_colors(pixels: &[[u32; 4]], exposure: f32) -> Vec<u8> {
+    let scale = f64::from(exposure).exp2();
+    let byte = |bits: u32| to_byte(srgb_curve(f64::from(f32::from_bits(bits)) * scale));
+    let color = |&[red, green, blue, _]: &[u32; 4]| [byte(red), byte(green), byte(blue)];
+    pixels.iter().flat_map(color).collect()
+}
+
+fn srgb_curve(value: f64) -> f64 {
+    if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
     }
-    let mut hash = id;
-    hash = (hash ^ (hash >> 16)).wrapping_mul(0x85EB_CA6B);
-    hash = (hash ^ (hash >> 13)).wrapping_mul(0xC2B2_AE35);
-    hash ^= hash >> 16;
-    let [red, green, blue, _] = hash.to_le_bytes();
-    [red, green, blue].map(|component| component | DARKEST_COLOR)
+}
+
+fn identifier_color(id: u32) -> [f64; 3] {
+    IDENTIFIER_COLORS.color(id).unwrap_or([0.0; 3])
 }
 
 fn finite_range(pixels: &[[u32; 4]], count: usize) -> [f64; 2] {
@@ -66,7 +73,7 @@ fn to_byte(fraction: f64) -> u8 {
 mod tests {
     use std::collections::HashSet;
 
-    use super::rgb_bytes;
+    use super::{identifier_color, rgb_bytes};
     use crate::render::Channel;
 
     fn pixel(values: [f32; 3]) -> [u32; 4] {
@@ -109,14 +116,65 @@ mod tests {
     }
 
     #[test]
-    fn rgb_bytes_gives_each_identifier_a_color_and_none_black() {
+    fn rgb_bytes_gives_the_first_identifiers_their_colors_and_none_black() {
         let pixels: Vec<[u32; 4]> = (0..200).map(|id| [id, 0, 0, 0]).collect();
         let bytes = rgb_bytes(Channel::Object, &pixels);
         let (colors, rest) = bytes.as_chunks::<3>();
         assert_eq!(rest, []);
-        assert_eq!(colors[0], [0; 3]);
-        assert!(colors[1..].iter().flatten().all(|&byte| byte >= 64));
+        assert_eq!(
+            colors[..5],
+            [
+                [0, 0, 0],
+                [67, 94, 136],
+                [117, 147, 33],
+                [158, 79, 150],
+                [40, 167, 154]
+            ]
+        );
         assert_eq!(colors.iter().collect::<HashSet<_>>().len(), 200);
         assert_eq!(rgb_bytes(Channel::Object, &pixels[7..8]), colors[7]);
+    }
+
+    fn perceived([red, green, blue]: [f64; 3]) -> [f64; 3] {
+        let long = 0.412_221_470_8 * red + 0.536_332_536_3 * green + 0.051_445_992_9 * blue;
+        let medium = 0.211_903_498_2 * red + 0.680_699_545_1 * green + 0.107_396_956_6 * blue;
+        let short = 0.088_302_461_9 * red + 0.281_718_837_6 * green + 0.629_978_700_5 * blue;
+        let [long, medium, short] = [long, medium, short].map(f64::cbrt);
+        [
+            0.210_454_255_3 * long + 0.793_617_785_0 * medium - 0.004_072_046_8 * short,
+            1.977_998_495_1 * long - 2.428_592_205_0 * medium + 0.450_593_709_9 * short,
+            0.025_904_037_1 * long + 0.782_771_766_2 * medium - 0.808_675_766_0 * short,
+        ]
+    }
+
+    #[test]
+    fn identifier_color_differs_clearly_between_the_first_identifiers() {
+        let colors: Vec<[f64; 3]> = (1..=256)
+            .map(|id| perceived(identifier_color(id)))
+            .collect();
+        let distance = |a: &[f64; 3], b: &[f64; 3]| {
+            let squares = [0, 1, 2].map(|axis| (a[axis] - b[axis]).powi(2));
+            squares.iter().sum::<f64>().sqrt()
+        };
+        let smallest = |count: usize| {
+            let pairs = (0..count).flat_map(|first| (0..first).map(move |second| (first, second)));
+            pairs
+                .map(|(first, second)| distance(&colors[first], &colors[second]))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let neighbours = colors.windows(2).map(|pair| distance(&pair[0], &pair[1]));
+        let neighbours = neighbours.fold(f64::INFINITY, f64::min);
+        let [few, more] = [16, 32].map(smallest);
+        println!("smallest differences {few} of 16, {more} of 32, {neighbours} of neighbours");
+        assert!(few > 0.08 && more > 0.045 && neighbours > 0.12);
+    }
+
+    #[test]
+    fn rgb_bytes_shows_the_colors_of_a_material_as_colors() {
+        let pixels = [pixel([0.5, 0.0, 1.0]), pixel([0.18, 7.0, -1.0])];
+        for channel in [Channel::BaseColor, Channel::Emission] {
+            let bytes = rgb_bytes(channel, &pixels);
+            assert_eq!(bytes, [188, 0, 255, 118, 255, 0], "{channel}");
+        }
     }
 }

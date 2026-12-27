@@ -1,3 +1,4 @@
+import soma.offset;
 import soma.scene;
 
 public struct Ray
@@ -13,20 +14,24 @@ bool hasDirection(Ray ray)
     return all(isfinite(ray.direction)) && any(ray.direction != 0.0);
 }
 
-public Hit closestHit(SceneData scene, Ray ray)
+RayDesc describe(Ray ray)
 {
-    Hit hit = {};
-    if (!hasDirection(ray))
-        return hit;
-
     RayDesc description;
     description.Origin = ray.origin;
     description.TMin = ray.nearest;
     description.Direction = ray.direction;
     description.TMax = ray.farthest;
+    return description;
+}
 
-    RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(scene.surfaces, RAY_FLAG_NONE, 0xFF, description);
+Hit firstHit<let flags : uint>(SceneData scene, Ray ray)
+{
+    Hit hit = {};
+    if (!hasDirection(ray))
+        return hit;
+
+    RayQuery<flags> query;
+    query.TraceRayInline(scene.surfaces, RAY_FLAG_NONE, 0xFF, describe(ray));
     while (query.Proceed())
     {
     }
@@ -38,6 +43,31 @@ public Hit closestHit(SceneData scene, Ray ray)
         hit.barycentrics = query.CommittedTriangleBarycentrics();
         hit.instance = query.CommittedInstanceID();
         hit.triangle = query.CommittedPrimitiveIndex();
+        hit.worldToObject = query.CommittedWorldToObject3x4();
     }
     return hit;
+}
+
+public Hit closestHit(SceneData scene, Ray ray)
+{
+    return firstHit<RAY_FLAG_NONE>(scene, ray);
+}
+
+static const uint LARGEST_FALSE_HIT_COUNT = 8;
+static const float SMALLEST_DISTANCE = 1.17549435e-38;
+
+public bool isOccludedAfterLeaving(SceneData scene, Ray ray)
+{
+    Hit hit = firstHit<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>(scene, ray);
+    if (!hit.isFound || movesTowards(scene, hit, ray.origin, ray.direction))
+        return hit.isFound;
+
+    for (uint count = 0; count < LARGEST_FALSE_HIT_COUNT; count++)
+    {
+        hit = closestHit(scene, ray);
+        if (!hit.isFound || movesTowards(scene, hit, ray.origin, ray.direction))
+            return hit.isFound;
+        ray.nearest = max(asfloat(asuint(hit.distance) + 1), SMALLEST_DISTANCE);
+    }
+    return false;
 }

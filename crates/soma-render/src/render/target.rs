@@ -1,6 +1,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+use super::view::{Kernel, View};
 use crate::scene::{Camera, CameraId, Scene};
 use crate::{Error, ErrorKind, Result};
 
@@ -14,6 +15,10 @@ const DEFAULT_RESOLUTION: [NonZeroU32; 2] = [
     NonZeroU32::new(720).expect("internal error: the literal 720 is not zero"),
 ];
 
+const DEFAULT_SAMPLES: NonZeroU32 =
+    NonZeroU32::new(64).expect("internal error: the literal 64 is not zero");
+const LARGEST_SAMPLE_COUNT: u32 = 1 << f32::MANTISSA_DIGITS;
+
 pub(super) const PIXEL_BYTES: u64 = 16;
 
 /// What [`Render::new`](super::Render::new) renders of a scene.
@@ -23,18 +28,27 @@ pub(super) const PIXEL_BYTES: u64 = 16;
 /// # Examples
 ///
 /// See the example of [`Render`](super::Render).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RenderTarget {
     /// The camera of the scene through which the image is seen.
     pub camera: CameraId,
+    /// What computes the image, with its settings. The default is that of
+    /// [`Kernel`].
+    pub kernel: Kernel,
     /// The size of the image and the part to render. The default is that of
     /// [`FilmSettings`].
     pub film: FilmSettings,
-    /// The arbitrary output variables (AOVs), which are the channels that the
-    /// image holds. The default is empty, and a render needs at least one. A
-    /// channel that is named twice is rendered once.
+    /// How many random samples each pixel gets, and which ones. The default is
+    /// that of [`SamplingSettings`].
+    pub sampling: SamplingSettings,
+    /// The arbitrary output variables (AOVs), which are channels that the
+    /// image holds in addition to what the kernel computes. The default is
+    /// empty. A channel that is named twice is rendered once.
     pub aovs: Vec<Channel>,
+    /// Whether the materials of the scene are used. The default is
+    /// [`MaterialOverride::None`].
+    pub material_override: MaterialOverride,
 }
 
 impl RenderTarget {
@@ -48,8 +62,11 @@ impl RenderTarget {
     pub fn new(camera: CameraId) -> Self {
         Self {
             camera,
+            kernel: Kernel::default(),
             film: FilmSettings::default(),
+            sampling: SamplingSettings::default(),
             aovs: Vec::new(),
+            material_override: MaterialOverride::default(),
         }
     }
 
@@ -59,12 +76,107 @@ impl RenderTarget {
             .ok_or_else(|| invalid("the scene does not have the camera"))
     }
 
-    pub(super) fn channels(&self) -> Result<Vec<Channel>> {
-        if self.aovs.is_empty() {
-            return Err(invalid("it names no channel to render"));
+    pub(super) fn view(&self) -> View {
+        let Kernel::Debug(settings) = self.kernel;
+        settings.view
+    }
+
+    pub(super) fn channels(&self) -> Vec<Channel> {
+        let shown = self.view().channel();
+        let is_requested =
+            |channel: &Channel| shown == Some(*channel) || self.aovs.contains(channel);
+        Channel::ALL.iter().copied().filter(is_requested).collect()
+    }
+
+    pub(super) fn reads_materials(&self) -> bool {
+        self.view().reads_materials() || self.aovs.iter().any(|channel| channel.reads_materials())
+    }
+}
+
+/// Whether a render uses the materials of the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a front end needs a label for each variant"
+)]
+pub enum MaterialOverride {
+    /// Each surface has its own material.
+    #[default]
+    None,
+    /// Every surface has the default material, which is a light grey plastic.
+    ///
+    /// Use this to look at a scene with a material that the renderer does not
+    /// support. No surface has a [`MaterialId`](crate::scene::MaterialId) then,
+    /// so [`Channel::Material`] is 0.
+    Default,
+}
+
+/// How many random samples each pixel of a [`RenderTarget`] gets, and which
+/// ones.
+///
+/// The default is 64 samples with the seed 0. A render that shows only channels
+/// has no random samples and ignores these settings.
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroU32;
+///
+/// use soma_render::ErrorKind;
+/// use soma_render::render::SamplingSettings;
+///
+/// let mut sampling = SamplingSettings::default();
+/// assert_eq!(sampling.samples.get(), 64);
+/// sampling.check()?;
+///
+/// sampling.samples = NonZeroU32::MAX;
+/// let error = sampling.check().map_err(|error| error.kind());
+/// assert_eq!(error, Err(ErrorKind::InvalidRenderTarget));
+/// # Ok::<(), soma_render::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SamplingSettings {
+    /// The number of samples of each pixel, which is the number of rays from the
+    /// camera. More samples give an image with less noise and take longer. The
+    /// largest number is 2^24.
+    pub samples: NonZeroU32,
+    /// The number that selects the random samples. The same scene and settings
+    /// give the same image on the same GPU, and another seed gives other noise.
+    pub seed: u32,
+}
+
+impl SamplingSettings {
+    /// Checks that the number of samples is not above the largest one.
+    ///
+    /// [`Render::new`](super::Render::new) does the same check. Call this one
+    /// to find a mistake before the time for reading a scene is spent.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`SamplingSettings`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::InvalidRenderTarget`] when there are more than 2^24
+    /// samples.
+    pub fn check(self) -> Result<()> {
+        if self.samples.get() <= LARGEST_SAMPLE_COUNT {
+            return Ok(());
         }
-        let is_requested = |channel: &Channel| self.aovs.contains(channel);
-        Ok(Channel::ALL.iter().copied().filter(is_requested).collect())
+        Err(invalid(format!(
+            "{} samples are more than the limit of {LARGEST_SAMPLE_COUNT}",
+            self.samples
+        )))
+    }
+}
+
+impl Default for SamplingSettings {
+    fn default() -> Self {
+        Self {
+            samples: DEFAULT_SAMPLES,
+            seed: 0,
+        }
     }
 }
 
@@ -268,10 +380,37 @@ pub enum Channel {
     /// [`Mesh::source_faces`](crate::scene::Mesh::source_faces) returns the
     /// indices.
     Primitive,
+    /// The colour of the light that the base of the material reflects, as linear
+    /// Rec. 709 values, or zeros where the ray meets no surface.
+    ///
+    /// Linear means that the numbers are proportional to light, and Rec. 709 is
+    /// the standard that defines the red, green, and blue of sRGB. The value
+    /// includes the texture and the weight of the base.
+    BaseColor,
+    /// The light that the surface sends out itself, in the unit of the lights and
+    /// with red, green, and blue values like those of [`Channel::BaseColor`], or
+    /// zeros where the ray meets no surface.
+    Emission,
+    /// The roughness of the reflection of the material, from 0 for a mirror to 1
+    /// for a dull surface, or 0 where the ray meets no surface.
+    Roughness,
+    /// How much of the surface is a metal, from 0 to 1, or 0 where the ray meets
+    /// no surface.
+    Metallic,
+    /// The index of refraction (IOR) of the material, which sets how strongly a
+    /// surface that is not a metal reflects, or 0 where the ray meets no
+    /// surface.
+    Ior,
+    /// The part of the surface that covers what is behind it, from 0 to 1, or 0
+    /// where the ray meets no surface.
+    ///
+    /// The ray stops at the first surface also when this value is 0.
+    Opacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Values {
+    Color,
     Direction,
     Measurement,
     Identifier,
@@ -305,6 +444,12 @@ impl Channel {
         Self::Object,
         Self::Instance,
         Self::Primitive,
+        Self::BaseColor,
+        Self::Emission,
+        Self::Roughness,
+        Self::Metallic,
+        Self::Ior,
+        Self::Opacity,
     ];
 
     /// Returns the name, which is also the name of the layer in an EXR file
@@ -330,6 +475,12 @@ impl Channel {
             Self::Object => "object",
             Self::Instance => "instance",
             Self::Primitive => "primitive",
+            Self::BaseColor => "base-color",
+            Self::Emission => "emission",
+            Self::Roughness => "roughness",
+            Self::Metallic => "metallic",
+            Self::Ior => "ior",
+            Self::Opacity => "opacity",
         }
     }
 
@@ -346,6 +497,8 @@ impl Channel {
             Self::Facing | Self::Material | Self::Object | Self::Instance | Self::Primitive => {
                 &["id"]
             }
+            Self::BaseColor | Self::Emission => &["R", "G", "B"],
+            Self::Roughness | Self::Metallic | Self::Ior | Self::Opacity => &["V"],
         }
     }
 
@@ -356,7 +509,15 @@ impl Channel {
             | Self::NormalShading
             | Self::NormalTangent
             | Self::Tangent => Values::Direction,
-            Self::Depth | Self::Position | Self::Uv | Self::Barycentrics => Values::Measurement,
+            Self::BaseColor | Self::Emission => Values::Color,
+            Self::Depth
+            | Self::Position
+            | Self::Uv
+            | Self::Barycentrics
+            | Self::Roughness
+            | Self::Metallic
+            | Self::Ior
+            | Self::Opacity => Values::Measurement,
             Self::Facing | Self::Material | Self::Object | Self::Instance | Self::Primitive => {
                 Values::Identifier
             }
@@ -379,6 +540,37 @@ impl Channel {
             Self::Object => 11,
             Self::Instance => 12,
             Self::Primitive => 13,
+            Self::BaseColor => 14,
+            Self::Emission => 15,
+            Self::Roughness => 16,
+            Self::Metallic => 17,
+            Self::Ior => 18,
+            Self::Opacity => 19,
+        }
+    }
+
+    pub(super) fn reads_materials(self) -> bool {
+        match self {
+            Self::BaseColor
+            | Self::Emission
+            | Self::Roughness
+            | Self::Metallic
+            | Self::Ior
+            | Self::Opacity => true,
+            Self::Depth
+            | Self::NormalGeometric
+            | Self::NormalSmooth
+            | Self::NormalShading
+            | Self::NormalTangent
+            | Self::Position
+            | Self::Tangent
+            | Self::Uv
+            | Self::Barycentrics
+            | Self::Facing
+            | Self::Material
+            | Self::Object
+            | Self::Instance
+            | Self::Primitive => false,
         }
     }
 }
@@ -397,7 +589,9 @@ pub(super) fn invalid(problem: impl Into<String>) -> Error {
 mod tests {
     use std::num::NonZeroU32;
 
-    use super::{Channel, FilmSettings, LARGEST_SIDE, Region, RenderTarget};
+    use super::{
+        Channel, FilmSettings, LARGEST_SIDE, Region, RenderTarget, SamplingSettings, View,
+    };
     use crate::ErrorKind;
     use crate::render::testing::{camera, scene};
 
@@ -480,14 +674,48 @@ mod tests {
     }
 
     #[test]
-    fn channels_drops_repetitions_and_rejects_an_empty_list() {
+    fn channels_are_those_of_the_view_and_the_aovs_without_repetition() {
         let (_, id) = scene(&[], camera());
         let mut target = RenderTarget::new(id);
-        let error = target.channels().unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidRenderTarget);
+        assert_eq!(target.channels(), []);
 
         target.aovs = vec![Channel::NormalGeometric, Channel::NormalGeometric];
-        assert_eq!(target.channels().unwrap(), [Channel::NormalGeometric]);
+        assert_eq!(target.channels(), [Channel::NormalGeometric]);
+
+        target.kernel = View::Channel(Channel::Depth).into();
+        assert_eq!(
+            target.channels(),
+            [Channel::Depth, Channel::NormalGeometric]
+        );
+        target.kernel = View::Channel(Channel::NormalGeometric).into();
+        assert_eq!(target.channels(), [Channel::NormalGeometric]);
+    }
+
+    #[test]
+    fn reads_materials_follows_the_view_and_the_aovs() {
+        let (_, id) = scene(&[], camera());
+        let mut target = RenderTarget::new(id);
+        target.aovs = vec![Channel::Depth, Channel::Material];
+        assert!(!target.reads_materials());
+        target.kernel = View::Channel(Channel::Opacity).into();
+        assert!(target.reads_materials());
+        target.kernel = View::default().into();
+        target.aovs.push(Channel::BaseColor);
+        assert!(target.reads_materials());
+    }
+
+    #[test]
+    fn sampling_accepts_every_count_that_single_precision_holds() {
+        let check = |samples| {
+            let samples = NonZeroU32::new(samples).unwrap();
+            SamplingSettings { samples, seed: 0 }.check()
+        };
+        assert!(check(1).is_ok());
+        assert!(check(16_777_216).is_ok());
+        assert_eq!(
+            check(16_777_217).unwrap_err().to_string(),
+            "cannot accept the render target: 16777217 samples are more than the limit of 16777216"
+        );
     }
 
     #[test]

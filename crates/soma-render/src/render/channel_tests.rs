@@ -1,22 +1,25 @@
-mod gpu {
+pub(super) mod gpu {
     use std::collections::{BTreeMap, HashSet};
     use std::num::NonZeroU32;
 
-    use crate::math::{Affine3, Vec2, Vec3, cross, dot};
+    use crate::math::{Affine3, Rgb, Vec2, Vec3, cross, dot};
     use crate::output::RenderedImage;
     use crate::render::ray_caster::{Expected, HEIGHT, Surface, WIDTH, cast, length, minus};
-    use crate::render::testing::{at, camera, layer, mesh, render, scene};
-    use crate::render::{Channel, Region, RenderTarget, Values};
+    use crate::render::testing::{
+        at, camera, connection, layer, material, mesh, node, render, scene,
+    };
+    use crate::render::{Channel, Region, RenderTarget, Values, View};
     use crate::scene::{
-        Camera, CameraId, Instance, Interpolation, Material, MaterialGraph, MaterialId,
-        MaterialSlots, Mesh, Node, Object, OutputRef, Scene, Transform, VertexData, Visibility,
+        Camera, CameraId, Input, Instance, Interpolation, Material, MaterialId, MaterialSlots,
+        Mesh, Object, Scene, Transform, Value, VertexData, Visibility,
     };
 
     const TURNING_MARGIN: f64 = 1.0e-3;
+    const SQUARE_MARGIN: f64 = 1.0e-3;
 
-    struct Placed {
-        mesh: Mesh,
-        matrix: Affine3,
+    pub(in crate::render) struct Placed {
+        pub(in crate::render) mesh: Mesh,
+        pub(in crate::render) matrix: Affine3,
         materials: Vec<u32>,
         object: u32,
         instance: u32,
@@ -25,6 +28,7 @@ mod gpu {
     fn target(camera: CameraId) -> RenderTarget {
         let mut target = RenderTarget::new(camera);
         target.film.resolution = [WIDTH, HEIGHT].map(|side| NonZeroU32::new(side).unwrap());
+        target.kernel = View::Channel(Channel::Depth).into();
         target.aovs = Channel::ALL.to_vec();
         target
     }
@@ -35,6 +39,12 @@ mod gpu {
             Channel::Position => 1.0e-5,
             Channel::Depth | Channel::Uv => 3.0e-5,
             Channel::NormalSmooth | Channel::NormalShading | Channel::Barycentrics => 1.5e-4,
+            Channel::BaseColor
+            | Channel::Emission
+            | Channel::Roughness
+            | Channel::Metallic
+            | Channel::Ior
+            | Channel::Opacity => 1.0e-6,
             Channel::Facing
             | Channel::Material
             | Channel::Object
@@ -129,14 +139,116 @@ mod gpu {
         normal_in_world(&placed.matrix, normal)
     }
 
-    struct ExpectedValues {
+    pub(in crate::render) struct ExpectedValues {
         measured: Vec<(Channel, [f64; 3])>,
-        shading: Option<[f64; 3]>,
+        pub(in crate::render) shading: Option<[f64; 3]>,
         uses_geometric_normal: bool,
-        identifiers: Vec<(Channel, u32)>,
+        pub(in crate::render) base_color: Option<[f64; 3]>,
+        pub(in crate::render) identifiers: Vec<(Channel, u32)>,
     }
 
-    fn expected_values(placed: &[Placed], surface: &Surface, eye: [f64; 3]) -> ExpectedValues {
+    struct ExpectedMaterial {
+        base_color: Option<[f64; 3]>,
+        emission: [f64; 3],
+        roughness: f64,
+        metallic: f64,
+        ior: f64,
+        opacity: f64,
+    }
+
+    fn checker([u, v, _]: [f64; 3]) -> Option<[f64; 3]> {
+        let position = [5.0 * u - 0.3, 3.0 * v - 0.15];
+        let is_certain = position.iter().all(|position| {
+            let inside = position - position.floor();
+            (SQUARE_MARGIN..=1.0 - SQUARE_MARGIN).contains(&inside)
+        });
+        let parity = (position[0].floor() + position[1].floor()).rem_euclid(2.0);
+        is_certain.then_some(if parity > 0.5 {
+            [0.9, 0.1, 0.3]
+        } else {
+            [0.05, 0.6, 0.2]
+        })
+    }
+
+    fn expected_material(material: u32, uv: [f64; 3]) -> ExpectedMaterial {
+        match material {
+            0 => ExpectedMaterial {
+                base_color: Some([0.8; 3]),
+                emission: [0.0; 3],
+                roughness: 0.3,
+                metallic: 0.0,
+                ior: 1.5,
+                opacity: 1.0,
+            },
+            2 => ExpectedMaterial {
+                base_color: Some([0.4, 0.2, 0.1]),
+                emission: [2.0, 1.0, 4.0],
+                roughness: 0.35,
+                metallic: 0.6,
+                ior: 1.8,
+                opacity: 0.25,
+            },
+            3 => ExpectedMaterial {
+                base_color: checker(uv),
+                emission: [0.1, 0.2, 0.3],
+                roughness: 0.7,
+                metallic: 0.0,
+                ior: 1.5,
+                opacity: 0.9,
+            },
+            other => panic!("no surface has the material {other}"),
+        }
+    }
+
+    fn color(r: f32, g: f32, b: f32) -> Input {
+        Input::Value(Value::Color(Rgb { r, g, b }))
+    }
+
+    fn number(value: f32) -> Input {
+        Input::Value(Value::Float(value))
+    }
+
+    fn constant_material(name: &str) -> Material {
+        let inputs = [
+            ("base_weight", number(0.5)),
+            ("base_color", color(0.8, 0.4, 0.2)),
+            ("base_metalness", number(0.6)),
+            ("specular_roughness", number(0.35)),
+            ("specular_ior", number(1.8)),
+            ("emission_luminance", number(4.0)),
+            ("emission_color", color(0.5, 0.25, 1.0)),
+            ("geometry_opacity", number(0.25)),
+        ];
+        let definition = "ND_open_pbr_surface_surfaceshader";
+        material(name, vec![node("surface", definition, &inputs)], "out")
+    }
+
+    fn checkered_material(name: &str) -> Material {
+        let pair = |x, y| Input::Value(Value::Vec2(Vec2 { x, y }));
+        let surface = [
+            ("diffuseColor", connection(1, "out")),
+            ("emissiveColor", color(0.1, 0.2, 0.3)),
+            ("roughness", number(0.7)),
+            ("opacity", number(0.9)),
+        ];
+        let checker = [
+            ("color1", color(0.9, 0.1, 0.3)),
+            ("color2", color(0.05, 0.6, 0.2)),
+            ("uvtiling", pair(5.0, 3.0)),
+            ("uvoffset", pair(0.3, 0.15)),
+        ];
+        let nodes = vec![
+            node("surface", "UsdPreviewSurface", &surface),
+            node("checker", "ND_checkerboard_color3", &checker),
+        ];
+        material(name, nodes, "surface")
+    }
+
+    pub(in crate::render) fn expected_values(
+        placed: &[Placed],
+        surface: &Surface,
+        eye: [f64; 3],
+    ) -> ExpectedValues {
         let hit = &placed[surface.instance];
         let corners =
             hit.mesh.triangles()[surface.triangle].map(|index| usize::try_from(index).unwrap());
@@ -160,8 +272,14 @@ mod gpu {
                 usize::try_from(slots[surface.triangle]).unwrap()
             }
         };
+        let material = expected_material(hit.materials[slot], uv);
         ExpectedValues {
             measured: vec![
+                (Channel::Emission, material.emission),
+                (Channel::Roughness, [material.roughness, 0.0, 0.0]),
+                (Channel::Metallic, [material.metallic, 0.0, 0.0]),
+                (Channel::Ior, [material.ior, 0.0, 0.0]),
+                (Channel::Opacity, [material.opacity, 0.0, 0.0]),
                 (Channel::Depth, [surface.depth, 0.0, 0.0]),
                 (Channel::NormalGeometric, surface.normal),
                 (Channel::NormalSmooth, smooth),
@@ -180,6 +298,7 @@ mod gpu {
                 shading
             }),
             uses_geometric_normal,
+            base_color: material.base_color,
             identifiers: vec![
                 (Channel::Facing, if is_back { 2 } else { 1 }),
                 (Channel::Material, hit.materials[slot]),
@@ -247,22 +366,6 @@ mod gpu {
             [-1.0, 1.0, 0.0],
         ];
         Mesh::builder(vectors(&points), vec![3, 3], vec![0, 1, 2, 0, 2, 3])
-    }
-
-    fn material(name: &str) -> Material {
-        let node = Node {
-            name: "surface".into(),
-            definition: "ND_open_pbr_surface_surfaceshader".into(),
-            inputs: BTreeMap::new(),
-        };
-        let output = OutputRef {
-            node: 0,
-            output: "out".into(),
-        };
-        Material {
-            name: name.into(),
-            graph: MaterialGraph::new(vec![node], output).unwrap(),
-        }
     }
 
     fn many_kinds_of_meshes() -> Vec<(Mesh, Affine3, Vec<Option<usize>>)> {
@@ -333,14 +436,20 @@ mod gpu {
         ]
     }
 
-    fn scene_with_gaps_in_the_identifiers(camera: Camera) -> (Scene, CameraId, Vec<Placed>) {
+    pub(in crate::render) fn scene_with_gaps_in_the_identifiers(
+        camera: Camera,
+    ) -> (Scene, CameraId, Vec<Placed>) {
         let eye = camera.transform.matrix().translation;
         let (mut scene, id) = scene(&[], camera);
         let mut edit = scene.edit();
-        let materials: Vec<MaterialId> = ["removed", "one", "two"]
-            .into_iter()
-            .map(|name| edit.add_material(material(name)).unwrap())
-            .collect();
+        let materials: Vec<MaterialId> = [
+            constant_material("removed"),
+            constant_material("one"),
+            checkered_material("two"),
+        ]
+        .into_iter()
+        .map(|material| edit.add_material(material).unwrap())
+        .collect();
         edit.remove_material(materials[0]).unwrap();
         let removed = Object {
             name: "removed".into(),
@@ -388,7 +497,7 @@ mod gpu {
         (scene, id, placed)
     }
 
-    fn camera_away_from_the_origin() -> Camera {
+    pub(in crate::render) fn camera_away_from_the_origin() -> Camera {
         Camera {
             transform: Transform::new(at([12.5, -7.25, 30.0])).unwrap(),
             aperture: [1.2, 0.8],
@@ -401,6 +510,7 @@ mod gpu {
         hits: usize,
         misses: usize,
         geometric_normals: usize,
+        base_colors: HashSet<[u32; 4]>,
         identifiers: HashSet<(Channel, u32)>,
         largest_errors: BTreeMap<&'static str, f64>,
     }
@@ -454,6 +564,11 @@ mod gpu {
                 for (channel, value) in expected.measured {
                     self.check(channel, found(channel), value, place);
                 }
+                if let Some(color) = expected.base_color {
+                    let channel = Channel::BaseColor;
+                    self.check(channel, found(channel), color, place);
+                    self.base_colors.insert(found(channel));
+                }
                 if let Some(shading) = expected.shading {
                     let channel = Channel::NormalShading;
                     self.check(channel, found(channel), shading, place);
@@ -479,6 +594,7 @@ mod gpu {
             seen.hits, seen.misses, seen.geometric_normals, seen.largest_errors
         );
         assert!(seen.hits > 1500 && seen.misses > 500 && seen.geometric_normals > 20);
+        assert_eq!(seen.base_colors.len(), 4);
         let values = |wanted: Channel| {
             let identifiers = seen.identifiers.iter();
             let mut values: Vec<u32> = identifiers

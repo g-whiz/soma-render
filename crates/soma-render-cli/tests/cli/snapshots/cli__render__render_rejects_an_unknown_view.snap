@@ -1,0 +1,14 @@
+---
+source: crates/soma-render-cli/tests/cli/render.rs
+expression: transcript(&soma(&arguments).output().unwrap())
+---
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'solid2' for '--view <NAME>'
+  [possible values: solid, wireframe, occlusion, depth, normal-geometric, normal-smooth, normal-shading, normal-tangent, position, tangent, uv, barycentrics, facing, material, object, instance, primitive, base-color, emission, roughness, metallic, ior, opacity]
+
+  tip: a similar value exists: 'solid'
+
+For more information, try '--help'.
+--- end

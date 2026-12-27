@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
-use soma_render::output::{check_output_path, write_exr, write_png};
-use soma_render::render::{Channel, FilmSettings, PassStatus, Region, Render, RenderTarget};
+use soma_render::output::{ImagerSettings, PreviewSource, check_output_path, write_exr, write_png};
+use soma_render::render::{
+    Channel, FilmSettings, MaterialOverride, PassStatus, Region, Render, RenderTarget,
+    SamplingSettings, SolidColoring, View, WireframeBackground,
+};
 use soma_render::scene::{CameraId, Scene, SceneTime, TimeCode};
 use soma_render_usd::{Diagnostic, DroppedDiagnostics, ReadOptions, Strictness, read_scene};
 
@@ -19,18 +22,52 @@ pub(crate) struct RenderArguments {
     /// The EXR file to write, which replaces an existing file
     #[arg(long, value_name = "FILE")]
     output: PathBuf,
-    /// An additional PNG file, which shows the first channel of `--aov` as a picture
+    /// An additional PNG file, which shows what `--view` names as a picture
     #[arg(long, value_name = "FILE")]
     preview: Option<PathBuf>,
-    /// The channels to write, separated by commas
+    /// The brightness of the preview in stops, where each stop doubles it [default: 0]
+    #[arg(
+        long,
+        value_name = "STOPS",
+        requires = "preview",
+        allow_negative_numbers = true,
+        value_parser = parse_exposure
+    )]
+    exposure: Option<f32>,
+    /// What to show, which is a colour image or one channel
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "solid",
+        value_parser = named(view_names())
+    )]
+    view: ViewName,
+    /// What gives each surface its colour in the solid view, also behind a wireframe [default: material]
+    #[arg(long, value_name = "NAME", value_parser = named(SOLID_COLORS))]
+    solid_color: Option<SolidColoring>,
+    /// What is behind the lines of the wireframe [default: solid]
+    #[arg(long, value_name = "NAME", value_parser = named(LINE_BACKGROUNDS))]
+    wireframe_over: Option<LineBackground>,
+    /// The length of the rays of the occlusion view in scene units [default: a tenth of the diagonal of the scene]
+    #[arg(long, value_name = "X", value_parser = parse_distance)]
+    occlusion_distance: Option<f32>,
+    /// The channels to write in addition to the view, separated by commas
     #[arg(
         long,
         value_name = "NAMES",
-        required = true,
         value_delimiter = ',',
-        value_parser = channel_parser()
+        value_parser = named(channel_names())
     )]
     aov: Vec<Channel>,
+    /// The number of random samples of each pixel in a colour image [default: 64]
+    #[arg(long, value_name = "N")]
+    samples: Option<NonZeroU32>,
+    /// The number that selects the random samples [default: 0]
+    #[arg(long, value_name = "N")]
+    seed: Option<u32>,
+    /// Replace every material with the default one, which is a light grey
+    #[arg(long)]
+    default_material: bool,
     /// The prim path of the camera, which is needed when the scene has several
     #[arg(long, value_name = "NAME")]
     camera: Option<String>,
@@ -54,14 +91,76 @@ pub(crate) struct RenderArguments {
     adapter: Option<String>,
 }
 
-fn channel_parser() -> impl clap::builder::TypedValueParser<Value = Channel> {
-    let names = Channel::ALL.iter().map(|channel| channel.name());
-    PossibleValuesParser::new(names).try_map(|name| {
-        let mut channels = Channel::ALL.iter().copied();
-        channels
-            .find(|channel| channel.name() == name)
-            .ok_or("no channel has this name")
+#[derive(Clone, Copy)]
+enum ViewName {
+    Solid,
+    Wireframe,
+    Occlusion,
+    Channel(Channel),
+}
+
+#[derive(Clone, Copy)]
+enum LineBackground {
+    Solid,
+    None,
+}
+
+const SOLID_COLORS: [(&str, SolidColoring); 4] = [
+    ("material", SolidColoring::Material),
+    ("object", SolidColoring::Object),
+    ("random", SolidColoring::Random),
+    ("texture", SolidColoring::Texture),
+];
+
+const LINE_BACKGROUNDS: [(&str, LineBackground); 2] = [
+    ("solid", LineBackground::Solid),
+    ("none", LineBackground::None),
+];
+
+fn channel_names() -> impl Iterator<Item = (&'static str, Channel)> {
+    Channel::ALL
+        .iter()
+        .map(|&channel| (channel.name(), channel))
+}
+
+fn view_names() -> impl Iterator<Item = (&'static str, ViewName)> {
+    let images = [
+        ("solid", ViewName::Solid),
+        ("wireframe", ViewName::Wireframe),
+        ("occlusion", ViewName::Occlusion),
+    ];
+    let channels = channel_names().map(|(name, channel)| (name, ViewName::Channel(channel)));
+    images.into_iter().chain(channels)
+}
+
+fn named<T: Copy + Send + Sync + 'static>(
+    values: impl IntoIterator<Item = (&'static str, T)>,
+) -> impl clap::builder::TypedValueParser<Value = T> {
+    let values: Vec<(&str, T)> = values.into_iter().collect();
+    let names: Vec<&str> = values.iter().map(|&(name, _)| name).collect();
+    PossibleValuesParser::new(names).try_map(move |name| {
+        let mut values = values.iter();
+        values
+            .find(|(known, _)| *known == name)
+            .map(|&(_, value)| value)
+            .ok_or("nothing has this name")
     })
+}
+
+fn parse_exposure(text: &str) -> Result<f32, &'static str> {
+    let value = text.parse().ok().filter(|value: &f32| value.is_finite());
+    value.ok_or("it is not a finite number")
+}
+
+fn parse_distance(text: &str) -> Result<f32, String> {
+    let distance = text
+        .parse()
+        .map_err(|error: std::num::ParseFloatError| error.to_string())?;
+    let view = View::Occlusion {
+        distance: Some(distance),
+    };
+    view.check().map_err(|error| error.to_string())?;
+    Ok(distance)
 }
 
 fn parse_resolution(text: &str) -> Result<[NonZeroU32; 2], &'static str> {
@@ -97,6 +196,9 @@ fn parse_time(text: &str) -> Result<TimeCode, String> {
 pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
     let film = film_settings(&arguments);
     film.check().map_err(Failure::Renderer)?;
+    let sampling = sampling_settings(&arguments);
+    sampling.check().map_err(Failure::Renderer)?;
+    let view = view(&arguments)?;
     check_outputs(&arguments.output, arguments.preview.as_deref())?;
     let outcome =
         read_scene(&arguments.scene, &read_options(&arguments)).map_err(Failure::Scene)?;
@@ -111,18 +213,25 @@ pub(crate) fn render(arguments: RenderArguments) -> Result<(), Failure> {
         outcome.dropped,
     );
 
+    let mut imager = ImagerSettings::default();
+    imager.exposure = arguments.exposure.unwrap_or(imager.exposure);
     let mut target = RenderTarget::new(find_camera(&outcome.scene, arguments.camera.as_deref())?);
     target.film = film;
+    target.kernel = view.into();
+    target.sampling = sampling;
     target.aovs = arguments.aov;
-    let preview = arguments.preview.zip(target.aovs.first().copied());
+    if arguments.default_material {
+        target.material_override = MaterialOverride::Default;
+    }
 
     let context = open_gpu(arguments.adapter)?;
     let mut render = Render::new(&context, &outcome.scene, &target).map_err(Failure::Renderer)?;
     while render.render_pass().map_err(Failure::Renderer)? != PassStatus::Finished {}
     let image = render.read_image().map_err(Failure::Renderer)?;
     write_exr(&arguments.output, &image).map_err(Failure::Renderer)?;
-    if let Some((path, channel)) = preview {
-        write_png(path, &image, channel).map_err(|error| Failure::Preview {
+    if let Some(path) = arguments.preview {
+        let source = preview_source(view, imager);
+        write_png(path, &image, source).map_err(|error| Failure::Preview {
             output: arguments.output,
             error,
         })?;
@@ -135,6 +244,89 @@ fn film_settings(arguments: &RenderArguments) -> FilmSettings {
     film.resolution = arguments.resolution;
     film.region = arguments.region;
     film
+}
+
+fn sampling_settings(arguments: &RenderArguments) -> SamplingSettings {
+    let mut sampling = SamplingSettings::default();
+    sampling.samples = arguments.samples.unwrap_or(sampling.samples);
+    sampling.seed = arguments.seed.unwrap_or(sampling.seed);
+    sampling
+}
+
+fn view(arguments: &RenderArguments) -> Result<View, Failure> {
+    let coloring = arguments.solid_color.unwrap_or_default();
+    let (view, used): (View, &[&str]) = match arguments.view {
+        ViewName::Solid => (
+            View::Solid { coloring },
+            &["--solid-color", "--samples", "--seed", "--exposure"],
+        ),
+        ViewName::Wireframe => match arguments.wireframe_over {
+            None | Some(LineBackground::Solid) => (
+                View::Wireframe {
+                    background: WireframeBackground::Solid(coloring),
+                },
+                &[
+                    "--solid-color",
+                    "--wireframe-over",
+                    "--samples",
+                    "--seed",
+                    "--exposure",
+                ],
+            ),
+            Some(LineBackground::None) => (
+                View::Wireframe {
+                    background: WireframeBackground::None,
+                },
+                &["--wireframe-over", "--samples", "--seed", "--exposure"],
+            ),
+        },
+        ViewName::Occlusion => (
+            View::Occlusion {
+                distance: arguments.occlusion_distance,
+            },
+            &["--occlusion-distance", "--samples", "--seed", "--exposure"],
+        ),
+        ViewName::Channel(channel) => (View::Channel(channel), &[]),
+    };
+    check_options(arguments, used)?;
+    Ok(view)
+}
+
+fn check_options(arguments: &RenderArguments, used: &[&str]) -> Result<(), Failure> {
+    const NEEDS_COLORS: &str = "has no effect on a channel, so --view has to name a colour image";
+
+    let options = [
+        (
+            "--solid-color",
+            arguments.solid_color.is_some(),
+            "needs `--view solid`, or `--view wireframe` over the solid view",
+        ),
+        (
+            "--wireframe-over",
+            arguments.wireframe_over.is_some(),
+            "needs `--view wireframe`",
+        ),
+        (
+            "--occlusion-distance",
+            arguments.occlusion_distance.is_some(),
+            "needs `--view occlusion`",
+        ),
+        ("--samples", arguments.samples.is_some(), NEEDS_COLORS),
+        ("--seed", arguments.seed.is_some(), NEEDS_COLORS),
+        ("--exposure", arguments.exposure.is_some(), NEEDS_COLORS),
+    ];
+    let is_ignored = |(name, is_given, _): &(&str, bool, &str)| *is_given && !used.contains(name);
+    match options.into_iter().find(is_ignored) {
+        Some((name, _, problem)) => Err(Failure::Usage(format!("{name} {problem}"))),
+        None => Ok(()),
+    }
+}
+
+fn preview_source(view: View, imager: ImagerSettings) -> PreviewSource {
+    match view {
+        View::Channel(channel) => PreviewSource::Channel(channel),
+        _ => PreviewSource::Image(imager),
+    }
 }
 
 fn check_outputs(output: &Path, preview: Option<&Path>) -> Result<(), Failure> {
@@ -245,9 +437,15 @@ mod tests {
     };
     use soma_render_usd::Strictness;
 
+    use soma_render::output::{ImagerSettings, PreviewSource};
+    use soma_render::render::{
+        Channel, SamplingSettings, SolidColoring, View, WireframeBackground,
+    };
+
     use super::{
-        check_adapter, check_outputs, find_camera, parse_region, parse_resolution, parse_time,
-        read_options,
+        RenderArguments, check_adapter, check_outputs, find_camera, parse_distance, parse_exposure,
+        parse_region, parse_resolution, parse_time, preview_source, read_options,
+        sampling_settings, view,
     };
     use crate::{Arguments, Command, Failure};
 
@@ -316,18 +514,125 @@ mod tests {
         assert!(matches!(failure, Failure::SoftwareRenderer(name) if name == "llvmpipe"));
     }
 
+    fn arguments(more: &[&str]) -> RenderArguments {
+        let required = ["soma", "render", "a.usda", "--output", "a.exr"];
+        let arguments = Arguments::try_parse_from(required.iter().chain(more)).unwrap();
+        let Command::Render(arguments) = arguments.command else {
+            panic!("the command is not render");
+        };
+        *arguments
+    }
+
+    #[test]
+    fn view_follows_the_arguments() {
+        use SolidColoring::{Material, Object, Texture};
+
+        let over = |background| View::Wireframe { background };
+        for (more, expected) in [
+            (vec![], View::default()),
+            (
+                vec!["--solid-color", "texture"],
+                View::Solid { coloring: Texture },
+            ),
+            (
+                vec!["--view", "wireframe"],
+                over(WireframeBackground::Solid(Material)),
+            ),
+            (
+                vec!["--view", "wireframe", "--solid-color", "object"],
+                over(WireframeBackground::Solid(Object)),
+            ),
+            (
+                vec!["--view", "wireframe", "--wireframe-over", "none"],
+                over(WireframeBackground::None),
+            ),
+            (
+                vec!["--view", "occlusion"],
+                View::Occlusion { distance: None },
+            ),
+            (
+                vec!["--view", "occlusion", "--occlusion-distance", "0.5"],
+                View::Occlusion {
+                    distance: Some(0.5),
+                },
+            ),
+            (
+                vec!["--view", "base-color"],
+                View::Channel(Channel::BaseColor),
+            ),
+        ] {
+            assert_eq!(view(&arguments(&more)).unwrap(), expected, "{more:?}");
+        }
+    }
+
+    #[test]
+    fn view_rejects_every_option_that_it_would_ignore() {
+        for more in [
+            ["--solid-color", "object", "--view", "occlusion"].as_slice(),
+            &["--solid-color", "object", "--view", "depth"],
+            &[
+                "--solid-color",
+                "object",
+                "--view",
+                "wireframe",
+                "--wireframe-over",
+                "none",
+            ],
+            &["--wireframe-over", "none"],
+            &["--occlusion-distance", "1", "--view", "wireframe"],
+            &["--samples", "64", "--view", "depth"],
+            &["--seed", "0", "--view", "depth"],
+            &["--exposure", "0", "--preview", "a.png", "--view", "depth"],
+        ] {
+            let Err(Failure::Usage(problem)) = view(&arguments(more)) else {
+                panic!("{more:?} is accepted");
+            };
+            assert!(problem.starts_with(more[0]), "{problem}");
+        }
+        for more in [
+            ["--samples", "2", "--seed", "3"].as_slice(),
+            &["--samples", "2", "--seed", "3", "--view", "occlusion"],
+            &["--exposure", "-1.5", "--preview", "a.png"],
+        ] {
+            assert!(view(&arguments(more)).is_ok(), "{more:?}");
+        }
+    }
+
+    #[test]
+    fn sampling_settings_follow_the_arguments() {
+        let sampling = sampling_settings(&arguments(&[]));
+        assert_eq!(sampling, SamplingSettings::default());
+        let sampling = sampling_settings(&arguments(&["--samples", "7", "--seed", "4294967295"]));
+        assert_eq!((sampling.samples.get(), sampling.seed), (7, u32::MAX));
+    }
+
+    #[test]
+    fn preview_source_is_the_image_or_the_channel_of_the_view() {
+        let mut imager = ImagerSettings::default();
+        imager.exposure = -1.5;
+        assert_eq!(
+            preview_source(View::default(), imager),
+            PreviewSource::Image(imager)
+        );
+        assert_eq!(
+            preview_source(View::Channel(Channel::Uv), imager),
+            PreviewSource::Channel(Channel::Uv)
+        );
+    }
+
+    #[test]
+    fn parse_distance_and_parse_exposure_reject_what_they_cannot_use() {
+        assert!(parse_distance("0.25").is_ok() && parse_exposure("-2").is_ok());
+        for text in ["", "far", "NaN", "inf", "1e99"] {
+            assert!(parse_distance(text).is_err(), "{text}");
+            assert!(parse_exposure(text).is_err(), "{text}");
+        }
+        assert!(parse_distance("0").is_err() && parse_distance("-1").is_err());
+    }
+
     #[test]
     fn read_options_follow_the_arguments() {
-        let options = |more: &[&str]| {
-            let required = [
-                "soma", "render", "a.usda", "--output", "a.exr", "--aov", "depth",
-            ];
-            let arguments = Arguments::try_parse_from(required.iter().chain(more)).unwrap();
-            let Command::Render(arguments) = arguments.command else {
-                panic!("the command is not render");
-            };
-            read_options(&arguments)
-        };
+        let options = |more: &[&str]| read_options(&arguments(more));
         let default = options(&[]);
         assert_eq!(default.time, SceneTime::Default);
         assert_eq!(default.strictness, Strictness::Strict);

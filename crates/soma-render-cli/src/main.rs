@@ -188,6 +188,7 @@ mod tests {
             (ErrorKind::TooLarge, 1),
             (ErrorKind::InvalidNode, 1),
             (ErrorKind::SceneTooLarge, 1),
+            (ErrorKind::UnsupportedMaterial, 1),
             (ErrorKind::InvalidRenderTarget, 2),
             (ErrorKind::NoGpu, 3),
             (ErrorKind::OutOfGpuMemory, 3),

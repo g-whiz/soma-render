@@ -16,11 +16,13 @@ def Mesh "Triangle"
 }
 "#;
 
-const RENDER: [&str; 6] = [
+const RENDER: [&str; 8] = [
     "render",
     "scene.usda",
     "--output",
     "image.exr",
+    "--view",
+    "depth",
     "--aov",
     "depth,normal-geometric",
 ];
@@ -42,6 +44,44 @@ fn render_help_lists_the_options() {
 #[test]
 fn render_rejects_an_unknown_channel() {
     let arguments = ["render", "a.usda", "--output", "a.exr", "--aov", "depht"];
+    insta::assert_snapshot!(transcript(&soma(&arguments).output().unwrap()));
+}
+
+#[test]
+fn render_rejects_an_unknown_view() {
+    let arguments = ["render", "a.usda", "--output", "a.exr", "--view", "solid2"];
+    insta::assert_snapshot!(transcript(&soma(&arguments).output().unwrap()));
+}
+
+#[test]
+fn render_rejects_an_option_of_another_view_before_it_reads_the_scene() {
+    let output = soma(&RENDER).args(["--samples", "4"]).output().unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_rejects_too_many_samples_before_it_reads_the_scene() {
+    let arguments = ["render", "a.usda", "--output", "a.exr"];
+    let output = soma(&arguments)
+        .args(["--samples", "16777217"])
+        .output()
+        .unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_rejects_an_occlusion_distance_of_zero() {
+    let arguments = ["render", "a.usda", "--output", "a.exr"];
+    let output = soma(&arguments)
+        .args(["--view", "occlusion", "--occlusion-distance", "0"])
+        .output()
+        .unwrap();
+    insta::assert_snapshot!(transcript(&output));
+}
+
+#[test]
+fn render_rejects_an_exposure_without_a_preview() {
+    let arguments = ["render", "a.usda", "--output", "a.exr", "--exposure", "-1"];
     insta::assert_snapshot!(transcript(&soma(&arguments).output().unwrap()));
 }
 
@@ -158,12 +198,19 @@ fn render_counts_the_problems_that_it_does_not_show() {
 #[cfg(target_os = "linux")]
 fn render_without_gpu(directory: &Path, output: &str) -> std::process::Output {
     std::fs::write(directory.join("scene.usda"), SCENE).unwrap();
-    soma(&["render", "scene.usda", "--aov", "depth", "--output", output])
-        .env("VK_DRIVER_FILES", "/tmp/no-such-driver.json")
-        .env_remove("VK_ADD_DRIVER_FILES")
-        .current_dir(directory)
-        .output()
-        .unwrap()
+    soma(&[
+        "render",
+        "scene.usda",
+        "--view",
+        "depth",
+        "--output",
+        output,
+    ])
+    .env("VK_DRIVER_FILES", "/tmp/no-such-driver.json")
+    .env_remove("VK_ADD_DRIVER_FILES")
+    .current_dir(directory)
+    .output()
+    .unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -197,12 +244,14 @@ fn render_keeps_the_old_image_when_it_fails() {
 
 mod gpu {
     use std::io::Read as _;
+    use std::path::Path;
     use std::process::Stdio;
 
-    use exr::prelude::{FlatSamples, read_first_flat_layer_from_file};
+    use exr::meta::attribute::AttributeValue;
+    use exr::prelude::{FlatSamples, Text, read_first_flat_layer_from_file};
     use soma_render::gpu::{AdapterKind, GpuContext, GpuOptions};
 
-    use super::{RENDER, SCENE, broken_meshes, render, soma};
+    use super::{RENDER, SCENE, broken_meshes, render, soma, transcript};
 
     const PIPE_CAPACITY: usize = 65_536;
 
@@ -243,12 +292,13 @@ mod gpu {
     }
 
     #[test]
-    fn gpu_render_writes_a_region_and_a_preview_of_the_first_channel() {
+    fn gpu_render_writes_a_region_and_a_preview_of_the_channel_of_the_view() {
         let context = GpuContext::new(&GpuOptions::default()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("scene.usda"), SCENE).unwrap();
         let output = soma(&["render", "scene.usda", "--output", "ids.exr"])
-            .args(["--aov", "object,depth", "--preview", "ids.png"])
+            .args(["--view", "object", "--aov", "depth"])
+            .args(["--preview", "ids.png"])
             .args(["--resolution", "32x16", "--region", "2,1,20,12"])
             .args(["--adapter", context.adapter_name()])
             .current_dir(directory.path())
@@ -277,6 +327,126 @@ mod gpu {
         for (pixel, &id) in preview.pixels().zip(ids) {
             assert_eq!(pixel.0 == [0; 3], id == 0);
         }
+    }
+
+    const CHECKER: &str = r#"def Mesh "Square" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-9, -9, -4), (9, -9, -4), (9, 9, -4), (-9, 9, -4)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    rel material:binding = </Look>
+}
+def Material "Look"
+{
+    token outputs:mtlx:surface.connect = </Look/Surface.outputs:out>
+    def Shader "Surface"
+    {
+        uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+        color3f inputs:base_color.connect = </Look/Checker.outputs:out>
+        COAT
+        token outputs:out
+    }
+    def Shader "Checker"
+    {
+        uniform token info:id = "ND_checkerboard_color3"
+        color3f inputs:color1 = (1, 0, 0)
+        color3f inputs:color2 = (0, 0, 1)
+        float2 inputs:uvtiling = (2, 2)
+        color3f outputs:out
+    }
+}
+"#;
+
+    fn render_checker(directory: &Path, coat: &str, more: &[&str]) -> std::process::Output {
+        let context = GpuContext::new(&GpuOptions::default()).unwrap();
+        let scene = format!("{SCENE}{}", CHECKER.replace("COAT", coat));
+        std::fs::write(directory.join("scene.usda"), scene).unwrap();
+        soma(&["render", "scene.usda", "--output", "image.exr"])
+            .args(["--resolution", "32x16"])
+            .args(["--adapter", context.adapter_name()])
+            .args(more)
+            .current_dir(directory)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn gpu_render_shows_a_texture_in_the_solid_view_and_its_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let more = ["--solid-color", "texture", "--preview", "image.png"];
+        let output = render_checker(directory.path(), "", &more);
+        assert_eq!(output.stderr, b"");
+        assert_eq!(output.status.code(), Some(0));
+
+        let image = read_first_flat_layer_from_file(directory.path().join("image.exr")).unwrap();
+        let channels = image.layer_data.channel_data.list;
+        let names: Vec<String> = channels.iter().map(|it| it.name.to_string()).collect();
+        assert_eq!(names, ["B", "G", "R"]);
+        let preview = image::open(directory.path().join("image.png")).unwrap();
+        let preview = preview.into_rgb8();
+        for (column, row, is_red) in [(2, 2, true), (2, 13, false), (29, 2, false), (29, 13, true)]
+        {
+            let [red, green, blue] = preview.get_pixel(column, row).0;
+            assert_eq!([red > 180, green > 0, blue > 180], [is_red, false, !is_red]);
+        }
+    }
+
+    #[test]
+    fn gpu_render_uses_the_samples_the_seed_and_the_exposure() {
+        let shown = |samples: &str, seed: &str, exposure: &str| {
+            let directory = tempfile::tempdir().unwrap();
+            let sampling = ["--samples", samples, "--seed", seed];
+            let preview = ["--preview", "image.png", "--exposure", exposure];
+            let view = ["--view", "wireframe", "--solid-color", "object"];
+            let more = [sampling, preview, view].concat();
+            let output = render_checker(directory.path(), "", &more);
+            assert_eq!(output.stderr, b"");
+            assert_eq!(output.status.code(), Some(0));
+
+            let path = directory.path().join("image.exr");
+            let layer = read_first_flat_layer_from_file(path).unwrap().layer_data;
+            let attributes = &layer.attributes.other;
+            assert_eq!(
+                attributes[&Text::from("soma.samples")],
+                AttributeValue::I32(samples.parse().unwrap())
+            );
+            assert_eq!(
+                attributes[&Text::from("soma.seed")],
+                AttributeValue::Text(seed.into())
+            );
+            let colors: Vec<_> = layer.channel_data.list.into_iter().collect();
+            let red = match &colors[2].sample_data {
+                FlatSamples::F32(values) => values.clone(),
+                other => panic!("the colours are not 32-bit numbers: {other:?}"),
+            };
+            let preview = image::open(directory.path().join("image.png")).unwrap();
+            (red, preview.into_rgb8())
+        };
+        let (red, preview) = shown("1", "3", "0");
+        assert_ne!(red, shown("2", "3", "0").0);
+        assert_ne!(red, shown("1", "4294967295", "0").0);
+
+        let (same, brighter) = shown("1", "3", "1");
+        assert_eq!(red, same);
+        let [before, after] = [&preview, &brighter].map(|it| it.get_pixel(2, 2).0[0]);
+        assert!(before > 0 && after > before, "{before} {after}");
+    }
+
+    #[test]
+    fn gpu_render_lists_what_a_material_needs_unless_it_is_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let coat = "float inputs:coat_weight = 0.5";
+        let more = ["--view", "wireframe", "--solid-color", "texture"];
+        let output = render_checker(directory.path(), coat, &more);
+        insta::assert_snapshot!(transcript(&output));
+        assert!(!directory.path().join("image.exr").exists());
+
+        let more = [more.as_slice(), &["--default-material"]].concat();
+        let output = render_checker(directory.path(), coat, &more);
+        assert_eq!(output.stderr, b"");
+        assert_eq!(output.status.code(), Some(0));
     }
 
     #[test]

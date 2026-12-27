@@ -20,3 +20,32 @@ public Ray cameraRay(PinholeCamera camera, float2 filmPosition)
     ray.farthest = camera.clippingRange.y * stretch;
     return ray;
 }
+
+public struct Frame
+{
+    public PinholeCamera camera;
+    public uint2 regionOffset;
+    public uint2 regionSize;
+    public uint imageWidth;
+
+    public bool contains(uint2 pixel)
+    {
+        return all(pixel < regionSize);
+    }
+
+    public uint indexInRegion(uint2 pixel)
+    {
+        return pixel.y * regionSize.x + pixel.x;
+    }
+
+    public uint2 imagePixel(uint2 pixel)
+    {
+        return regionOffset + pixel;
+    }
+
+    public uint indexInImage(uint2 pixel)
+    {
+        uint2 position = imagePixel(pixel);
+        return position.y * imageWidth + position.x;
+    }
+}

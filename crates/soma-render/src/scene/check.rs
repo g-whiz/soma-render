@@ -1,4 +1,4 @@
-pub(super) fn is_positive(value: impl Into<f64>) -> bool {
+pub(crate) fn is_positive(value: impl Into<f64>) -> bool {
     let value = value.into();
     value.is_finite() && value > 0.0
 }
