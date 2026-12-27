@@ -24,9 +24,9 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | --- | --- | --- |
 | `M0` | Repository and founding documents | None |
 | `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, a basic dome light (`DEC-24`), an HDR image, and one user Slang texture | `M0`, and slang-rust 1.0.0 (`DEC-20`, PRP-24) |
-| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), noise, and implicit geometry | `M1` |
+| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), depth of field (`DEC-30`), noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
-| `M4` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
+| `M4` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), media that vary with the position inside glass (`DEC-33`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
 | `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, and denoising | `M1` |
 | `M6` | Python bindings and interactive viewer | `M3`, and `M5` if the preview kernel uses a denoiser |
 | `M7` | Blender integration | `M6` for the interactive use of the renderer, and `OPQ-5` |
@@ -45,6 +45,7 @@ Deliverables:
 - The crate with bindings to C++ OpenUSD (`DEC-25`).
 - A USD reader on these bindings, beside the one on `openusd`.
 - The transmission of OpenPBR, with refraction, dispersion through the mechanism of COR-31, and absorption for coloured glass (`DEC-27`), as `docs/design/transmission.md` specifies.
+- A thin lens with depth of field (`DEC-30`), which is the first step of PRP-39.
 - The first noise types, as Slang nodes.
 - Implicit geometry as an extension point, so that a user can add a shape written in Slang (`DEC-12`).
 
@@ -54,7 +55,7 @@ Deliverables:
 | Mipmapped textures | Filtered image textures |
 | HDR textures | HDR image textures |
 
-Implicit geometry starts from the AABB acceleration structures that exist. Transmission extends the OpenPBR material of `M1`, so it needs no feature that slang-rust lacks and does not wait for the compiler.
+Implicit geometry starts from the AABB acceleration structures that exist. Transmission extends the OpenPBR material of `M1`, so it needs no feature that slang-rust lacks and does not wait for the compiler. The same holds for the thin lens, which extends the camera of `M1`.
 
 Exit criteria:
 
@@ -63,6 +64,7 @@ Exit criteria:
 - Images of test materials match reference images, whose source the design document of the compiler names.
 - In the spectral build, a narrow white light seen through a glass prism spreads into a spectrum. Each wavelength appears at the angle that Snell's law gives at both faces for the index of refraction at that wavelength. Images of the prism with 1, 4, and 8 wavelengths agree within their statistical error.
 - Light that crosses a slab of coloured glass is absorbed as the Beer-Lambert law gives for the length of its path in the glass. The test accounts for the reflection at the two surfaces separately.
+- A small, bright sphere out of focus appears as a disc with the diameter that the thin lens formula gives.
 - A user adds an implicit shape and a noise type with no change to the source code of the renderer.
 - The compile time of scenes with many user nodes has been measured (`RSK-1`).
 
@@ -99,12 +101,13 @@ Deliverables, in this order:
 1. The volume core and its interface (`DEC-27`, PRP-33), with homogeneous media as fog and inside objects.
 2. The subsurface scattering of OpenPBR, on the core.
 3. Procedural volumes written in Slang.
-4. Volumes from VDB files.
-5. Gaussian volumes, and import of Gaussian splats from USD (PRP-22).
-6. Neural volumes of a kind other than Gaussian volumes, on the shared layer of PRP-20.
-7. Neural SDFs with safe step bounds (PRP-22).
+4. Media that vary with the position inside glass (`DEC-33`, PRP-42).
+5. Volumes from VDB files.
+6. Gaussian volumes, and import of Gaussian splats from USD (PRP-22).
+7. Neural volumes of a kind other than Gaussian volumes, on the shared layer of PRP-20.
+8. Neural SDFs with safe step bounds (PRP-22).
 
-`DEC-27` puts the core first, because the next five deliverables build on it. Procedural volumes precede VDB files, because they test a medium that varies with the position without a file reader. Neural SDFs do not use the core, so they can also be built beside it.
+`DEC-27` puts the core first, because the next six deliverables build on it. Procedural volumes precede VDB files, because they test a medium that varies with the position without a file reader. The media inside glass follow them directly, because they combine procedural volumes with the media inside objects. Neural SDFs do not use the core, so they can also be built beside it.
 
 | Feature of slang-rust | Use |
 | --- | --- |
@@ -116,6 +119,7 @@ Exit criteria:
 
 - In a homogeneous medium that only absorbs, as fog and inside an object, the radiance along a ray falls with the distance as the Beer-Lambert law gives, within the statistical error.
 - In a scene lit equally from every direction, a bounded medium that scatters light, without absorption or emission, cannot be told from the background within a stated tolerance. COR-69 is the same test for surfaces. The result also holds for a closed object with subsurface scattering, when neither its interior nor its surface absorbs light and the surface is a perfectly smooth dielectric.
+- A procedural medium inside glass whose function returns a constant gives the image of the homogeneous medium with the same values, within the statistical error.
 - A procedural volume and a VDB file with the same density give images that agree within a stated tolerance.
 - A neural volume fitted to a known density gives the image of that density within a stated tolerance.
 - A user adds a kind of volume with no change to the source code of the renderer.
@@ -186,6 +190,10 @@ These items have a decision or a proposal but no milestone yet:
 - The later debug views of PRP-12.
 - Toon shading and stylized rendering for the look of animation (`DEC-17`, PRP-28). They depend on the path tracer of `M1`, and user-written styles wait for materials as an extension point.
 - Animated sequences (`DEC-18`). Preventing flicker between frames is separate work from frame ranges and motion blur. Motion blur is in the Cameras row of Section 5.
+- The steps of PRP-39 after the thin lens (`DEC-30`). The compound lens needs the refraction and the dispersion of `M2`, and the others need only the interface of PRP-40.
+- Cameras that users write in Slang (`DEC-30`, PRP-41).
+- Gradient-index media (`DEC-33`, PRP-43). They come after `M4`, and a research document first has to show whether a method finds small lights at an acceptable cost.
+- Thin-walled glass and thin films, after the first version of glass (`DEC-32`).
 - Platforms other than Linux with NVIDIA, and scenes larger than GPU memory. The first releases leave both out (`DEC-13`, `DEC-14`).
 
 ## 5. Octane Parity Track
@@ -194,13 +202,13 @@ These items have a decision or a proposal but no milestone yet:
 
 | Area | First step | What follows |
 | --- | --- | --- |
-| Cameras | One camera in `M1` | Further camera models, and motion blur, which slang-rust lacks |
+| Cameras | One camera in `M1`, depth of field in `M2` | The later steps of PRP-39, further camera models, and motion blur, which slang-rust lacks |
 | Lights | Sphere, rectangle, and distant lights in `M1`, many lights in `M5` | Further light types |
 | Environments | The dome light in `M1` | Sky models and further environment types |
 | AOVs | The debug channels in `M1` | Light and material passes |
 | Denoising | `M5` | Further denoisers (PRP-32) |
 | Material types | OpenPBR in `M1`, MaterialX graphs and glass in `M2`, subsurface scattering in `M4` | Material types that OpenPBR does not cover |
-| Volumes and media | `M4` | Meshes converted to volumes, AOVs of volumes, and volumetric spotlights |
+| Volumes and media | `M4` | Gradient-index media (PRP-43), meshes converted to volumes, AOVs of volumes, and volumetric spotlights |
 | Textures | One user texture in `M1`, image textures in `M2` | Further procedural textures |
 | Noise | `M2` | The remaining noise types |
 | Implicit geometry | `M2` | The remaining shapes and operations |

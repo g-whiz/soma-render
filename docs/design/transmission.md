@@ -303,20 +303,9 @@ TRN-22. When $\alpha$ is small, the densities of two wavelengths for one directi
 
 Every contribution of COR-29 and COR-46 and the survival probability of TRN-18 divide $\beta$ by a sum of terms in $r$ and $s$, so a common factor cancels and the estimate does not change. $s$ has to be divided too, or the MIS weight of the next light would be wrong. $r_0$ is then no longer always 1, and no formula needs it to be.
 
-TRN-14. The RGB build renders glass without dispersion, with the index at $\lambda_d$. `Render::new` then returns the warning `IgnoredDispersion` with the number of the materials whose dispersion has no effect. It is a warning and not an error, because a scene that renders in one colour build also renders in the other (COR-43).
+TRN-14. The RGB build renders glass without dispersion (`DEC-31`), with the index at $\lambda_d$. `Render::new` then returns the warning `IgnoredDispersion` with the number of the materials whose dispersion has no effect. It is a warning and not an error, because a scene that renders in one colour build also renders in the other (COR-43).
 
-An RGB renderer can show dispersion. The BSDF of Adobe draws a random wavelength for each component from the sensitivity of a camera, and evaluates the components independently [OPENPBR-BSDF]. A prism then shows a continuous rainbow. One fixed index for each component would show three shifted copies instead.
-
-The method would need these additions here:
-
-- The `Domain` of `Rgb` holds three wavelengths, one for each component. Each is drawn with a density proportional to the sensitivity of its component, so that no component needs a weight.
-- The path draws its hero from the three components with equal probability, and `hero` and `keepHero` use it. COR-75 excludes a density for each component only because the hero of `Rgb` is always red. With a free hero, the ratios $r_k$ combine the components as COR-29 does.
-
-A density cannot be negative, but the sensitivities that belong to the working space are negative at some wavelengths. The method therefore needs either the sensitivities of a camera or weights with a sign, which add noise.
-
-With a camera, the colours of the rainbow are those that this camera would record, and they differ from those of the spectral build. Scenes without dispersion keep their colours, because each component then has the same value at each of its wavelengths.
-
-The first version leaves the method out. The spectral build is the default and gives the correct colours, and a second set of colours for dispersion needs a choice of camera that only the owner can make (`TRQ-1`).
+This design leaves out the method of Adobe's BSDF, which draws a random wavelength for each RGB component [OPENPBR-BSDF], because the spectral build is the default and gives the correct colours.
 
 ## 7. Interior
 
@@ -408,13 +397,13 @@ $n_m$ uses the fixed wavelength $\lambda_d$ and not the hero wavelength, because
 
 ## 9. Thin-Walled Glass
 
-TRN-19. Thin-walled glass, such as a window made of a single plane, comes after the first version. Until then it is the error of TRN-2.
+TRN-19. Thin-walled glass, such as a window made of a single plane, comes after the first version (`DEC-32`). Until then it is the error of TRN-2.
 
 It has no interior and does not bend the light, and it needs lobes of its own for the reflections between its two faces.
 
 Its main use is a window that lets light in. That needs shadow rays that pass through several smooth panes and carry a transmittance for each wavelength, and it needs a rule that keeps BSDF samples from counting the same light again.
 
-A user can model a window as a closed box. `TRQ-5` asks the owner to confirm the order.
+A user can model a window as a closed box.
 
 ## 10. Data, Memory, and Cost
 
@@ -461,9 +450,7 @@ The comparison with pbrt-v4 leaves out rougher glass, because its masking term a
 
 | Label | Question | Recommendation | Settled by |
 | --- | --- | --- | --- |
-| `TRQ-1` | What does the RGB build do with dispersion? | No dispersion, with a warning. TRN-14 describes the alternative, a random wavelength for each component | The owner |
 | `TRQ-4` | Is the turn of the light that a smooth interface leaves out at the limit $2^{-15}$ visible (TRN-8)? | Keep the limit | A prototype that compares the images on both sides of the limit, without the compensation lobe, also at grazing angles |
-| `TRQ-5` | Can thin-walled glass wait until after the first version (TRN-19)? | Yes | The owner |
 | `TRQ-6` | Does the code for glass slow down a scene without glass? | One kernel with a branch. If the time rises beyond the noise of the measurement, a constant at link time removes the code | A prototype that measures the time of a pass on the scene of the golden images, with and without the code |
 | `TRQ-7` | Does the division of TRN-22 keep $\beta$ and $r$ within the range of `f32` on long paths through interfaces with a small $\alpha$? | Keep the division | A prototype that records the largest values and the invalid samples on such paths |
 

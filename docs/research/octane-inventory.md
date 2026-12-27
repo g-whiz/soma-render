@@ -12,7 +12,7 @@ This document lists the features of Octane in each area of the parity track that
 
 The target of the track is Octane 2027.1, but no manual labelled with that version was found. The main source is the current manual of the Standalone Edition [OCTANE-SE], which states no version. Many of its figure files carry the tag `SE_v2027`, and its copyright notice runs to 2026, so this document infers that it describes 2027.1.
 
-Every treatment is a proposal that the owner has not decided, with two exceptions. `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`, and `DEC-27` sets the milestones in the rows that cite it. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
+Every treatment is a proposal that the owner has not decided, with three exceptions. `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`, `DEC-27` sets the milestones in the rows that cite it, and `DEC-30` covers lens modelling, depth of field in `M2`, and cameras that users write. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
 
 `docs/design/architecture.md` owns the labels `DEC-n`, `PRP-n`, and `RSK-n`, `docs/design/scene-and-usd.md` owns `SCN-n`, and `docs/design/rendering-core.md` owns `COR-n`.
 
@@ -59,20 +59,20 @@ Most switches are left out, because the application that writes the scene, or a 
 | Item | Description | Page | Certainty | Proposed treatment |
 | --- | --- | --- | --- | --- |
 | Thin Lens, perspective | The main camera, with a sensor width, a focal length, lens shift, and clipping depths | `ThinLens` | Manual | `M1`, as a pinhole camera (SCN-51) |
-| Depth of field | Focus distance and aperture, with the shape and the edge of the blur | `ThinLens` | Manual | Later. The scene model reserves the lens (SCN-51) |
-| Thin Lens, orthographic | Parallel projection | `ThinLens` | Manual | Later. The reader of `M1` skips these cameras (SCN-37) |
-| Panoramic | Spherical, cylindrical, and cube map projections for 360-degree images | `Panoramic` | Manual | Later |
+| Depth of field | Focus distance and aperture, with the shape and the edge of the blur | `ThinLens` | Manual | `M2`, with a round opening (`DEC-30`, PRP-39) |
+| Thin Lens, orthographic | Parallel projection | `ThinLens` | Manual | Later (PRP-39). The reader of `M1` skips these cameras (SCN-37) |
+| Panoramic | Spherical, cylindrical, and cube map projections for 360-degree images | `Panoramic` | Manual | Later (PRP-39) |
 | Universal | One camera with thin lens, orthographic, fisheye, equirectangular, and cube map modes | `UniversalCamera` | Manual | Later, as separate camera models |
-| Optical defects of the Universal camera | Distortion, aberrations, vignetting, and a lens with two focus distances | `UniversalCamera` | Manual | Later |
-| Aperture shapes | Circular, polygonal, and notched | `UniversalCamera` [OCTANE-C4D] | Plug-in | Later, with depth of field |
+| Optical defects of the Universal camera | Distortion, aberrations, vignetting, and a lens with two focus distances | `UniversalCamera` | Manual | Later (PRP-39). The lens with two focus distances has no proposal yet |
+| Aperture shapes | Circular, polygonal, and notched | `UniversalCamera` [OCTANE-C4D] | Plug-in | Later, after depth of field (PRP-39) |
 | Fisheye projections | Stereographic, equidistant, equisolid, and orthographic | [OCTANE-FISHEYE] | Inferred | Later, with the fisheye camera |
 | Cube map layouts | 6x1, 3x2, 2x3, and 1x6 | [OCTANE-CUBEMAP] | Inferred | Later, with the cube map camera |
-| Realistic Lens | Simulates existing lenses, chosen from presets | `RealisticLensCamera` | Manual | Later for tracing rays through a lens. The presets are left out, because they are data of the vendor |
+| Realistic Lens | Simulates existing lenses, chosen from presets | `RealisticLensCamera` | Manual | Later for tracing rays through a compound lens (PRP-39). The presets are left out, because they are data of the vendor |
 | Stereo | Two views in several output layouts, with the eye distance as a setting | `ThinLens` | Manual | Later |
 | Motion blur | Shutter time and alignment, set for the animation and not for one camera | `BatchRenderingAnimations` | Manual | Later. `DEC-18` calls for it, and slang-rust lacks it |
 | Polarizing filter | A filter on the Thin Lens, Universal, and Realistic Lens cameras, new in 2027.1 | `ThinLens`, `RealisticLensCamera`, [DP-2027] | Manual, and Press for the Universal camera and the version | Left out, because the colour types of `DEC-7` carry no polarization |
 | Baking | Renders the surface of an object into its UV space | `BakingCamera` | Manual | Later |
-| OSL Camera, OSL Baking Camera | A shader computes the camera rays | `OSLCamera`, `OSLBakingCamera` | Manual | Slang node, once cameras are an extension point. `DEC-12` does not name cameras |
+| OSL Camera, OSL Baking Camera | A shader computes the camera rays | `OSLCamera`, `OSLBakingCamera` | Manual | Slang node, once cameras are an extension point (`DEC-30`, PRP-41) |
 | Camera Switch | Holds several cameras for one render target | `CameraTypes` | Manual | `M1`, because a scene can hold several cameras (SCN-54) |
 
 ## 4. Lights

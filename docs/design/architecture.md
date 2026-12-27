@@ -42,6 +42,9 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - ONNX: Open Neural Network Exchange, a file format for trained models.
 - SDF: Signed distance function, which gives the distance from a point to a surface.
 - medium: The description of how light is absorbed, scattered, or emitted inside a volume.
+- gradient-index medium: A medium whose index of refraction varies continuously with the position, so light bends inside it.
+- thin lens: An idealized lens without thickness, which focuses on one distance and blurs what is nearer or farther.
+- compound lens: A lens that consists of several glass elements.
 - phase function: A function that says how the light that a medium scatters is distributed over the directions.
 - VDB: A file format for sparse volumes.
 - cooperative vector: A vector that a GPU multiplies with a matrix in memory in one operation, used to evaluate small neural networks.
@@ -200,6 +203,52 @@ The design of `M6` chooses how the preview kernel saves time. The candidates are
 
 PRP-38. The first radiance cache uses no neural network and is for the preview kernel. A neural radiance cache follows once the renderer can train (`DEC-8`).
 
+### 5.9. Cameras and Lenses
+
+`DEC-30` calls for camera lens modelling. How the renderer provides it is a proposal.
+
+PRP-39. The camera of `M1` is a pinhole camera, which has everything in focus. It takes its focal length, film size, and film shift from the USD file (SCN-19, COR-18). Lens modelling adds to it in this order:
+
+1. A thin lens with a round opening, for depth of field.
+2. Other shapes of the opening, such as a polygon.
+3. Other projections: orthographic, fisheye, and panorama.
+4. Lens defects that a formula describes, such as distortion and vignetting.
+5. A compound lens, through whose glass elements the renderer traces each ray.
+
+The thin lens comes first, because the scene model already holds its f-stop and focus distance (SCN-51). The f-stop changes only the blur, because USD has the separate attribute `exposure:fStop` for the brightness. The design of the thin lens has to say what a focus distance of 0 means, which is valid (SCN-53) and the default of USD.
+
+The camera schema of USD has only the projections `perspective` and `orthographic`, and no input for the shape of the opening, for lens defects, or for glass elements. The design of each step that needs more has to choose how a file states it.
+
+The design of the compound lens also needs a sampling method that aims at the opening, because many rays from the film miss it, and descriptions of lenses that the project may distribute.
+
+PRP-40. A camera receives a film position, two random numbers for a point on the lens, and the wavelengths of the path. It returns these values, of which the `ICamera` of COR-36 has only the first:
+
+- The ray, whose origin can differ from the position of the camera.
+- A weight for each wavelength, which includes the density of the point on the lens.
+- Whether the ray holds for the hero wavelength only, as after a compound lens with dispersion.
+
+In that last case the path keeps only its hero wavelength (COR-31). The spectral build then shows the coloured fringes of the lens, with more colour noise in the whole image. The RGB build shows no fringes (`DEC-31`).
+
+A ray that the lens blocks has the weight 0 and counts as a sample, or else the average over the other rays would remove the vignetting. The debug channels use the ray through the centre of the lens, so that each pixel still shows one object (PRP-10).
+
+PRP-41. The cameras that users write (`DEC-30`) implement the interface of PRP-40. The thin lens and the other projections test it first. Light sampling never evaluates a camera, so the interface needs no `evaluate` and no `pdf`.
+
+### 5.10. Media inside Refractive Materials
+
+`DEC-33` calls for patterns inside glass, and later for gradients that bend light. How the renderer provides these two features is a proposal.
+
+PRP-42. The first feature is a procedural volume inside glass, whose absorption or scattering varies with the position, such as the swirls in a marble. A user writes it in Slang behind the interface of PRP-33. The surface of the glass bounds the volume and refracts with a constant index of refraction. The current medium of TRN-15 tells the core which volume a path is in.
+
+The light that is lost along a segment has no closed formula for an arbitrary function of the user. The estimator that the design of `M4` chooses (Section 5.7) therefore has to cover this case. If it needs an upper bound on the absorption and scattering, the design says how the user states the bound and what happens when it is too low.
+
+A colour that the medium gives as RGB needs the conversion on the GPU of COR-35. Shadow rays stop at glass (TRN-17), so clouded glass lit by a small light is noisy.
+
+PRP-43. The second feature is a gradient-index medium. A user implements an interface of its own, which gives the index of refraction at a position for each wavelength. The gradient of the index, which bends the ray, comes from the automatic differentiation of Slang.
+
+The renderer follows the curve in short straight segments, whose error is a bias (`DEC-2`). With dispersion, each wavelength has its own curve, so a path keeps only its hero wavelength. TRN-5 and TRN-18 use one index for the whole material, so both need a new form.
+
+A straight shadow ray does not reach the light that it aims at. Unless a method finds the bent path, only paths that meet a light by chance collect its light. A small light then gives much noise, and a distant light of angle 0 is never found. This feature therefore needs a research document on the known methods before its design document.
+
 ## 6. Materials and Slang Nodes
 
 ### 6.1. OpenPBR
@@ -212,7 +261,7 @@ PRP-18. A compiler written in Rust translates MaterialX graphs to Slang. The off
 
 ### 6.3. User Slang Nodes
 
-`DEC-12` sets which parts of the renderer users can extend first, and `DEC-27` adds volumes.
+`DEC-12` sets which parts of the renderer users can extend first. `DEC-27` adds volumes, and `DEC-30` adds cameras.
 
 PRP-19. A user's Slang node lives in a node library, and a scene refers to it by name. The scene file does not carry the source, because UsdMtlx, the MaterialX plugin of OpenUSD, does not support custom nodes that a scene defines locally with source code [USDMTLX]. When no library provides a node, the renderer returns an error that names it, because a silent substitute would give a wrong image.
 
@@ -274,7 +323,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-29` on 2026-12-27.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-33` on 2026-12-27.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -305,6 +354,10 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M4` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M4` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
 - `DEC-28`, neural and biased features: neural importance sampling, neural denoising (`DEC-26`), and a neural radiance cache are wanted, and so is a faster, biased path tracing integrator for previews in the viewport. Their milestones are not decided.
 - `DEC-29`, noise estimate: when the image has the channel `variance`, and only then, each pixel divides its samples among four sequences. The image then has slightly more noise and differs from the one without the channel. In return, the estimate is right on average, which the usual formula for one sequence is not (COR-80).
+- `DEC-30`, camera lenses: camera lens modelling is on the roadmap, for example different focal lengths and types of lens. Depth of field is part of `M2`. Users may write their own cameras in Slang, once the built-in ones have proven the interface.
+- `DEC-31`, dispersion: chromatic dispersion is a feature of the spectral build only.
+- `DEC-32`, thin materials: thin-walled glass, such as window panes, and thin films come after the first version of glass.
+- `DEC-33`, media in glass: patterns inside glass are part of `M4`. Gradients that bend light come later.
 
 ## 11. Risks
 
@@ -333,7 +386,7 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 | `OPQ-5` | Which route does the Blender integration take: an add-on with a separate process, a library inside the Blender process, or Hydra, the rendering interface of OpenUSD? | `M7` |
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |
 | `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M5` |
-| `OPQ-8` | Does the owner split `M4`, which has seven deliverables, into two milestones? | `M4` |
+| `OPQ-8` | Does the owner split `M4`, which has eight deliverables, into two milestones? | `M4` |
 
 ## 13. Security Considerations
 
