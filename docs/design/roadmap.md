@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-26 |
+| Date | 2026-12-27 |
 | Applies to | The milestones of Soma Render, what each needs from slang-rust, and the Octane parity track |
 
 ## 1. Scope
@@ -24,11 +24,11 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | --- | --- | --- |
 | `M0` | Repository and founding documents | None |
 | `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, a basic dome light (`DEC-24`), an HDR image, and one user Slang texture | `M0`, and slang-rust 1.0.0 (`DEC-20`, PRP-24) |
-| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), noise, and implicit geometry | `M1` |
+| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
-| `M4` | Gaussian volumes and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry |
+| `M4` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
 | `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, and denoising | `M1` |
-| `M6` | Python bindings and interactive viewer | `M3` |
+| `M6` | Python bindings and interactive viewer | `M3`, and `M5` if the preview kernel uses a denoiser |
 | `M7` | Blender integration | `M6` for the interactive use of the renderer, and `OPQ-5` |
 
 By `DEC-5` and `DEC-20`, a slang-rust release provides each missing feature before the milestone that needs it. Section 8.2 of `docs/design/architecture.md` lists what is missing, and Section 4 uses the names of that list.
@@ -69,13 +69,14 @@ Exit criteria:
 - The statistical tests of the OpenPBR material and of the dome light find no mismatch between `sample` and `pdf`.
 - The user texture replaces the built-in one with no change to the source code of the renderer.
 
-### 4.3. M2: Material Graphs, Noise, and Implicit Geometry
+### 4.3. M2: Material Graphs, Glass, Noise, and Implicit Geometry
 
 Deliverables:
 
 - The compiler from MaterialX graphs to Slang (PRP-18).
 - The crate with bindings to C++ OpenUSD (`DEC-25`).
 - A USD reader on these bindings, beside the one on `openusd`.
+- The transmission of OpenPBR, with refraction, dispersion through the mechanism of COR-31, and absorption for coloured glass (`DEC-27`).
 - The first noise types, as Slang nodes.
 - Implicit geometry as an extension point, so that a user can add a shape written in Slang (`DEC-12`).
 
@@ -85,13 +86,15 @@ Deliverables:
 | Mipmapped textures | Filtered image textures |
 | HDR textures | HDR image textures |
 
-Implicit geometry starts from the AABB acceleration structures that exist.
+Implicit geometry starts from the AABB acceleration structures that exist. Transmission extends the OpenPBR material of `M1`, so it needs no feature that slang-rust lacks and does not wait for the compiler.
 
 Exit criteria:
 
 - A stated set of MaterialX nodes compiles, and a graph with any other node gives an error that names the node.
 - The reader on the bindings and the reader on `openusd` give the same scene for every conformance scene of SCN-45 in `docs/design/scene-and-usd.md`, within the tolerance of its tests. The reader on the bindings also passes checks with another oracle, because the expected results of those scenes come from C++ OpenUSD itself. The owner can then decide whether the bindings replace `openusd`.
 - Images of test materials match reference images, whose source the design document of the compiler names.
+- In the spectral build, a narrow white light seen through a glass prism spreads into a spectrum. Each wavelength appears at the angle that Snell's law gives at both faces for the index of refraction at that wavelength. Images of the prism with 1, 4, and 8 wavelengths agree within their statistical error.
+- Light that crosses a slab of coloured glass is absorbed as the Beer-Lambert law gives for the length of its path in the glass. The test accounts for the reflection at the two surfaces separately.
 - A user adds an implicit shape and a noise type with no change to the source code of the renderer.
 - The compile time of scenes with many user nodes has been measured (`RSK-1`).
 
@@ -102,6 +105,7 @@ Deliverables:
 - The shared Slang layer for neural inference (PRP-20).
 - ONNX import (PRP-21).
 - Neural materials (PRP-22).
+- Neural sampling of materials (PRP-34).
 - The first release, as `DEC-3` and `DEC-13` define it.
 
 | Feature of slang-rust | Use |
@@ -109,37 +113,54 @@ Deliverables:
 | Mipmapped textures, from `M2` | Latent textures |
 | Cooperative matrices, if the design keeps that path | The second accelerated path of PRP-20. The features that Section 8.1 of `docs/design/architecture.md` lists do not include them |
 
-The cooperative vectors of slang-rust work only in compute shaders today, so the shaders of a ray tracing pipeline cannot use them to evaluate a neural material. `M3` therefore keeps the structure of PRP-14, in which the wavefront schedule evaluates neural materials in its compute shading stage. Neither this path nor the plain fallback needs a new feature.
+The cooperative vectors of slang-rust work only in compute shaders today, so the shaders of a ray tracing pipeline cannot use them to evaluate a neural material. `M3` therefore keeps the structure of PRP-14, in which the wavefront schedule evaluates neural materials, and the networks that sample them, in its compute shading stage. Neither this path nor the plain fallback needs a new feature.
 
 Exit criteria:
 
 - An imported ONNX model gives the same results as a reference ONNX runtime, within a tolerance that the design states.
 - A scene with a neural material renders on the cooperative vector path and on the plain path, and the two images agree within a stated tolerance.
+- An image with neural sampling of materials agrees with the one without it, within the statistical error.
 - The documentation states which features add bias (`DEC-2`).
 - A person who did not develop the renderer installs the tool on Linux with an NVIDIA GPU and renders an example scene from the documentation alone.
 - The owner has given the explicit go-ahead to publish.
 
-### 4.5. M4: Gaussian Volumes and Neural SDFs
+### 4.5. M4: Volumes and Neural SDFs
 
-Deliverables:
+Deliverables, in this order:
 
-- Gaussian volumes, and import of Gaussian splats from USD (PRP-22).
-- Neural SDFs with safe step bounds (PRP-22).
+1. The volume core and its interface (`DEC-27`, PRP-33), with homogeneous media as fog and inside objects.
+2. The subsurface scattering of OpenPBR, on the core.
+3. Procedural volumes written in Slang.
+4. Volumes from VDB files.
+5. Gaussian volumes, and import of Gaussian splats from USD (PRP-22).
+6. Neural volumes of a kind other than Gaussian volumes, on the shared layer of PRP-20.
+7. Neural SDFs with safe step bounds (PRP-22).
 
-This milestone starts from the acceleration structures that exist, with a box or a triangle mesh around each Gaussian, so it needs no feature that slang-rust lacks. Linear swept spheres stay out (`RSK-4`).
+`DEC-27` puts the core first, because the next five deliverables build on it. Procedural volumes precede VDB files, because they test a medium that varies with the position without a file reader. Neural SDFs do not use the core, so they can also be built beside it.
+
+| Feature of slang-rust | Use |
+| --- | --- |
+| Three-dimensional (3D) textures, if the design stores grids in textures | Volumes from VDB files |
+
+The other deliverables need no feature that slang-rust lacks. Gaussian volumes start from the acceleration structures that exist, with a box or a triangle mesh around each Gaussian. Linear swept spheres stay out (`RSK-4`).
 
 Exit criteria:
 
+- In a homogeneous medium that only absorbs, as fog and inside an object, the radiance along a ray falls with the distance as the Beer-Lambert law gives, within the statistical error.
+- In a scene lit equally from every direction, a bounded medium that scatters light, without absorption or emission, cannot be told from the background within a stated tolerance. COR-69 is the same test for surfaces. The result also holds for a closed object with subsurface scattering, when neither its interior nor its surface absorbs light and the surface is a perfectly smooth dielectric.
+- A procedural volume and a VDB file with the same density give images that agree within a stated tolerance.
+- A neural volume fitted to a known density gives the image of that density within a stated tolerance.
+- A user adds a kind of volume with no change to the source code of the renderer.
 - A splat file and a neural SDF each render in one scene with ordinary meshes and lights.
 - On a test shape with a known surface, a neural SDF shows no holes from steps that are too long.
-- The documentation states what each primitive approximates.
+- The documentation states what each primitive and each kind of volume approximates.
 
 ### 4.6. M5: Light Transport and Performance
 
 Deliverables:
 
 - Sampling of many lights.
-- Path guiding, which learns where light comes from and sends more paths there.
+- The interface for path guiding and a first method without a neural network (PRP-35).
 - Shader execution reordering and opacity micromaps.
 - The denoiser interface and a first denoiser behind it (`DEC-26`, PRP-31).
 
@@ -153,10 +174,10 @@ Deliverables:
 
 Exit criteria:
 
-- Each technique can be switched off, and its effect on time and noise is measured on a stated set of scenes.
+- Each technique can be switched off, and its effect on time and noise is measured on a stated set of scenes. One of them has caustics from a small, bright light, so that the owner can answer `OPQ-7`.
 - With denoising off, many-light sampling and guiding converge to the image of the basic path tracer, or the documentation states their bias.
 - Data channels stay free of denoising (`DEC-26`).
-- A second denoiser can replace the first with no change to the source code of the renderer.
+- A second denoiser and a second method of path guiding can each replace the first one with no change to the source code of the renderer.
 
 ### 4.7. M6: Python Bindings and Viewer
 
@@ -164,6 +185,7 @@ Deliverables:
 
 - Python bindings.
 - An interactive viewer that shows a render as it progresses.
+- The preview kernel (`DEC-28`, PRP-37), with the first radiance cache of PRP-38 if the design chooses one.
 - The documented Rust library. `DEC-13` puts it after the first release, and its place in this milestone is a proposal.
 
 | Feature of slang-rust | Use |
@@ -175,6 +197,8 @@ Exit criteria:
 
 - A Python program loads a scene, changes it, and renders it to an array.
 - Moving the camera in the viewer cancels the running pass and starts a new image (PRP-7).
+- On a stated set of scenes, the preview kernel has a lower measured error than the path tracer at the same short render time. The documentation states how its image differs from that of the converged path tracer.
+- The command-line tool renders with the preview kernel, and the EXR file holds the names that PRP-36 requires.
 
 ### 4.8. M7: Blender
 
@@ -190,7 +214,7 @@ Exit criteria:
 These items have a decision or a proposal but no milestone yet:
 
 - Sample sequences with less noise, in place of the independent random numbers of COR-42. `DEC-26` says when they come. Unlike a denoiser, they add no blur. Their design states whether they add bias (`DEC-2`) and whether the variance estimate of COR-56 still holds, because that estimate assumes independent samples.
-- Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust.
+- Training neural models in the renderer (`DEC-8`). Gradients and Adam exist in slang-rust. Neural path guiding (PRP-35) and the neural radiance cache (PRP-38) wait for it.
 - Materials and whole kernels as extension points (`DEC-12`).
 - The later debug views of PRP-12.
 - Toon shading and stylized rendering for the look of animation (`DEC-17`, PRP-28). They depend on the path tracer of `M1`, and user-written styles wait for materials as an extension point.
@@ -199,7 +223,7 @@ These items have a decision or a proposal but no milestone yet:
 
 ## 5. Octane Parity Track
 
-`DEC-15` defines this track, which has no completion milestone. The owner chose the areas of the table. The other two columns are proposals, except for the contents that Section 3 lists.
+`DEC-15` defines this track, which has no completion milestone. The owner chose the areas of the table, except the area of volumes and media, which is a proposal that follows from `DEC-27`. The other two columns are proposals, except for the contents that Section 3 lists.
 
 | Area | First step | What follows |
 | --- | --- | --- |
@@ -208,7 +232,8 @@ These items have a decision or a proposal but no milestone yet:
 | Environments | The dome light in `M1` | Sky models and further environment types |
 | AOVs | The debug channels in `M1` | Light and material passes |
 | Denoising | `M5` | Further denoisers (PRP-32) |
-| Material types | OpenPBR in `M1`, MaterialX graphs in `M2` | Material types that OpenPBR does not cover |
+| Material types | OpenPBR in `M1`, MaterialX graphs and glass in `M2`, subsurface scattering in `M4` | Material types that OpenPBR does not cover |
+| Volumes and media | `M4` | Meshes converted to volumes, AOVs of volumes, and volumetric spotlights |
 | Textures | One user texture in `M1`, image textures in `M2` | Further procedural textures |
 | Noise | `M2` | The remaining noise types |
 | Implicit geometry | `M2` | The remaining shapes and operations |

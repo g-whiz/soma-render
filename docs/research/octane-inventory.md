@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-27 |
 | Applies to | The Octane parity track of Section 5 of `docs/design/roadmap.md` |
 
 ## 1. Scope
@@ -12,7 +12,7 @@ This document lists the features of Octane in each area of the parity track that
 
 The target of the track is Octane 2027.1, but no manual labelled with that version was found. The main source is the current manual of the Standalone Edition [OCTANE-SE], which states no version. Many of its figure files carry the tag `SE_v2027`, and its copyright notice runs to 2026, so this document infers that it describes 2027.1.
 
-Every treatment is a proposal that the owner has not decided, with one exception: `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
+Every treatment is a proposal that the owner has not decided, with two exceptions. `DEC-24` makes a dome light with a high dynamic range (HDR) image part of `M1`, and `DEC-27` sets the milestones in the rows that cite it. The inventory supports no claim about a degree of parity, because it is not known to be complete (Section 13).
 
 `docs/design/architecture.md` owns the labels `DEC-n`, `PRP-n`, and `RSK-n`, `docs/design/scene-and-usd.md` owns `SCN-n`, and `docs/design/rendering-core.md` owns `COR-n`.
 
@@ -22,8 +22,6 @@ The terms of Section 2 of `docs/design/architecture.md` apply, with these additi
 
 - OSL: Open Shading Language, in which users write shaders for Octane.
 - Vectron: The name that Octane gives to geometry defined by an SDF.
-- VDB: A file format for sparse volumes.
-- medium: The description of how light is absorbed, scattered, or emitted inside a volume.
 - switch: An Octane node that selects one of its inputs by index.
 
 ### 2.1. Pages
@@ -89,7 +87,7 @@ Most switches are left out, because the application that writes the scene, or a 
 | Texture Emission | Emission driven by a texture | `TextureEmission` | Manual | `M2`, through the emission input of a material graph |
 | AI Light, AI Light 2.0 | Sampling of many lights. The second version is hierarchical and new in 2027.1 | `AILightAILight20` | Manual | `M5`, with a published method (Section 13) |
 | Spotlight Distribution, IES profile | A cone, or a measured distribution of the emission | `SpotlightDistribution`, `IESLighting` | Manual | Later. The reader of `M1` ignores the shaping of lights (SCN-37) |
-| Volumetric Spotlight | A spotlight with a visible cone and barn doors | `VolumetricSpotlight` | Manual | Later, after media |
+| Volumetric Spotlight | A spotlight with a visible cone and barn doors | `VolumetricSpotlight` | Manual | Later, after the volume core of `M4` |
 | Light IDs, Light Pass Mask | Select which lights count for a render or for an object | `LightLinkingandLightExclusion`, `ObjectLayerNode` | Manual | Later |
 | Trace Sets | Rules that hide objects from chosen types of rays | `TraceSets` | Manual | Later |
 | Toon Point, Toon Directional | Lights that affect toon materials only | `ToonLighting` | Manual | Later, with the toon features of Section 12 |
@@ -104,7 +102,7 @@ Most switches are left out, because the application that writes the scene, or a 
 | Daylight Environment | A sun and a sky, with a choice of four sky models | `DaylightEnvironment` | Manual | Later, with a published sky model (Section 13). The model of the vendor is left out |
 | Planetary Environment | A planet with an atmosphere, seen from a high altitude | `PlanetaryEnvrionment` (spelled so) | Manual | Later |
 | Visible Environment | A second environment that only the camera, reflections, or refractions see | `TheVisibleEnvironment` | Manual | Later |
-| Environment medium | Fog that fills the scene | `VolumeFogEffects` | Manual | Later, after media |
+| Environment medium | Fog that fills the scene | `VolumeFogEffects` | Manual | `M4` (`DEC-27`) |
 | Environment Visibility Cache | Improves the sampling of an HDR image in dim interiors, and uses more GPU memory | `EnvironmentVisibilityCache` | Manual | Later. Path guiding in `M5` addresses the same scenes |
 
 ## 6. AOVs
@@ -120,7 +118,7 @@ Most switches are left out, because the application that writes the scene, or a 
 | Light components | Diffuse, reflection, refraction, transmission, subsurface, emission, and environment, with direct and indirect parts for some | `BeautyAOVs` | Manual | Later |
 | Light by light ID | All, direct, and indirect light of a chosen light | `LightingAOVs` | Manual | Later, with light IDs |
 | Denoised components, denoise albedo, denoise normal | Denoised versions of the light components, and the inputs of a denoiser | `DenoisedAOVs`, `BeautyAOVs` | Manual | `M5` for the inputs of the denoiser, later for the components |
-| Volumes | Colour, emission, mask, and depth of volumes | `BeautyAOVs` | Manual | Later, after media |
+| Volumes | Colour, emission, mask, and depth of volumes | `BeautyAOVs` | Manual | Later, after the volume core of `M4` |
 | Gaussian splat | Colour and information of splats | `BeautyAOVs`, `InfoAOVs` | Manual | `M4` |
 | Cryptomatte | Masks for each object or material, with partial coverage of a pixel | `Cryptomatte1` | Manual | Later. The identifiers of PRP-10 are not filtered, so they do not replace it |
 | Alpha, shadow, irradiance, light direction | Further outputs for compositing | `AuxiliaryAOVs`, `OtherAuxiliaryAOVs` | Manual | Later |
@@ -159,7 +157,7 @@ The manual names no blend modes. The manual of 2022 lists 14 on the page `Compos
 | MetalFX | The upscaler of macOS | `AIUp-Sampler` | Manual | Left out while the renderer supports only Linux with NVIDIA (`DEC-13`) |
 | Legacy AI Upsampler | An older upscaler of the vendor | `AIUp-Sampler` | Manual | Left out, because it is legacy and proprietary |
 | Linear upscaling | The fallback when no other upscaler is available | `AIUp-Sampler` | Manual | `M6`, if the viewer renders below the size of its window |
-| Neural real-time viewport | A real-time mode on top of a neural radiance cache, new in 2027.1 | [OCTANE-2027] | Launch page | Later, after the viewer of `M6`. A radiance cache adds bias (Section 5.4 of `docs/design/architecture.md`) |
+| Neural real-time viewport | A real-time mode on top of a neural radiance cache, new in 2027.1 | [OCTANE-2027] | Launch page | Later, after the preview kernel of `M6` (PRP-37) and the neural radiance cache (PRP-38). A radiance cache adds bias (Section 5.4 of `docs/design/architecture.md`) |
 
 ## 8. Material Types
 
@@ -167,8 +165,8 @@ The manual names no blend modes. The manual of 2022 lists 14 on the page `Compos
 
 | Item | Description | Page | Certainty | Proposed treatment |
 | --- | --- | --- | --- | --- |
-| Diffuse, Glossy, Specular, Metallic, Universal | Matte, shiny, transparent, and metal surfaces, and one material that combines them | `DiffuseMaterial`, `GlossyMaterial`, `SpecularMaterial`, `MetallicMaterial`, `UniversalMaterial` | Manual | `M1` for opaque diffuse, glossy, and metal surfaces, through the parameters of OpenPBR (COR-44). Later for transparent ones. The nodes themselves are left out |
-| OpenPBR Surface | Versions 1.1 and 1.2 of OpenPBR | `OpenPBRSurfaceMaterial` | Manual | `M1` for some parameters of 1.1 (PRP-17, COR-44), later for the rest and for 1.2 |
+| Diffuse, Glossy, Specular, Metallic, Universal | Matte, shiny, transparent, and metal surfaces, and one material that combines them | `DiffuseMaterial`, `GlossyMaterial`, `SpecularMaterial`, `MetallicMaterial`, `UniversalMaterial` | Manual | `M1` for opaque diffuse, glossy, and metal surfaces, through the parameters of OpenPBR (COR-44). `M2` for transparent ones (`DEC-27`). The nodes themselves are left out |
+| OpenPBR Surface | Versions 1.1 and 1.2 of OpenPBR | `OpenPBRSurfaceMaterial` | Manual | `M1` for some parameters of 1.1 (PRP-17, COR-44), `M2` for transmission and `M4` for subsurface scattering (`DEC-27`), later for the rest and for 1.2 |
 | Standard Surface | The surface model of Autodesk | `StandardSurface` | Manual | `M2`, as a MaterialX node |
 | MaterialX Surface | The MaterialX nodes for scattering, emission, and volumes, with nodes to layer and mix them | `MaterialXSurfaceMaterial` | Manual | `M2`, for the nodes that the compiler supports |
 | Mix, Composite, Layered, and the layer nodes | Combine materials by an amount, by masks, or in up to eight layers | `MixMaterial`, `CompositeMaterial`, `LayeredMaterial`, `MaterialLayers` | Manual | `M2`, through the mix and layer nodes of MaterialX |
@@ -179,7 +177,7 @@ The manual names no blend modes. The manual of 2022 lists 14 on the page `Compos
 | Toon | Flat colour bands and an outline | `ToonMaterial` | Manual | Later (Section 12) |
 | Shadow Catcher | A surface that shows only the shadows on it | `ShadowCatcherMaterial` | Manual | Later |
 | Clipping | Cuts one object with another during shading | `ClippingMaterial` | Manual | Later |
-| Null | An invisible surface that holds a medium | `NullMaterial` | Manual | Later, with media |
+| Null | An invisible surface that holds a medium | `NullMaterial` | Manual | `M4`, as the boundary of a medium |
 | Portal | Marks an opening through which light enters | `PortalMaterial` | Manual | Left out, because path guiding in `M5` finds such openings without marks |
 | Round Edges | A bevel that exists only in the shading | `RoundEdges` | Manual | Later, because it traces rays during shading |
 
@@ -189,11 +187,9 @@ No page lists an OSL material, and the manual of 2022 says that OSL materials ar
 
 | Item | Description | Page | Certainty | Proposed treatment |
 | --- | --- | --- | --- | --- |
-| Absorption, Scattering, Random Walk | Absorption and scattering inside an object | `AbsorptionMedium`, `ScatteringMedium`, `RandomWalkMedium` | Manual | Later |
-| Volume, Standard Volume | Shading of a VDB, with emission by temperature | `VolumeMediumVolumeGradient`, `StandardVolumeMedium` | Manual | Later |
-| Phase function | How a medium scatters light by direction | `MediumsMedia` | Manual | Later, with the first scattering medium |
-
-Several rows of this document wait for media, and no milestone contains them.
+| Absorption, Scattering, Random Walk | Absorption and scattering inside an object | `AbsorptionMedium`, `ScatteringMedium`, `RandomWalkMedium` | Manual | `M2` for absorption in glass, `M4` for the rest (`DEC-27`) |
+| Volume, Standard Volume | Shading of a VDB, with emission by temperature | `VolumeMediumVolumeGradient`, `StandardVolumeMedium` | Manual | `M4` (`DEC-27`). Its design decides whether a temperature can set the emission |
+| Phase function | How a medium scatters light by direction | `MediumsMedia` | Manual | `M4`, as part of the interface of PRP-33 |
 
 ## 9. Textures
 
@@ -278,11 +274,11 @@ The help pages of Maxon for Redshift list 33 noise types [MAXON-NOISE]. They are
 
 ### 11.2. Volumes and Other Geometry
 
-The roadmap has no area for this geometry. It is listed here because the source groups it with implicit geometry.
+Of this geometry, the roadmap has an area for volumes only. The rest is listed here because the source groups it with implicit geometry.
 
 | Item | Description | Page | Certainty | Proposed treatment |
 | --- | --- | --- | --- | --- |
-| Volume, Unit Volume, Mesh Volume | A VDB, a uniform box of fog, and a mesh converted to a volume | By name | Manual | Later, with media |
+| Volume, Unit Volume, Mesh Volume | A VDB, a uniform box of fog, and a mesh converted to a volume | By name | Manual | `M4` for a VDB and a box of fog (`DEC-27`), later for converting a mesh |
 | Gaussian Splat | Splats from PLY and SPZ files | `GaussianSplat` | Manual | `M4`, from USD. The two file formats come later |
 | Mesh, group, placement, and reference | Scene assembly | By name | Manual | `M1`, through USD and the scene model |
 | Scatter | Instances from a list of matrices | `Scatter` | Manual | `M1`, as USD point instancers (SCN-55) |
@@ -301,10 +297,10 @@ The roadmap has no area for this geometry. It is listed here because the source 
 | --- | --- | --- | --- | --- |
 | Info Channels | Shows one data channel | `InfoChannelKernel` | Manual | The debug kernel of `M1` (`DEC-9`) |
 | Path Tracing | Full light transport | `PathTracingKernel` | Manual | The path tracer of `M1` |
-| Direct Lighting | A fast preview that adds bias | `DirectLightingKernel` | Manual | Later. The solid view of PRP-9 covers part of its use |
+| Direct Lighting | A fast preview that adds bias | `DirectLightingKernel` | Manual | The preview kernel of `M6` has the same purpose (PRP-37), and the solid view of PRP-9 covers part of its use |
 | PMC, Photon Tracing | Two methods for caustics | `PMCKernel`, `PhotonTracingKernel` | Manual | Later, as whole kernels once they are an extension point (`DEC-12`) |
 | Adaptive sampling | Stops sampling pixels whose noise is low | `AdaptiveSampling` | Manual | Later. The variance of PRP-11 is a possible input |
-| Neural Radiance Cache | A network that learns indirect light during the render | `NeuralRadianceCache` | Manual | Later, after training in the renderer (`DEC-8`). It adds bias |
+| Neural Radiance Cache | A network that learns indirect light during the render | `NeuralRadianceCache` | Manual | Later (`DEC-28`), after training in the renderer (PRP-38). It adds bias |
 
 `DEC-17` calls for toon shading and the look of animation, and PRP-28 proposes how the renderer provides them. Octane has few features of this kind and no toon kernel:
 

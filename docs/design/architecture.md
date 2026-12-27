@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-26 |
+| Date | 2026-12-27 |
 | Applies to | The goals, scope, component boundaries, decisions, and risks of Soma Render |
 
 ## 1. Scope
@@ -28,6 +28,9 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - kernel: The part of the renderer that decides what each pixel computes, as in Octane, such as path tracing. A Slang entry point is called a compute shader, never a kernel.
 - debug kernel: A kernel without light transport that shows scene data or a solid view with basic lighting.
 - debug channel: One quantity that the debug kernel can show, such as the shading normal.
+- preview kernel: A path tracing kernel that accepts bias in exchange for speed, for previews in a viewport.
+- path guiding: Sampling that learns where light comes from and sends more paths there.
+- radiance cache: Stored estimates of the light at points of the scene, which a kernel reads instead of tracing a path further.
 - film settings: The resolution and the region of the image.
 - imager: The step that turns the accumulated result into a displayable image, such as exposure and tone mapping.
 - guide image: An image that a denoiser reads beside the rendered image, such as the normals.
@@ -38,6 +41,9 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - MLP: Multilayer perceptron, a small neural network of fully connected layers.
 - ONNX: Open Neural Network Exchange, a file format for trained models.
 - SDF: Signed distance function, which gives the distance from a point to a surface.
+- medium: The description of how light is absorbed, scattered, or emitted inside a volume.
+- phase function: A function that says how the light that a medium scatters is distributed over the directions.
+- VDB: A file format for sparse volumes.
 - cooperative vector: A vector that a GPU multiplies with a matrix in memory in one operation, used to evaluate small neural networks.
 - stylized rendering: Rendering that aims for a chosen look, such as that of animation, instead of physical accuracy.
 - toon shading: A form of stylized rendering that shows surfaces in a few flat colour bands, often with outlines.
@@ -142,9 +148,19 @@ PRP-14. Compute shaders trace the rays, with ray queries, and do the shading. Tr
 
 PRP-15. In every sampling interface, such as that of a BSDF or a light, `pdf` returns the density with which `sample` generates its results. An implementation that cannot compute this density declares the state "no exact pdf", so that the integrator can avoid weights that rely on the density, such as those of multiple importance sampling.
 
+`DEC-28` calls for neural importance sampling. The proposal has two forms of it, neural sampling of materials and neural path guiding. PRP-15 applies to both. The image stays unbiased when the method gives the exact density of its samples and can sample every direction from which light contributes.
+
+PRP-34. Neural sampling of materials comes with the neural materials of `M3`. A network that was trained in advance chooses the directions, so the renderer imports it (PRP-21) and does not have to train it.
+
+PRP-35. Path guiding has one interface with exchangeable methods. A method without a neural network comes first, as the baseline. Neural guiding, which learns during the render, follows once the renderer can train (`DEC-8`).
+
+Methods of path guiding are compared at equal render time as well as at equal sample counts, because a network can lower the noise of each sample and still cost more time than it saves.
+
 ### 5.4. Bias
 
-The documentation states which features add bias (`DEC-2`). Radiance caches and denoisers do. A neural material or neural geometry approximates its original, even when the light transport around it is unbiased.
+The documentation states which features add bias (`DEC-2`). Radiance caches, denoisers, and the preview kernel do. A neural material or neural geometry approximates its original, even when the light transport around it is unbiased.
+
+PRP-36. The path tracer stays the default kernel for final images. The EXR file names the kernel and each biased feature that was on, so a user can tell which images are biased.
 
 ### 5.5. Colour
 
@@ -164,6 +180,24 @@ Early designs therefore allow for a shading stage that receives the lighting res
 
 A stylized image is not an unbiased estimate of physical light transport, and the documentation says so (`DEC-2`).
 
+### 5.7. Volumes
+
+`DEC-27` calls for one volume core and for one interface to the volumes on it. What the interface contains is a proposal.
+
+PRP-33. For a position, a volume gives the renderer its absorption, scattering, and emission in the colour type of `DEC-7`, and its phase function. The core reads a volume only through this interface, so a new kind of volume needs no change to the core.
+
+The design of `M4` chooses the estimator of the core, and it states whether that estimator adds bias (`DEC-2`).
+
+### 5.8. Preview Kernel
+
+`DEC-28` calls for a fast, biased integrator for previews and for a neural radiance cache. How the renderer provides them is a proposal.
+
+PRP-37. The preview kernel is a kernel of its own beside the path tracer and the debug kernel, and it shares the scene, the materials, and the lights with them. It comes with the viewer of `M6`, and the command-line tool can select it too.
+
+The design of `M6` chooses how the preview kernel saves time. The candidates are fewer bounces, clamping of bright samples, reuse of samples between pixels and frames, a radiance cache, and a denoiser.
+
+PRP-38. The first radiance cache uses no neural network and is for the preview kernel. A neural radiance cache follows once the renderer can train (`DEC-8`).
+
 ## 6. Materials and Slang Nodes
 
 ### 6.1. OpenPBR
@@ -176,7 +210,7 @@ PRP-18. A compiler written in Rust translates MaterialX graphs to Slang. The off
 
 ### 6.3. User Slang Nodes
 
-`DEC-12` sets which parts of the renderer users can extend first.
+`DEC-12` sets which parts of the renderer users can extend first, and `DEC-27` adds volumes.
 
 PRP-19. A user's Slang node lives in a node library, and a scene refers to it by name. The scene file does not carry the source, because UsdMtlx, the MaterialX plugin of OpenUSD, does not support custom nodes that a scene defines locally with source code [USDMTLX]. When no library provides a node, the renderer returns an error that names it, because a silent substitute would give a wrong image.
 
@@ -193,7 +227,7 @@ PRP-22. The primitives start from these published methods, and later work can re
 | Primitive | Starting point | Notes |
 | --- | --- | --- |
 | Neural materials | Zeltner et al. [ZELTNER2024] | Slang code under Apache-2.0 |
-| Gaussian volumes | "Don't Splat your Gaussians" [CONDOR2025] | Code under MIT. Splats are imported through the USD schema `UsdVolParticleField3DGaussianSplat` |
+| Gaussian volumes | "Don't Splat your Gaussians" [CONDOR2025] | A kind of volume behind the interface of PRP-33. Code under MIT. Splats are imported through the USD schema `UsdVolParticleField3DGaussianSplat` |
 | Neural SDFs | Methods such as NGLOD [TAKIKAWA2021] | Each step along a ray needs a safe bound [SHARP2022], or the ray can pass through the surface |
 
 ## 8. GPU Layer
@@ -216,7 +250,7 @@ PRP-24. The code of `M1` starts from slang-rust 1.0.0 and waits for no later rel
 
 The safe GPU layer of slang-rust lacks these features:
 
-- HDR, storage, and mipmapped textures, and bindless access.
+- HDR, storage, mipmapped, and three-dimensional (3D) textures, and bindless access.
 - Composing modules, and specialization with a type from an imported module. Both exist only in `slang-compiler`.
 - Indirect dispatch, fences, timestamps, and native handles.
 - Shader execution reordering, opacity micromaps, linear swept spheres, motion blur, and clusters.
@@ -238,7 +272,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, and `DEC-25` and `DEC-26` on 2026-12-26.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` and `DEC-28` on 2026-12-27.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -266,6 +300,8 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-24`, dome light: a basic dome light with an HDR image is part of `M1`.
 - `DEC-25`, format libraries: for a file format, bindings to a mature, official library are preferred over an immature, unofficial Rust crate. For USD, the first reader uses the crate `openusd`, and a separate crate (`DEC-23`) with bindings to the C++ OpenUSD library of Pixar follows when the MaterialX work of `M2` starts. If the bindings work well, they may replace `openusd` completely.
 - `DEC-26`, denoising: denoisers, including neural ones, are exchangeable behind one interface. A denoiser takes the finished image and guide images of the base colour, the normals, the depth, and the noise level, and returns a denoised image. The interface leaves room for neighbouring frames from the start, because denoising each frame alone can make an animation flicker (`DEC-18`). Denoising is off by default, the original image always stays in the EXR file, and data channels are never denoised (PRP-10). Open Image Denoise of Intel is the likely first denoiser, once its licence is checked against `DEC-21`. Sample sequences with less noise come before any denoiser, soon after the first path-traced image.
+- `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M4` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M4` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
+- `DEC-28`, neural and biased features: neural importance sampling, neural denoising (`DEC-26`), and a neural radiance cache are wanted, and so is a faster, biased path tracing integrator for previews in the viewport. Their milestones are not decided.
 
 ## 11. Risks
 
@@ -293,10 +329,12 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 | `OPQ-4` | Which USD schemas describe neural assets, other than Gaussian splats? | `M3` |
 | `OPQ-5` | Which route does the Blender integration take: an add-on with a separate process, a library inside the Blender process, or Hydra, the rendering interface of OpenUSD? | `M7` |
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |
+| `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M5` |
+| `OPQ-8` | Does the owner split `M4`, which has seven deliverables, into two milestones? | `M4` |
 
 ## 13. Security Considerations
 
-PRP-27. Scene files, images, and ONNX models can come from other people, so each reader treats its input as untrusted and returns an error for a malformed file. A user Slang node is code that runs on the GPU, and a user installs a node library only from a source that they trust. Under PRP-19, the renderer runs no Slang code that a scene file carries.
+PRP-27. Scene files, images, VDB files, and ONNX models can come from other people, so each reader treats its input as untrusted and returns an error for a malformed file. A user Slang node is code that runs on the GPU, and a user installs a node library only from a source that they trust. Under PRP-19, the renderer runs no Slang code that a scene file carries.
 
 ## 14. References
 
