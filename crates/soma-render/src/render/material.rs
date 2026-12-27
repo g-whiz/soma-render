@@ -1384,25 +1384,30 @@ mod tests {
             body: r#"
 import soma.color;
 
-struct ProbeData
+struct ProbeInputs
+{
+    ConstantBuffer<SceneData> scene;
+}
+
+struct ProbeOutputs
 {
     RWStructuredBuffer<float4> spectra;
 }
 
-ParameterBlock<SceneData> scene;
-ParameterBlock<ProbeData> probe;
+ParameterBlock<ProbeInputs> inputs;
+ParameterBlock<ProbeOutputs> outputs;
 
 void write(uint index, SpectrumRecord spectrum)
 {
-    probe.spectra[2 * index] = spectrum.coefficients;
-    probe.spectra[2 * index + 1] = spectrum.rgb;
+    outputs.spectra[2 * index] = spectrum.coefficients;
+    outputs.spectra[2 * index + 1] = spectrum.rgb;
 }
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void readMaterial(uint3 thread : SV_DispatchThreadID)
 {
-    Material material = loadMaterial(scene, 0);
+    Material material = loadMaterial(inputs.scene, 0);
     write(0, material.baseColor);
     write(1, material.secondBaseColor);
     write(2, material.emissionColor);
@@ -1430,7 +1435,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
             let module = context.load_kernel(&PROBE, None).unwrap();
             let mut call = module.kernel("readMaterial").unwrap().call();
             buffers.bind(&mut call);
-            call.bind("probe.spectra", &spectra)
+            call.bind("outputs.spectra", &spectra)
                 .dispatch([1, 1, 1])
                 .unwrap();
 

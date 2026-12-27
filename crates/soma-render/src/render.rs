@@ -87,24 +87,21 @@ const DEFAULT_OCCLUSION_FRACTION: f64 = 0.1;
 pub(crate) const DEBUG: KernelSource = KernelSource {
     file: "debug.slang",
     body: r#"
-ParameterBlock<SceneData> scene;
-ParameterBlock<Frame> frame;
-ParameterBlock<DebugData> debug;
-ParameterBlock<ViewSettings> view;
-ParameterBlock<Film> film;
+ParameterBlock<DebugInputs> inputs;
+ParameterBlock<DebugOutputs> outputs;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void showChannel(uint3 thread : SV_DispatchThreadID)
 {
-    debugStage(scene, frame, debug, thread.xy);
+    debugStage(inputs.scene, inputs.frame, outputs.debug, thread.xy);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void showView(uint3 thread : SV_DispatchThreadID)
 {
-    viewStage(scene, frame, view, film, thread.xy);
+    viewStage(inputs.scene, inputs.frame, inputs.view, outputs.film, thread.xy);
 }
 "#,
     color: None,
@@ -711,8 +708,8 @@ impl<'a> Pass<'a> {
             self.check_cancelled()?;
             let mut call = kernel.call();
             self.bind_scene(&mut call);
-            call.set("debug.channel", layer.shader_value)
-                .bind("debug.pixels", &layer.pixels)
+            call.set("outputs.debug.channel", layer.shader_value)
+                .bind("outputs.debug.pixels", &layer.pixels)
                 .dispatch([width, height, 1])
                 .map_err(failed)?;
         }
@@ -731,14 +728,20 @@ impl<'a> Pass<'a> {
         let mut call = module.kernel("showView").map_err(failed)?.call();
         self.bind_scene(&mut call);
         self.bind_film(&mut call, accumulation);
-        call.set("view.view", source.view.view)
-            .set("view.coloring", source.view.coloring)
-            .set("view.occlusionDistance", source.occlusion_distance)
-            .set("view.sample", self.sample)
-            .set("view.seed", accumulation.sampling.seed)
-            .set("view.lights", source.lights)
-            .set("view.identifierSteps", IDENTIFIER_COLORS.shader_steps())
-            .set("view.identifierRanges", IDENTIFIER_COLORS.shader_ranges())
+        call.set("inputs.view.view", source.view.view)
+            .set("inputs.view.coloring", source.view.coloring)
+            .set("inputs.view.occlusionDistance", source.occlusion_distance)
+            .set("inputs.view.sample", self.sample)
+            .set("inputs.view.seed", accumulation.sampling.seed)
+            .set("inputs.view.lights", source.lights)
+            .set(
+                "inputs.view.identifierSteps",
+                IDENTIFIER_COLORS.shader_steps(),
+            )
+            .set(
+                "inputs.view.identifierRanges",
+                IDENTIFIER_COLORS.shader_ranges(),
+            )
             .dispatch([width, height, 1])
             .map_err(failed)?;
         Ok(())
@@ -759,28 +762,31 @@ impl<'a> Pass<'a> {
 
     fn bind_film(&self, call: &mut Call<'a>, accumulation: &'a Accumulation) {
         accumulation.bind(call);
-        call.bind("film.invalidSamples", self.invalid_samples);
+        call.bind("outputs.film.invalidSamples", self.invalid_samples);
     }
 
     fn set_frame(&self, call: &mut Call<'_>) {
         let region = self.film.rendered_region();
-        call.set("frame.camera.corner", self.camera.corner)
-            .set("frame.camera.right", self.camera.right)
-            .set("frame.camera.down", self.camera.down)
-            .set("frame.camera.clippingRange", self.camera.clipping_range)
-            .set("frame.regionOffset", region.offset)
-            .set("frame.regionSize", region.size.map(NonZeroU32::get))
-            .set("frame.imageWidth", self.film.resolution[0].get());
+        call.set("inputs.frame.camera.corner", self.camera.corner)
+            .set("inputs.frame.camera.right", self.camera.right)
+            .set("inputs.frame.camera.down", self.camera.down)
+            .set(
+                "inputs.frame.camera.clippingRange",
+                self.camera.clipping_range,
+            )
+            .set("inputs.frame.regionOffset", region.offset)
+            .set("inputs.frame.regionSize", region.size.map(NonZeroU32::get))
+            .set("inputs.frame.imageWidth", self.film.resolution[0].get());
     }
 }
 
 impl Accumulation {
     fn bind<'a>(&'a self, call: &mut Call<'a>) {
-        call.bind("film.pass", &self.pass)
-            .bind("film.sums", &self.sums)
-            .bind("film.compensations", &self.compensations)
-            .bind("film.moments", &self.moments)
-            .set("film.hasMoments", u32::from(self.has_moments));
+        call.bind("outputs.film.pass", &self.pass)
+            .bind("outputs.film.sums", &self.sums)
+            .bind("outputs.film.compensations", &self.compensations)
+            .bind("outputs.film.moments", &self.moments)
+            .set("outputs.film.hasMoments", u32::from(self.has_moments));
     }
 
     fn read_diagnostics(&self, channels: &[Channel]) -> Result<Vec<Layer>> {

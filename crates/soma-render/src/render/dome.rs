@@ -191,10 +191,10 @@ fn to_spectra(table: &CoefficientTable, texels: &mut [[f32; 4]]) -> Result<()> {
 
 impl DomeBuffers {
     pub(super) fn bind<'call>(&'call self, call: &mut Call<'call>) {
-        call.bind("lights.domes", &self.records)
-            .bind("lights.domeTexels", &self.texels)
-            .bind("lights.domeRows", &self.rows)
-            .bind("lights.domeColumns", &self.columns);
+        call.bind("inputs.lights.domes", &self.records)
+            .bind("inputs.lights.domeTexels", &self.texels)
+            .bind("inputs.lights.domeRows", &self.rows)
+            .bind("inputs.lights.domeColumns", &self.columns);
     }
 }
 

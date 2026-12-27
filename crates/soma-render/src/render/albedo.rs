@@ -41,8 +41,8 @@ pub(super) struct AlbedoBuffers {
 
 impl AlbedoBuffers {
     pub(super) fn bind<'call>(&'call self, call: &mut Call<'call>) {
-        call.bind("albedo.directional", &self.directional)
-            .bind("albedo.diffuseIntegral", &self.diffuse_integral);
+        call.bind("inputs.albedo.directional", &self.directional)
+            .bind("inputs.albedo.diffuseIntegral", &self.diffuse_integral);
     }
 }
 
@@ -290,6 +290,7 @@ mod tests {
             body: r#"
 struct ProbeInputs
 {
+    ConstantBuffer<SpecularAlbedo> albedo;
     StructuredBuffer<float4> places;
 }
 
@@ -298,7 +299,6 @@ struct ProbeOutputs
     RWStructuredBuffer<float4> values;
 }
 
-ParameterBlock<SpecularAlbedo> albedo;
 ParameterBlock<ProbeInputs> inputs;
 ParameterBlock<ProbeOutputs> outputs;
 
@@ -308,8 +308,8 @@ void look(uint3 thread : SV_DispatchThreadID)
 {
     float4 place = inputs.places[thread.x];
     outputs.values[thread.x] = float4(
-        albedo.directionalAt(place.x, place.y, place.z),
-        albedo.diffuseIntegralAt(place.y, place.z),
+        inputs.albedo.directionalAt(place.x, place.y, place.z),
+        inputs.albedo.diffuseIntegralAt(place.y, place.z),
         0.0,
         0.0);
 }

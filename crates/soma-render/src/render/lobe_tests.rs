@@ -216,6 +216,7 @@ import soma.random;
 
 struct ProbeInputs
 {
+    ConstantBuffer<SpecularAlbedo> albedo;
     SpectrumRecord base;
     SpectrumRecord tint;
     float metalness;
@@ -234,7 +235,6 @@ struct ProbeOutputs
     RWStructuredBuffer<float> densities;
 }
 
-ParameterBlock<SpecularAlbedo> albedo;
 ParameterBlock<ProbeInputs> inputs;
 ParameterBlock<ProbeOutputs> outputs;
 
@@ -247,7 +247,7 @@ OpenPbrBsdf<SceneColor> probed(SceneColor.Domain domain, float3 outgoing)
     surface.specularWeight = inputs.weight;
     surface.roughness = inputs.roughness;
     surface.ior = inputs.ior;
-    return OpenPbrBsdf<SceneColor>.fromSurface(surface, albedo, outgoing);
+    return OpenPbrBsdf<SceneColor>.fromSurface(surface, inputs.albedo, outgoing);
 }
 
 float4 described(SceneColor color, SceneColor.Domain domain)

@@ -442,18 +442,18 @@ pub(super) struct SceneBuffers {
 
 impl SceneBuffers {
     pub(super) fn bind<'a>(&'a self, call: &mut Call<'a>) {
-        call.tlas("scene.surfaces", &self.surfaces)
-            .bind("scene.points", &self.points)
-            .bind("scene.normals", &self.normals)
-            .bind("scene.uvs", &self.uvs)
-            .bind("scene.triangles", &self.triangles)
-            .bind("scene.triangleSlots", &self.triangle_slots)
-            .bind("scene.instances", &self.instances)
-            .bind("scene.instanceTransforms", &self.instance_transforms)
-            .bind("scene.normalTransforms", &self.normal_transforms)
-            .bind("scene.instanceMaterials", &self.instance_materials)
-            .bind("scene.materialIndices", &self.material_indices)
-            .bind("scene.materials", &self.materials);
+        call.tlas("inputs.scene.surfaces", &self.surfaces)
+            .bind("inputs.scene.points", &self.points)
+            .bind("inputs.scene.normals", &self.normals)
+            .bind("inputs.scene.uvs", &self.uvs)
+            .bind("inputs.scene.triangles", &self.triangles)
+            .bind("inputs.scene.triangleSlots", &self.triangle_slots)
+            .bind("inputs.scene.instances", &self.instances)
+            .bind("inputs.scene.instanceTransforms", &self.instance_transforms)
+            .bind("inputs.scene.normalTransforms", &self.normal_transforms)
+            .bind("inputs.scene.instanceMaterials", &self.instance_materials)
+            .bind("inputs.scene.materialIndices", &self.material_indices)
+            .bind("inputs.scene.materials", &self.materials);
     }
 }
 

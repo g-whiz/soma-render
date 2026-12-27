@@ -14,6 +14,19 @@ public struct DebugData
     public RWStructuredBuffer<uint4> pixels;
 }
 
+public struct DebugInputs
+{
+    public ConstantBuffer<SceneData> scene;
+    public ConstantBuffer<Frame> frame;
+    public ConstantBuffer<ViewSettings> view;
+}
+
+public struct DebugOutputs
+{
+    public ConstantBuffer<DebugData> debug;
+    public ConstantBuffer<Film> film;
+}
+
 public void debugStage(SceneData scene, Frame frame, DebugData debug, uint2 pixel)
 {
     if (!frame.contains(pixel))

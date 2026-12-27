@@ -171,6 +171,7 @@ import soma.random;
 
 struct ProbeInputs
 {
+    ConstantBuffer<LightTable> lights;
     float3 position;
     uint light;
     StructuredBuffer<float4> directions;
@@ -184,7 +185,6 @@ struct ProbeOutputs
     RWStructuredBuffer<float> densities;
 }
 
-ParameterBlock<LightTable> lights;
 ParameterBlock<ProbeInputs> inputs;
 ParameterBlock<ProbeOutputs> outputs;
 
@@ -194,7 +194,7 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
 {
     uint index = thread.x;
     float3 position = inputs.position;
-    UniformLights<SceneColor> sampler = { lights };
+    UniformLights<SceneColor> sampler = { inputs.lights };
     uint4 random = randomBits(index, 0, 1, 1);
     uint4 others = randomBits(index, 0, 0, 1);
     SceneColor.Domain domain = SceneColor.sampleDomain(unitNumbers(others).x);
@@ -218,7 +218,7 @@ void sampleLight(uint3 thread : SV_DispatchThreadID)
 [numthreads(1, 1, 1)]
 void chooseEnds(uint3 thread : SV_DispatchThreadID)
 {
-    UniformLights<SceneColor> sampler = { lights };
+    UniformLights<SceneColor> sampler = { inputs.lights };
     outputs.values[0] = float4(
         float(sampler.choose(inputs.position, 0)),
         float(sampler.choose(inputs.position, 0xffffffff)),

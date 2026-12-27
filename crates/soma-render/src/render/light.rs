@@ -79,8 +79,8 @@ pub(super) struct LightBuffers {
 
 impl LightBuffers {
     pub(super) fn bind<'call>(&'call self, call: &mut Call<'call>) {
-        call.bind("lights.records", &self.records)
-            .set("lights.count", self.count);
+        call.bind("inputs.lights.records", &self.records)
+            .set("inputs.lights.count", self.count);
         self.domes.bind(call);
     }
 }

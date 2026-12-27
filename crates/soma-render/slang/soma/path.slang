@@ -114,6 +114,21 @@ public struct PathData
     }
 }
 
+public struct PathInputs
+{
+    public ConstantBuffer<SceneData> scene;
+    public ConstantBuffer<Frame> frame;
+    public ConstantBuffer<LightTable> lights;
+    public ConstantBuffer<SpecularAlbedo> albedo;
+    public ConstantBuffer<PathSettings> settings;
+}
+
+public struct PathOutputs
+{
+    public ConstantBuffer<PathData> path;
+    public ConstantBuffer<Film> film;
+}
+
 uint2 pixelOfSlot(Frame frame, uint slot)
 {
     return uint2(slot % frame.regionSize.x, slot / frame.regionSize.x);

@@ -522,7 +522,7 @@ public struct PassOn<T : ITexture> : ITexture
             ("Film", STRIPES.replace("Stripes", "Film")),
             ("Ray", STRIPES.replace("Stripes", "Ray")),
             ("ViewSettings", STRIPES.replace("Stripes", "ViewSettings")),
-            ("scene", STRIPES.replace("Stripes", "scene")),
+            ("inputs", STRIPES.replace("Stripes", "inputs")),
             ("SpectrumRecord", STRIPES.to_owned()),
             ("Spectral", STRIPES.replace("Stripes", "Spectral")),
             ("Lobe", STRIPES.replace("Stripes", "Lobe")),
@@ -992,6 +992,40 @@ StructuredBuffer<Mixed> values;
     }
 
     #[test]
+    fn kernels_need_at_most_the_four_descriptor_sets_that_vulkan_guarantees() {
+        const GUARANTEED_SETS: u64 = 4;
+        const BINDLESS_SETS: u64 = 1;
+
+        let files = ShaderFiles::new().unwrap();
+        let global = GlobalSession::new().unwrap();
+        for kernel in kernels() {
+            let session = session(&global, &files).unwrap();
+            let module = load_wrapper(&session, &files, &kernel, None).unwrap();
+            let program = link(&module).unwrap();
+            let parameters = layout(&session, &program).unwrap().parameter_layouts();
+            let sets: u64 = parameters
+                .map(|parameter| {
+                    let size = parameter
+                        .type_layout()
+                        .unwrap()
+                        .size(ParameterCategory::SubElementRegisterSpace);
+                    let LayoutSize::Finite(sets) = size.amount else {
+                        panic!("{}: {size:?}", kernel.file);
+                    };
+                    sets
+                })
+                .sum();
+            println!("{}: {sets} descriptor sets", kernel.file);
+            assert!(sets > 0, "{}", kernel.file);
+            assert!(
+                sets + BINDLESS_SETS <= GUARANTEED_SETS,
+                "{} needs {sets} descriptor sets and {BINDLESS_SETS} for bindless resources",
+                kernel.file
+            );
+        }
+    }
+
+    #[test]
     fn check_escapes_the_control_characters_that_a_message_quotes() {
         let nodes = Nodes::new();
         let text = STRIPES.replace(
@@ -1067,13 +1101,15 @@ StructuredBuffer<Mixed> values;
     }
 
     #[test]
-    fn check_accepts_public_names_that_the_scattering_of_the_renderer_uses() {
+    fn check_accepts_public_names_that_only_the_modules_of_the_renderer_use() {
         let nodes = Nodes::new();
         for helper in [
             "public struct SceneBsdf { float x; }",
             "public struct OpenPbrBsdf<C : IColor> { C albedo; }",
             "public struct Microfacets { float width; }",
             "public interface ISurfaceBsdf<C : IColor> {}",
+            "public struct SpecularAlbedo { float x; }",
+            "public struct SceneData { float x; }",
         ] {
             let result = nodes.check(format!("{STRIPES}{helper}\n"));
             assert!(result.is_ok(), "{helper}\n{result:?}");
@@ -1093,7 +1129,7 @@ StructuredBuffer<Mixed> values;
     #[test]
     fn check_explains_a_public_name_that_the_renderer_uses_too() {
         let nodes = Nodes::new();
-        for name in ["SceneData", "SpecularAlbedo"] {
+        for name in ["DebugInputs", "PathOutputs"] {
             let text = format!("{STRIPES}public struct {name} {{ float x; }}\n");
             let message = nodes.problem(&text);
             assert!(message.contains("so rename it"), "{message}");

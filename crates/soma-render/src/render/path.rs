@@ -56,42 +56,37 @@ pub(crate) const fn path(color: ColorMode) -> KernelSource {
 const BODY: &str = r#"
 export struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 
-ParameterBlock<SceneData> scene;
-ParameterBlock<Frame> frame;
-ParameterBlock<LightTable> lights;
-ParameterBlock<SpecularAlbedo> albedo;
-ParameterBlock<PathSettings> settings;
-ParameterBlock<PathData> path;
-ParameterBlock<Film> film;
+ParameterBlock<PathInputs> inputs;
+ParameterBlock<PathOutputs> outputs;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void reset()
 {
-    resetStage(settings, path);
+    resetStage(inputs.settings, outputs.path);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void generate(uint3 thread : SV_DispatchThreadID)
 {
-    generateStage(frame, settings, path, thread.xy);
+    generateStage(inputs.frame, inputs.settings, outputs.path, thread.xy);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void intersect(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    RayQueryTracer tracer = { scene };
+    RayQueryTracer tracer = { inputs.scene };
     intersectStage(
-        frame.camera,
+        inputs.frame.camera,
         tracer,
-        scene,
-        frame,
-        lights,
-        settings,
-        path,
-        settings.threadIndex(group.xy, thread));
+        inputs.scene,
+        inputs.frame,
+        inputs.lights,
+        inputs.settings,
+        outputs.path,
+        inputs.settings.threadIndex(group.xy, thread));
 }
 
 [shader("compute")]
@@ -99,28 +94,28 @@ void intersect(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 void shade(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
     shadeStage(
-        scene,
-        frame,
-        lights,
-        albedo,
-        settings,
-        path,
-        settings.threadIndex(group.xy, thread));
+        inputs.scene,
+        inputs.frame,
+        inputs.lights,
+        inputs.albedo,
+        inputs.settings,
+        outputs.path,
+        inputs.settings.threadIndex(group.xy, thread));
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shadow(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    RayQueryTracer tracer = { scene };
-    shadowStage(tracer, path, settings.threadIndex(group.xy, thread));
+    RayQueryTracer tracer = { inputs.scene };
+    shadowStage(tracer, outputs.path, inputs.settings.threadIndex(group.xy, thread));
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void accumulate(uint3 thread : SV_DispatchThreadID)
 {
-    accumulateStage(frame, path, film, thread.xy);
+    accumulateStage(inputs.frame, outputs.path, outputs.film, thread.xy);
 }
 "#;
 
@@ -272,12 +267,12 @@ impl PathTracer {
             }
         }
         if stage != Stage::Accumulate {
-            call.set("settings.sample", pass.sample)
-                .set("settings.seed", accumulation.sampling.seed)
-                .set("settings.depth", step.depth)
-                .set("settings.queue", u32::from(step.queue == 1))
-                .set("settings.techniques", self.techniques.mask())
-                .set("settings.groupsAcross", across);
+            call.set("inputs.settings.sample", pass.sample)
+                .set("inputs.settings.seed", accumulation.sampling.seed)
+                .set("inputs.settings.depth", step.depth)
+                .set("inputs.settings.queue", u32::from(step.queue == 1))
+                .set("inputs.settings.techniques", self.techniques.mask())
+                .set("inputs.settings.groupsAcross", across);
         }
         let groups = match stage {
             Stage::Reset => [1, 1, 1],
@@ -288,20 +283,23 @@ impl PathTracer {
     }
 
     fn bind<'a>(&'a self, call: &mut Call<'a>, step: Step) {
-        call.bind("path.origin", &self.origin)
-            .bind("path.direction", &self.direction)
-            .bind("path.hit", &self.hit)
-            .bind("path.throughput", &self.throughput)
-            .bind("path.ratio", &self.ratio)
-            .bind("path.lightRatio", &self.light_ratio)
-            .bind("path.radiance", &self.radiance)
-            .bind("path.shadowOrigin", &self.shadow_origin)
-            .bind("path.shadowDirection", &self.shadow_direction)
-            .bind("path.shadowLight", &self.shadow_light)
-            .bind("path.pathQueue", &self.path_queues[step.queue])
-            .bind("path.nextPathQueue", &self.path_queues[1 - step.queue])
-            .bind("path.shadowQueue", &self.shadow_queue)
-            .bind("path.counters", &self.counters);
+        call.bind("outputs.path.origin", &self.origin)
+            .bind("outputs.path.direction", &self.direction)
+            .bind("outputs.path.hit", &self.hit)
+            .bind("outputs.path.throughput", &self.throughput)
+            .bind("outputs.path.ratio", &self.ratio)
+            .bind("outputs.path.lightRatio", &self.light_ratio)
+            .bind("outputs.path.radiance", &self.radiance)
+            .bind("outputs.path.shadowOrigin", &self.shadow_origin)
+            .bind("outputs.path.shadowDirection", &self.shadow_direction)
+            .bind("outputs.path.shadowLight", &self.shadow_light)
+            .bind("outputs.path.pathQueue", &self.path_queues[step.queue])
+            .bind(
+                "outputs.path.nextPathQueue",
+                &self.path_queues[1 - step.queue],
+            )
+            .bind("outputs.path.shadowQueue", &self.shadow_queue)
+            .bind("outputs.path.counters", &self.counters);
     }
 }
 

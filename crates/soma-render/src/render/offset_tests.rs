@@ -31,14 +31,19 @@ import soma.random;
 import soma.scene;
 import soma.tracer;
 
-struct ProbeData
+struct ProbeInputs
+{
+    ConstantBuffer<SceneData> scene;
+    ConstantBuffer<Frame> frame;
+}
+
+struct ProbeOutputs
 {
     RWStructuredBuffer<uint4> counts;
 }
 
-ParameterBlock<SceneData> scene;
-ParameterBlock<Frame> frame;
-ParameterBlock<ProbeData> probe;
+ParameterBlock<ProbeInputs> inputs;
+ParameterBlock<ProbeOutputs> outputs;
 
 float3 directionBeside(float3 normal, float3 edge, float4 random)
 {
@@ -57,38 +62,38 @@ float3 directionBeside(float3 normal, float3 edge, float4 random)
 void leave(uint3 thread : SV_DispatchThreadID)
 {
     uint2 pixel = thread.xy;
-    if (!frame.contains(pixel))
+    if (!inputs.frame.contains(pixel))
         return;
-    uint index = frame.indexInRegion(pixel);
+    uint index = inputs.frame.indexInRegion(pixel);
     uint4 counts = uint4(0);
     float largestOffset = 0.0;
     for (uint sample = 0; sample < 64; sample++)
     {
         float4 film = randomNumbers(index, sample, RandomDimension.Camera, 0);
-        Ray cameraRay = cameraRay(frame.camera, float2(pixel) + film.xy);
-        Hit hit = closestHit(scene, cameraRay);
+        Ray cameraRay = cameraRay(inputs.frame.camera, float2(pixel) + film.xy);
+        Hit hit = closestHit(inputs.scene, cameraRay);
         if (!hit.isFound)
             continue;
-        SurfacePoint point = surfacePoint(scene, hit, cameraRay.direction);
-        float3 edge = unitVector(triangleCorners(scene, hit).edges[0]);
+        SurfacePoint point = surfacePoint(inputs.scene, hit, cameraRay.direction);
+        float3 edge = unitVector(triangleCorners(inputs.scene, hit).edges[0]);
         for (uint side = 0; side < 2; side++)
         {
             float3 normal = side == 0 ? point.geometricNormal : -point.geometricNormal;
             Ray ray;
-            ray.origin = leaveSurface(scene, hit, point, side == 0);
+            ray.origin = leaveSurface(inputs.scene, hit, point, side == 0);
             ray.direction =
                 directionBeside(normal, edge, randomNumbers(index, sample, RandomDimension.Direction, side));
             ray.nearest = 0.0;
             ray.farthest = 1.0e30;
             counts.x += 1;
-            counts.y += closestHit(scene, ray).isFound ? 1 : 0;
-            counts.z += isOccludedAfterLeaving(scene, ray) ? 1 : 0;
-            counts.z += closestHitAfterLeaving(scene, ray).isFound ? 1 : 0;
+            counts.y += closestHit(inputs.scene, ray).isFound ? 1 : 0;
+            counts.z += isOccludedAfterLeaving(inputs.scene, ray) ? 1 : 0;
+            counts.z += closestHitAfterLeaving(inputs.scene, ray).isFound ? 1 : 0;
             largestOffset = max(largestOffset, length(ray.origin - point.position));
         }
     }
     counts.w = asuint(largestOffset);
-    probe.counts[index] = counts;
+    outputs.counts[index] = counts;
 }
 
 Hit besideAnEdge(SceneData scene, Hit hit, float distance, float2 random)
@@ -111,38 +116,38 @@ Hit besideAnEdge(SceneData scene, Hit hit, float distance, float2 random)
 void leaveWall(uint3 thread : SV_DispatchThreadID)
 {
     uint2 pixel = thread.xy;
-    if (!frame.contains(pixel))
+    if (!inputs.frame.contains(pixel))
         return;
-    uint index = frame.indexInRegion(pixel);
+    uint index = inputs.frame.indexInRegion(pixel);
     uint4 counts = uint4(0);
     for (uint sample = 0; sample < 64; sample++)
     {
         float4 film = randomNumbers(index, sample, RandomDimension.Camera, 0);
-        Ray cameraRay = cameraRay(frame.camera, float2(pixel) + film.xy);
-        Hit wall = closestHit(scene, cameraRay);
+        Ray cameraRay = cameraRay(inputs.frame.camera, float2(pixel) + film.xy);
+        Hit wall = closestHit(inputs.scene, cameraRay);
         if (!wall.isFound)
             continue;
-        SurfacePoint point = surfacePoint(scene, wall, cameraRay.direction);
-        float offset = length(leaveSurface(scene, wall, point, true) - point.position);
+        SurfacePoint point = surfacePoint(inputs.scene, wall, cameraRay.direction);
+        float offset = length(leaveSurface(inputs.scene, wall, point, true) - point.position);
         for (uint distance = 0; distance < 3; distance++)
         {
-            Hit start = besideAnEdge(scene, wall, 2.0 * float(distance) * offset, film.zw);
-            point = surfacePoint(scene, start, cameraRay.direction);
-            float3 edge = unitVector(triangleCorners(scene, start).edges[0]);
+            Hit start = besideAnEdge(inputs.scene, wall, 2.0 * float(distance) * offset, film.zw);
+            point = surfacePoint(inputs.scene, start, cameraRay.direction);
+            float3 edge = unitVector(triangleCorners(inputs.scene, start).edges[0]);
             float4 random = randomNumbers(index, sample, RandomDimension.Direction, distance);
             Ray ray;
-            ray.origin = leaveSurface(scene, start, point, point.isFront);
+            ray.origin = leaveSurface(inputs.scene, start, point, point.isFront);
             ray.direction = directionBeside(
                 point.isFront ? point.geometricNormal : -point.geometricNormal, edge, random);
             ray.nearest = 0.0;
             ray.farthest = 1.0e30;
-            Hit hit = closestHitAfterLeaving(scene, ray);
+            Hit hit = closestHitAfterLeaving(inputs.scene, ray);
             bool isOtherWall = hit.isFound && hit.triangle / 2 != wall.triangle / 2;
             counts[distance] += isOtherWall ? 0 : 1;
         }
         counts.w += 1;
     }
-    probe.counts[index] = counts;
+    outputs.counts[index] = counts;
 }
 "#,
         color: None,
@@ -183,7 +188,7 @@ void leaveWall(uint3 thread : SV_DispatchThreadID)
         let module = context.load_kernel(&PROBE, None).unwrap();
         let mut call = module.kernel(entry_point).unwrap().call();
         render.pass(0, &|| false).bind_scene(&mut call);
-        call.bind("probe.counts", &counts)
+        call.bind("outputs.counts", &counts)
             .dispatch([width, height, 1])
             .unwrap();
         counts.read().unwrap()

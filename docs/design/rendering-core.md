@@ -154,20 +154,19 @@ import "/tmp/nodes/stripes.slang";
 export struct SceneTexture : ITexture = Stripes;
 export struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 
-ParameterBlock<SceneData> scene;
-ParameterBlock<PathSettings> settings;
-ParameterBlock<PathData> path;
+ParameterBlock<PathInputs> inputs;
+ParameterBlock<PathOutputs> outputs;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void shadow(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    RayQueryTracer tracer = { scene };
-    shadowStage(tracer, path, settings.threadIndex(group.xy, thread));
+    RayQueryTracer tracer = { inputs.scene };
+    shadowStage(tracer, outputs.path, inputs.settings.threadIndex(group.xy, thread));
 }
 ```
 
-An entry point has no `uniform` parameters, so such values go into a `ParameterBlock`. When the only other parameters of the wrapper are parameter blocks, slang-rhi on Vulkan binds these blocks to the wrong descriptor sets, so the shader writes nothing or crashes the process [SLANG-12349].
+An entry point has no `uniform` parameters, so such values go into a constant buffer in a `ParameterBlock`. When the only other parameters of the wrapper are parameter blocks, slang-rhi on Vulkan binds these blocks to the wrong descriptor sets, so the shader writes nothing or crashes the process [SLANG-12349].
 
 One function in `gpu::kernel` writes the lines that choose the node, so that little else has to change if link sessions of slang-rust replace the generated wrapper. That needs a release that has them (`DEC-20`).
 
@@ -179,16 +178,18 @@ The wrapper of this kernel always exports `SceneBsdf`, because otherwise an expo
 
 With this link-time form, the kernel code names one type, while generic entry points would pass type parameters through every function. If the form fails for a type, the wrapper can call a generic function instead, and no other file changes.
 
-A `ParameterBlock` of the wrapper can have a type that an imported module declares. That type can hold an acceleration structure, as `SceneData` does.
+Each kernel has two blocks. `inputs` holds what the kernel only reads, and `outputs` holds the buffers that it writes, with the values that belong to them. The file of the kernel declares their types, such as `PathInputs` and `PathOutputs`. Each field is the constant buffer of one structure, such as `ConstantBuffer<SceneData> scene`.
 
-Each block takes one descriptor set. The path tracing kernel has seven blocks, and slang-rhi can add one set for bindless resources, while Vulkan guarantees only four bound sets. The renderer does not check the limit of the device, so a device with too few sets gives no error that names the cause.
+Each block takes one descriptor set, and so would a `ParameterBlock` inside a block, but a `ConstantBuffer` inside a block takes none. slang-rhi can add one set for bindless resources, so a kernel needs at most three of the four bound sets that Vulkan guarantees.
+
+`slango` requires that a call sets every value of each constant buffer that its entry point uses. Structures without resources, such as `PathSettings`, therefore have constant buffers of their own, so that each stage sets only the values that it needs.
 
 These limits of Slang and of `slango` 1.0.0 shape the wrapper:
 
 - The wrapper itself has to declare the entry points.
 - The wrapper imports the files of the renderer by absolute path, and the kernel before the node file, because of the order in which Slang resolves an import.
 - An import without `__exported` does not pass on the names that the imported file itself imports, so the wrapper imports `color.slang` when it names `IColor`, and `texture.slang` when it names `ITexture`.
-- A resource has to be in a `ParameterBlock` or be a parameter of its own, because a plain structure cannot hold one.
+- A resource, such as a buffer or an acceleration structure, has to be a parameter of its own or a field of a `ParameterBlock` or a `ConstantBuffer`, because `slango` refuses one in a plain structure, even inside a block.
 - A structure used in a `ParameterBlock` does not inherit from anything, because that crashes the process.
 - A module compiles all its compute pipelines when it loads, so each kernel has a wrapper of its own, and a context loads a kernel only for a render that uses it.
 
@@ -224,7 +225,7 @@ The comparison in step 5 misses a change after the first list that is undone bef
 
 COR-9. Kernels read and write storage buffers of the element types `f32`, `u32`, `[f32; 4]`, and `[u32; 4]`, with one buffer for each quantity. `slango` checks these types at dispatch and needs no generated Rust structures for them. A record of several values occupies consecutive elements, and `scene.slang` holds the only code that decodes it.
 
-`Buffer::write` replaces a whole buffer, so a value that changes for each dispatch is a field of a `ParameterBlock` set with `Call::set`.
+`Buffer::write` replaces a whole buffer, so a value that changes for each dispatch goes into a constant buffer (COR-7) and is set with `Call::set`.
 
 ### 4.4. Submission and Waiting
 
@@ -265,7 +266,7 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
 | `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 10 elements, and the last four hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
 
-Only the path tracer binds the lights and the tables of COR-74, so each of the two has a block of its own. `LightTable` holds the number of lights and these buffers:
+Only the path tracer binds the lights and the tables of COR-74, so each of the two has a constant buffer of its own in `inputs` (COR-7). `LightTable` holds the number of lights and these buffers:
 
 | Buffer | Element | Contents |
 | --- | --- | --- |
@@ -774,7 +775,7 @@ COR-40. `PathData` holds these buffers. The buffers of the colour type, written 
 | `moments` | `[f32; 4]` | The number of samples, the number of invalid samples, and $Q$ of COR-56 with its compensation |
 | `invalidSamples` | `u32` | The number of invalid samples of the whole render, in one element |
 
-Without `moments`, the two blocks take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. `moments` adds 16 bytes when the image has a diagnostic (COR-56), and has only one element otherwise. Each channel of COR-23 adds 16 bytes.
+Without `moments`, the buffers of the two structures take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. `moments` adds 16 bytes when the image has a diagnostic (COR-56), and has only one element otherwise. Each channel of COR-23 adds 16 bytes.
 
 A large film can therefore exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
 
@@ -1242,9 +1243,9 @@ The file name needs the extension `.slang`, because Slang adds it to any other n
 
 In the path tracer, the export of the wrapper was observed to win over an export of `SceneBsdf`, `SceneColor`, or `SceneTexture` in a node file.
 
-The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, such as `scene`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
+The type name must also differ from every type of Slang and of the modules that a kernel loads, and from the shader parameters of the kernel, `inputs` and `outputs`. Otherwise a type named `Checker` in the node file would be ambiguous, or the kernel would use the built-in one without a message. COR-61 checks this, because the check needs the compiler.
 
-Apart from the helpers that COR-7 names, no other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. One such name is `SpecularAlbedo`, the type of a block in the wrapper of the path tracing kernel. In a file without any visibility modifier, every declaration is public.
+Apart from the helpers that COR-7 names, no other public type or function of the node file may have the name of a type or function of the renderer, because Slang can then report an ambiguous name. One such name is `PathInputs`, the type of a block in the wrapper of the path tracing kernel. In a file without any visibility modifier, every declaration is public.
 
 COR-61. `NodeLibrary::check` compiles with `slang-compiler`, on the CPU, so that an error names the user's file and not the wrapper. It always checks the debug kernel, because an image of the path tracer can have channels that the debug kernel fills (COR-22). It also checks the path tracing kernel when `kernel` selects it.
 
@@ -1476,7 +1477,7 @@ These layers run in CI, without a GPU:
 | Materials, lights, and size factors | The formulas of UsdLux and the tables of COR-43 | A wrong default, unit, or mapping, and an input that has an effect and is ignored silently |
 | Dome image | Small images made in the test | Wrong limits, pixels, or cumulative sums |
 | Node files | Snapshots of the messages | An error that names the wrapper instead of the user's file |
-| Compiling every kernel | Slang, for both colour builds | A kernel that compiles with one colour type only |
+| Compiling every kernel | Slang, for both colour builds, and the number of descriptor sets that Vulkan guarantees | A kernel that compiles with one colour type only, or that needs too many sets (COR-7) |
 | Image files | Reading back what was written | Wrong channel names, types, or bits |
 | Command-line tool | Snapshots of the output and the exit status | Changed messages and codes |
 
@@ -1562,7 +1563,7 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 
 Each CI job caches the compiled Slang, because the native build is slow. The cache has to hold the file `CACHEDIR.TAG` beside the folder `slang-src`, because the build ignores the folder without that file. `.github/workflows/ci.yml` defines the rest of the caching.
 
-A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically. The driver also has to allow the descriptor sets of COR-7.
+A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
 
 COR-60 rejects a backslash in the path of a node file, so an absolute Windows path does not work. On Windows, `slango` uses Direct3D 12, whose settings differ from those of the check in COR-61. The renderer does not show the warnings of Slang about a node file that compiles.
 
