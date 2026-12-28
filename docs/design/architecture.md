@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-27 |
+| Date | 2026-12-28 |
 | Applies to | The goals, scope, component boundaries, decisions, and risks of Soma Render |
 
 ## 1. Scope
@@ -216,7 +216,7 @@ To save time, the path queue has to leave out the finished pixels, and the shade
 
 The design chooses the number of pilot samples, the error measure, the default target, the filter, and the weight. It also says what happens when the settings allow fewer samples than the pilot round takes, and it settles these interactions:
 
-- Channel `variance`: The noise estimate needs the four sequences of COR-80, which `DEC-29` allows only with this channel, so the owner has to approve an exception. The four sequences add noise to an image that contains their samples, and a discarded pilot round is not part of the image. The channel itself has to describe the final image, including a pilot round that is mixed in.
+- Channel `variance`: The noise estimate needs the four sequences of COR-80, which `DEC-37` allows in the pilot round even without this channel. The four sequences add noise to an image that contains their samples, and a discarded pilot round is not part of the image. The channel itself has to describe the final image, including a pilot round that is mixed in.
 - Denoising: The denoiser (PRP-31) gets an image whose noise varies less between pixels.
 - Regions: The smoothing reads neighbours, which a region render lacks at its edge, so a pixel there could differ from the same pixel in the whole image (COR-42). A pilot round that covers a margin around the region would prevent this.
 - Reproducible images: The number of samples depends only on the pilot round and the settings, never on timing. A rounding difference between two GPUs or drivers can still change it, which affects comparisons with golden images.
@@ -263,7 +263,7 @@ PRP-36. The path tracer stays the default kernel for final images. The EXR file 
 
 ### 5.5. Colour
 
-`DEC-7` puts the choice between spectral and RGB at compile time. COR-26 proposes to read this as the time when Slang compiles a kernel, so that one binary offers both colour builds. Section 2 of `docs/design/rendering-core.md` defines that term.
+`DEC-7` and `DEC-36` govern the choice between the spectral and the RGB colour build. Section 2 of `docs/design/rendering-core.md` defines the term colour build. The spectral build is the more accurate one and the noisier one.
 
 PRP-16. The spectral build uses hero wavelength sampling, in which each path carries a few wavelengths chosen together. The path draws them at random from a continuous range (COR-28), so the renderer has no fixed set of wavelengths. The tests run on both builds, because a change tested on one can break the other.
 
@@ -417,7 +417,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, and `DEC-27` to `DEC-35` on 2026-12-27.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, `DEC-27` to `DEC-35` on 2026-12-27, and `DEC-36` and `DEC-37` on 2026-12-28.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -425,7 +425,7 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-4`, contributions: no outside code is accepted yet, because dual licensing needs the right to relicense every contribution. Issues and ideas are welcome.
 - `DEC-5`, gaps in slang-rust: they are filled as Soma Render needs them, in slang-rust first.
 - `DEC-6`, C++ libraries: further C++ libraries are allowed in the core when they save significant work. The Slang compiler and slang-rhi under slang-rust are already C++.
-- `DEC-7`, colour: spectral or RGB, chosen at compile time through Slang interfaces that abstract the colour type.
+- `DEC-7`, colour: spectral or RGB, chosen at compile time (`DEC-36`) through Slang interfaces that abstract the colour type.
 - `DEC-8`, neural models: imported first, with support for ONNX, and trained in the renderer later.
 - `DEC-9`, debug kernel: an early milestone includes a simpler renderer without light transport that shows scene data, like the Info Channels kernel of Octane [OCTANE-INFO], plus something like the Workbench view of Blender. The structure of the Octane documentation is a model for how Soma Render is organized.
 - `DEC-10`, Blender: integration comes in a later release and is as deep as possible, so early designs take it into account. Its route is open (`OPQ-5`).
@@ -447,13 +447,15 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-26`, denoising: denoisers, including neural ones, are exchangeable behind one interface. A denoiser takes the finished image and guide images of the base colour, the normals, the depth, and the noise level, and returns a denoised image. The interface leaves room for neighbouring frames from the start, because denoising each frame alone can make an animation flicker (`DEC-18`). Denoising is off by default, the original image always stays in the EXR file, and data channels are never denoised (PRP-10). Open Image Denoise of Intel is the likely first denoiser, once its licence is checked against `DEC-21`. Sample sequences with less noise come before any denoiser, soon after the first path-traced image.
 - `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M4` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M4` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
 - `DEC-28`, neural and biased features: neural importance sampling, neural denoising (`DEC-26`), and a neural radiance cache are wanted, and so is a faster, biased path tracing integrator for previews in the viewport. Their milestones are not decided.
-- `DEC-29`, noise estimate: when the image has the channel `variance`, and only then, each pixel divides its samples among four sequences. The image then has slightly more noise and differs from the one without the channel. In return, the estimate is right on average, which the usual formula for one sequence is not (COR-80).
+- `DEC-29`, noise estimate: when the image has the channel `variance`, each pixel divides its samples among four sequences. Without the channel, only the pilot round of `DEC-37` may do so. An image with the channel has slightly more noise and differs from the one without it. In return, the estimate is right on average, which the usual formula for one sequence is not (COR-80).
 - `DEC-30`, camera lenses: camera lens modelling is on the roadmap, for example different focal lengths and types of lens. Depth of field is part of `M2`. Users may write their own cameras in Slang, once the built-in ones have proven the interface.
 - `DEC-31`, dispersion: chromatic dispersion is a feature of the spectral build only.
 - `DEC-32`, thin materials: thin-walled glass, such as window panes, and thin films come after the first version of glass.
 - `DEC-33`, media in glass: patterns inside glass are part of `M4`. Gradients that bend light come later.
 - `DEC-34`, adaptive sampling: it is part of `M5`, to improve performance, with more samples for the noisier parts of an image. The methods that decide how many samples each pixel gets are ideally exchangeable, for example uniform, standard adaptive, and neural adaptive sampling. The first adaptive version has no neural network. Its pilot round measures the noise, and an independent main round then spends its samples where they are needed. After that, a small network that improves only the noise estimate of the pilot round is an optional experiment. It stays only if it clearly beats simple smoothing on scenes that it has not seen. Neural Russian roulette and splitting is planned as a separate feature.
 - `DEC-35`, exchangeable methods: existing features are reworked for exchangeable methods, and an interface is built together with its second method. Section 6 of `docs/design/roadmap.md` lists the approved features, their milestones, and the features that stay as they are.
+- `DEC-36`, choice of colour: the compile time in `DEC-7` is the time when Slang compiles the shaders, so one `soma` program offers both the spectral and the RGB build, and the caller chooses. Spectral is the default.
+- `DEC-37`, pilot round: the pilot round of adaptive sampling (`DEC-34`) may use the four sequences of `DEC-29` when the image does not have the channel `variance`.
 
 ## 11. Risks
 

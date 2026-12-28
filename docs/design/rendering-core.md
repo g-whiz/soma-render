@@ -525,9 +525,7 @@ COR-25. The renderer translates materials only for a channel, view, or kernel th
 
 ### 8.1. Compile-Time Choice
 
-COR-26. The colour type is fixed when Slang compiles a kernel, which is when the tool loads it. One binary of `soma` offers both colour builds, and the caller picks one with `ColorMode`. Its default is `Spectral` until the owner answers `COQ-3`. No GPU code branches on the choice.
-
-`DEC-7` says that the choice is made at compile time. This design reads that as the compile time of Slang, with one binary, and the owner has not confirmed this reading (`COQ-6`).
+COR-26. The colour type is fixed when Slang compiles a kernel, which happens when the tool loads it (`DEC-36`). The caller picks the colour build with `ColorMode`, whose default `DEC-36` sets. No GPU code branches on the choice.
 
 A pair of Cargo features would exclude each other, which DEP-1 of `docs/rust-coding-standards.md` forbids. One binary also lets one test run compare the two builds.
 
@@ -1451,7 +1449,7 @@ These options apply to `check` and `render`:
 | `--node NAME=FILE:TYPE` | None | Replace a built-in node (COR-59). The name ends at the first `=`, and the type starts after the last `:` |
 | `--default-material` | Off | Replace every material with the default one |
 | `--kernel path\|debug` | `path` | The kernel |
-| `--color rgb\|spectral` | `spectral` (COR-26) | The colour build of the path tracer |
+| `--color rgb\|spectral` | `spectral` (`DEC-36`) | The colour build of the path tracer |
 | `--wavelengths N` | 4 | Wavelengths of a path in the spectral build |
 
 These options apply to `render` only:
@@ -1627,9 +1625,7 @@ The images do not reveal a change without an effect in this scene, such as a sha
 
 | Label | Question | Needed by |
 | --- | --- | --- |
-| `COQ-3` | Is `spectral` the right default of `--color`? It is the more accurate build and the noisier one | The option `--color` |
 | `COQ-4` | Can the CPU device of `slango`, its feature `cpu`, run the statistical tests in CI? | Nothing waits for it |
-| `COQ-6` | Does "compile time" in `DEC-7` mean the compile time of Slang, with one binary for both colour builds (COR-26)? | The two colour builds |
 | `COQ-8` | Which spacing of the index axis keeps the albedo table within the tolerance of COR-69 outside the index range of COR-74? | Nothing in `M1` waits for it |
 | `COQ-11` | Which term does the triangle test need in COR-55 for a driver that computes the edge functions in single precision? A narrow triangle can need more than $8u$ there. | GPU tests on a newer version of lavapipe |
 
