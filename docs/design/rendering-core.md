@@ -1649,11 +1649,9 @@ The directory of COR-6 is readable and writable only by the user. Another user c
 
 ## 18. Operational Considerations
 
-`slango` builds Slang from source on the first build in a target directory. That needs `git`, CMake 3.22 or newer, Ninja, a C++20 compiler, Python 3, libclang, and network access. No option selects a prebuilt library, and `cargo check` and Clippy need the native build too.
+`slango` builds Slang from source on the first build in a target directory and links it statically, so the binary runs without a Slang library. The section Requirements of `README.md` lists what the build and the binary need. No option selects a prebuilt library, and `cargo check` and Clippy need the native build too.
 
 Each CI job caches the compiled Slang, because the native build is slow. The cache has to hold the file `CACHEDIR.TAG` beside the folder `slang-src`, because the build ignores the folder without that file. `.github/workflows/ci.yml` defines the rest of the caching.
-
-A user who builds the tool needs the same tools. A person who only runs the binary needs Linux with glibc, `libvulkan.so.1`, and a Vulkan driver with ray queries, because Slang is linked statically.
 
 COR-60 rejects a backslash in the path of a node file, so an absolute Windows path does not work. On Windows, `slango` uses Direct3D 12, whose settings differ from those of the check in COR-61. The renderer does not show the warnings of Slang about a node file that compiles.
 

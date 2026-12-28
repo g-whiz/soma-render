@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-25 |
+| Date | 2026-12-28 |
 | Applies to | Every Markdown document and all API documentation in this repository |
 
 ## 1. Scope
@@ -12,7 +12,7 @@ This guide defines how the Markdown documents and the rustdoc API documentation 
 
 Coding agents are the main readers of the Markdown documents, and they implement what a document says. An agent resolves a gap or an ambiguity by guessing, and the guess becomes code, so a document has to be unambiguous and consistent. An agent also pays for every line that it reads, so a document has to be short.
 
-This guide also covers kinds of document that a repository may not have yet, such as a README. The rules for a kind of document apply from the change that adds the first one.
+This guide also covers kinds of document that a repository may not have yet, such as a crate README. The rules for a kind of document apply from the change that adds the first one.
 
 ## 2. Requirements Language
 

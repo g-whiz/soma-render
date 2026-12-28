@@ -25,7 +25,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
    A continuous integration (CI) workflow MUST verify the SHA-256 checksum of every file that its own steps download, when upstream publishes one, and MUST stop before it uses a file whose checksum differs, because a tampered file runs with the permissions of the job. A workflow pins every action to a full commit SHA and grants its token read access only.
 8. **Every action is a `just` recipe.** Every command, build step, and check is a recipe with a help comment in the root `justfile`, which is one flat file with `[group]` attributes and no `just` modules. The agent invokes no script under `scripts/` directly when a recipe wraps it. Every shell script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and all shell is `shellcheck`-clean.
 9. **No attribution.** No commit, pull request, issue, or file contains a generated-by line, a `Co-Authored-By` trailer, or a link to an agent session.
-10. **No extra documentation.** The agent writes no document beyond `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`. The agent writes a README only when the owner asks for one.
+10. **No extra documentation.** The agent writes no document beyond `README.md`, `AGENTS.md`, `CLAUDE.md`, and the `docs/` tree. A design document goes in `docs/design/` and a research document in `docs/research/`. The agent adds another README only when the owner asks for one.
 11. **Work in a worktree.** Files change only in a git worktree under `.worktrees/`, never in the main checkout. Branches are named `feature/<short-description>`, lowercase and hyphenated. The agent commits and pushes its branch without asking, opens no pull request, and never force-pushes.
 
     The agent MUST run `just merge` only after the CI run for the last commit of the branch concluded `success` with every job succeeded, because a merge without that result can put a failing commit on `main`. The agent also waits until the GPU tests pass as `DEC-22` of `docs/design/architecture.md` requires. `just merge` pushes `main`, and the agent MAY push `main` itself when that push did not happen.
@@ -43,7 +43,7 @@ As of 2026-12-27, the workspace holds three unpublished crates. The library `som
 
 The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1` and for glass, the golden images, the Octane inventory, and the research on adaptive sampling exist. The owner declared `M1` finished on 2026-12-27.
 
-These do not exist: a README, a MaterialX reader, and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
+These do not exist: a MaterialX reader and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
 A change that alters what exists updates this section in the same short form, with no inventory of tests or files. Progress goes only here, never into a design document.
 
@@ -51,6 +51,7 @@ A change that alters what exists updates this section in the same short form, wi
 
 | Path | Contents |
 | --- | --- |
+| `assets/renders/` | The picture at the top of `README.md` |
 | `crates/` | One directory for each crate of the workspace |
 | `crates/soma-render/slang/soma/` | The Slang sources that the library embeds |
 | `crates/soma-render-cli/tests/data/golden/` | The scene of the golden images, its sky image, and the images that `just update-golden-images` writes |
@@ -61,11 +62,12 @@ A change that alters what exists updates this section in the same short form, wi
 | `docs/design/scene-and-usd.md` | The design of the scene model and the USD reader |
 | `docs/design/rendering-core.md` | The design of the kernels, colour, user nodes, image output, and the command-line tool |
 | `docs/design/transmission.md` | The design of glass: refraction, dispersion, and absorption |
+| `docs/images/` | The image under the render command of `README.md`, which `just update-readme-image` writes |
 | `docs/research/adaptive-sampling.md` | Adaptive sampling in production renderers, its bias, and neural methods |
 | `docs/research/octane-inventory.md` | The features of Octane and their proposed treatment |
 | `docs/writing-documentation.md` | The writing guide, for documents and API documentation |
 | `docs/avoiding-claudelish.md` | The habits of machine-written prose to avoid |
-| `docs/writing-readmes.md` | The rules for a README, once the project has one |
+| `docs/writing-readmes.md` | The rules for the root README and the README of each crate |
 | `docs/rust-coding-standards.md` | The coding standard |
 | `docs/rust-references.md` | The external sources behind the coding standard |
 | `scripts/` | The custom checkers and the scripts that recipes run |
@@ -78,7 +80,7 @@ Each crate with integration tests has one test binary, `tests/<suite>/main.rs` (
 ## Technology Decisions
 
 - The crates build on stable Rust only, in edition 2024 with Cargo resolver 3.
-- The minimum supported Rust version (MSRV) is 1.99, which `rust-version` in the root `Cargo.toml` declares.
+- `rust-version` in the root `Cargo.toml` declares the minimum supported Rust version (MSRV), and the section Requirements of `README.md` states it.
 - Section 10 of `docs/design/architecture.md` holds the owner's decisions, among them the licence and the contribution policy. A paragraph of that document labelled `PRP-n`, and a paragraph labelled `COR-n` in `docs/design/rendering-core.md`, `SCN-n` in `docs/design/scene-and-usd.md`, or `TRN-n` in `docs/design/transmission.md`, is a proposal unless it cites a `DEC` label, and the agent MUST NOT present it as decided, because the owner has not approved it.
 - `just` runs every command, and CI runs the same recipes on Linux.
 - CI installs the latest version of each tool, except for the `apt` packages that build Slang, whose versions come from the Ubuntu archive.
@@ -101,7 +103,7 @@ Run `just hooks-install` once in each clone. It installs the git hooks.
 
 Run `just check` before every merge. It needs network access, because `cargo deny` fetches the advisory database. `just fmt` formats Rust and TOML files, and `just --list` shows the narrower recipes. `just check` leaves out `check-features`, `check-msrv`, and `coverage`, which CI runs.
 
-`just test-gpu` runs the GPU tests that Hard Rule 11 requires, and it needs a hardware GPU. Section 18 of `docs/design/rendering-core.md` lists the tools that the first build needs.
+`just test-gpu` runs the GPU tests that Hard Rule 11 requires, and it needs a hardware GPU. The section Requirements of `README.md` lists the tools that the first build needs.
 
 A checker and its fixtures change together. The recipe of its self-test, such as `just check-prose-self-test`, compares the findings on the fixtures with the expected ones.
 

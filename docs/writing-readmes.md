@@ -3,16 +3,14 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-24 |
+| Date | 2026-12-28 |
 | Applies to | The root README, and the README of each crate once a crate has its own |
 
 ## 1. Scope
 
 This guide governs the content, structure, examples, links, and rendering of every README. `docs/writing-documentation.md`, the writing guide, governs their language and punctuation.
 
-The guide applies from the change that adds the first README. Some rules matter only for a published crate, and each of them says that it applies from the first publication of a crate.
-
-A project adapts this guide in the change that adds its root README. That change adds the facts and sections that the project needs to Tables 1 and 2, and it names the crates of each kind in Table 4. The rule identifiers stay as they are.
+Some rules matter only for a published crate, and each of them says that it applies from the first publication of a crate.
 
 In this guide, `<owner>/<repository>` stands for the path of the repository on GitHub.
 
@@ -55,10 +53,12 @@ Table 1. Where each fact lives.
 | Fact | Home | Elsewhere |
 | --- | --- | --- |
 | The status of the project, such as whether anything is published and what can change | Section `Status` of the root README | From the first publication of a crate, the status notice of its crate README (Section 6.3) |
+| What the renderer can do now | Section Project Status of `AGENTS.md` | The main features, in the opening paragraph of the root README |
 | Every command, option, output line, diagnostic, and exit status of a command-line tool | The design document of the tool | Commands and their output as examples in `Getting Started` and `Examples` of the root README, and a link in `Documentation` |
 | Minimum supported Rust version (MSRV) | `Requirements` of the root README, matching `rust-version` in the workspace manifest | None |
-| Supported operating systems | `Requirements` of the root README | From the first publication of a crate, `Requirements` of its crate README states only what differs for it |
-| Licence of the project | `Licence` of the root README, matching the `license` field of the workspace manifest | From the first publication of a crate, `Licence` of its crate README |
+| Supported operating systems, the tools that the build needs, and what the tool needs when it runs | `Requirements` of the root README | The crate-level documentation of `soma-render`, because code cites no project document. From the first publication of a crate, `Requirements` of its crate README states only what differs for it |
+| Licence of the project | `Licence` of the root README, matching the `license` field of the workspace manifest | The decision `DEC-1` in `docs/design/architecture.md`. From the first publication of a crate, `Licence` of its crate README |
+| Whether outside contributions are accepted, and why | The decision `DEC-4` in `docs/design/architecture.md` | One sentence with a link in `Contributing` of the root README |
 | The API, errors, and Cargo features of a library crate | Crate-level and item documentation of the crate | None |
 | How the crates are built and why | Design documents under `docs/design/` | A link in `Documentation` of the root README |
 | The subject matter that the code implements, with its sources | Research documents under `docs/research/` | A link in `Documentation` of the root README |
@@ -94,16 +94,17 @@ Table 2. Sections of the root README.
 | Order | Heading | Presence | Content |
 | --- | --- | --- | --- |
 | 1 | `# <Project Name>` | Required | The title, optionally followed by the badge of Section 8.6 |
-| 2 | None | Required | The opening paragraph of Section 5.2 |
+| 2 | None | Required | The opening paragraph of Section 5.2, optionally followed by the picture that RDM-34 allows |
 | 3 | `## Status` | Required | The status notice of Section 5.3 |
 | 4 | `## Crates` | Required when the workspace has more than one crate | The table of Section 5.4 |
-| 5 | `## Requirements` | Required | The MSRV, what the first build downloads, the supported platforms, and the system libraries that the build needs |
+| 5 | `## Requirements` | Required | The MSRV, what the first build downloads, the supported platforms, the tools and system libraries that the build needs, and what the tool needs when it runs |
 | 6 | `## Getting Started` | Required | The first step of Section 5.5 |
 | 7 | `## Examples` | Optional | Commands in the form that RDM-23 gives, each with the output that RDM-19 allows or the image that RDM-29 requires |
 | 8 | `## Documentation` | Required | Links to the documents that Table 1 names and that exist. From the first publication of a crate, also a link to its hosted API documentation |
-| 9 | `## Licence` | Required | The licence of the project, with a link to its text |
+| 9 | `## Contributing` | Required | Which contributions are accepted, with a link to the decision that Table 1 names |
+| 10 | `## Licence` | Required | The licence of the project, with a link to its text |
 
-A Contributing section is absent while the project has no contribution policy. GitHub builds a table of contents from the headings, so the README has none of its own.
+GitHub builds a table of contents from the headings, so the README has none of its own.
 
 ### 5.2. Opening
 
@@ -114,6 +115,14 @@ This illustration shows the form of the opening. The tool in it does not exist:
 ```markdown
 Example is a command-line tool that converts tabular data between file formats. It reads CSV, JSON, and Parquet files, and it reports each record that the output format cannot hold.
 ```
+
+RDM-34. The root README MAY show one picture directly under the opening paragraph, so that a visitor sees what the renderer can do. The picture MUST meet all of these conditions, because a visitor takes it as proof of that:
+
+- Soma Render rendered it.
+- It is a file under `assets/renders/`, linked by an absolute URL of the form `https://raw.githubusercontent.com/<owner>/<repository>/main/assets/renders/<name>`.
+- It has alternative text as RDM-29 requires, and a caption of one sentence under it that says what it shows.
+
+The picture needs no command and no recipe. When its scene is not in the repository, the README MUST NOT suggest that a reader can render it, because the reader would search for a file that does not exist.
 
 ### 5.3. Status
 
@@ -271,7 +280,7 @@ RDM-29. When a command in `Getting Started` or `Examples` writes an image or sho
 - It is linked by an absolute URL of the form `https://raw.githubusercontent.com/<owner>/<repository>/main/docs/images/<name>.png`.
 - Its alternative text describes what the image shows, in one short sentence.
 
-The README MUST NOT hold an image other than these and the badge of RDM-30, and a crate README holds no image. A change that alters a shown command or its output MUST regenerate the changed images and commit them in the same change. A reader compares the result of the command with the image, so an image that another command wrote reads as a failure.
+The README MUST NOT hold an image other than these, the picture of RDM-34, and the badge of RDM-30, and a crate README holds no image. A change that alters a shown command or its output MUST regenerate the changed images and commit them in the same change. A reader compares the result of the command with the image, so an image that another command wrote reads as a failure.
 
 RDM-30. Only the root README MAY hold a badge, at most one, which is the status of the CI workflow at `https://github.com/<owner>/<repository>/actions/workflows/ci.yml/badge.svg`, directly under the title. A README MUST NOT load a badge from a third-party service, because a third-party image tells another host who reads the page.
 

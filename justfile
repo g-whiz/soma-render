@@ -227,6 +227,14 @@ update-specular-albedo:
 update-golden-images:
     cargo nextest run --package soma-render-cli --test cli --profile gpu --run-ignored only --no-capture -E 'test(=golden::gpu::gpu_write_images)'
 
+# Render the image under the render command of the README again and write it to docs/images, which needs a hardware GPU
+[group('rust')]
+update-readme-image:
+    cargo build --release --package soma-render-cli --target-dir target
+    target/release/soma render crates/soma-render-cli/tests/data/golden/scene.usda --output /tmp/scene.exr --preview /tmp/scene.png --resolution 800x450 --samples 1024
+    mkdir -p docs/images
+    cp /tmp/scene.png docs/images/first-render.png
+
 # Write the expected scenes and the binary forms of the USD test scenes again with C++ OpenUSD, which needs network access and Python 3.13 on x86-64 Linux
 [group('rust')]
 update-usd-scenes:
