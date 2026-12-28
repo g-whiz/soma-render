@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-27 |
+| Date | 2026-12-28 |
 | Applies to | The transmission of OpenPBR in the path tracing kernel: refraction, dispersion, and absorption |
 
 ## 1. Scope
@@ -71,7 +71,7 @@ TRN-3. OpenPBR 1.1.2 gives `transmission_depth` in centimetres unless metadata o
 
 $$d = \frac{0.01 \cdot \mathtt{transmission\_depth}}{\mathtt{metres\_per\_unit}}$$
 
-The renderer computes $d$ in `f64`. A positive depth whose $d$ is 0 or not finite in `f32` is an `InvalidValue` error, because 0 has a meaning of its own.
+The renderer computes $d$ in `f64`. A positive depth whose $d$ is not a normal number in `f32` is an `InvalidValue` error. A GPU can round a subnormal number to 0, and 0 has a meaning of its own.
 
 $d$ is a length in the world. An instance that is scaled up by 2 therefore absorbs more light than the original, as a larger piece of the same glass does.
 
@@ -79,7 +79,7 @@ $d$ is a length in the world. An instance that is scaled up by 2 therefore absor
 
 ### 4.1. Index of Refraction
 
-TRN-4. `specular_weight` changes the index as COR-76 defines, and the changed index $\eta'$ gives both the Fresnel term and the direction of the refracted light. OpenPBR 1.1.2 says the same [OPENPBR112]. The draft of version 1.2 separates the two [OPENPBR-DEV], so one function returns the index for the direction, and a later change touches only that function.
+TRN-4. `specular_weight` changes the index as COR-76 defines, and the changed index $\eta'$ gives both the Fresnel term and the direction of the refracted light. OpenPBR 1.1.2 says the same [OPENPBR112]. The draft of version 1.2 separates the two [OPENPBR-DEV], so the type `Interface` of `glass.slang` computes both from one $\varepsilon$, and a later change starts there.
 
 At the limit $\varepsilon = 1$ of COR-76, $\eta'$ is infinite, and the interface reflects all light from both sides and refracts none.
 
@@ -139,7 +139,7 @@ TRN-7. A direction belongs to the reflection when it lies on the side of $\omega
 
 One function in the path tracer decides this for a BSDF sample and for a light sample. The BSDF knows only the shading normal, and its `evaluate` and `pdf` choose the lobe from the sign of $\mu_i$, which is the same decision for every direction that the function accepts. The two techniques of COR-46 then agree on every direction.
 
-`sample` rejects a reflection with $\mu_i \le 0$ and a refraction with $\mu_i \ge 0$, and returns the density zero (COR-36). Without this check, a reflection that ends below the surface would get the value and the density of a refraction, and the image would be biased.
+`sample` rejects a reflection with $\mu_i \le 0$ and a refraction with $\mu_i \ge 0$, and returns the density zero (COR-36). In a material with glass, it also rejects a sample of the opaque base or the metal with $\mu_i \le 0$. Without these checks, a reflection that ends below the surface would get the value and the density of a refraction, and the image would be biased.
 
 At grazing angles, rounding in `pdf` can give the density 0 for a direction that `sample` drew. Such a sample is a rejected one in the sense of COR-36. The path ends without a division, and `accumulate` does not count the sample as invalid (COR-56), so a small amount of light is lost.
 
@@ -173,9 +173,13 @@ TRN-9 and TRN-10 multiply the value and the density by the share and the probabi
 
 For an index close to 1, the length of $\omega_o + \nu \omega_i$ is close to 0, and rounding decides its direction. The error, relative to the length, is a few times $2^{-24} / \lvert \nu - 1 \rvert$, so above the limit it stays below about $2^{-9}$ of the lobe width $\alpha$ for each rounding.
 
-At the limit, roughness typically turns the refracted light by about $2^{-15}$ radians near normal incidence. Some microfacets turn it further, and at grazing angles the turn is much larger. A smooth interface leaves out this turn, and `TRQ-4` asks whether the difference is visible.
+At the limit, roughness typically turns the refracted light by about $2^{-15}$ radians near normal incidence. Some microfacets turn it further, and at grazing angles the turn is much larger. A smooth interface leaves out this turn.
 
-The reflection becomes sharp too, but at such an index it is weak except at grazing angles. At $\eta' = 1$ the light passes straight through, and nothing is reflected.
+The limit does not bound the turn of a reflection, which is about $2 \alpha$ whatever the index is. At a roughness of 0, the reflections of glass are therefore slightly blurred above the limit and perfectly sharp below it.
+
+At an index close to the limit, a reflection is weak except at grazing angles and beyond the critical angle. There, and most of all after several total internal reflections, two indices on either side of the limit give visibly different images. At a roughness of 0 the limit is an index of about 1.03, far below that of real glass or water. `TRQ-4` asks whether to remove this approximation.
+
+At $\eta' = 1$ the light passes straight through, and nothing is reflected.
 
 ### 4.5. Mixture with the Other Lobes
 
@@ -249,7 +253,11 @@ These cases need a rule of their own:
 - At a smooth interface, $f_c$ is 0, because a delta event loses no light.
 - For a large $\eta'$, the shader computes $\sigma_o / (\nu^2 I_i)$ as $\sigma_{\mathrm{out}} / (\eta'^2 I_{\mathrm{in}})$ on the front and as $\sigma_{\mathrm{out}} / I_{\mathrm{in}}$ on the back. No intermediate result then grows with $\eta'^2$ and cancels.
 
-Two tables hold $M_{\mathrm{out}}$ and $M_{\mathrm{in}}$, with the grid, the axes, the generator, and the file format of COR-74. $\varepsilon$ is the axis for the index on both sides. Two small tables hold $I_{\mathrm{out}}$ and $I_{\mathrm{in}}$, computed from the interpolated $M$ as COR-74 does. The entries at an index of 1 are not zero here, so the files keep them. Outside the index range of COR-74, the spacing of these tables is part of `COQ-8`.
+Two tables hold $M_{\mathrm{out}}$ and $M_{\mathrm{in}}$, with the grid, the axes, and the generator of COR-74. $\varepsilon$ is the axis for the index on both sides. Two small tables hold $I_{\mathrm{out}}$ and $I_{\mathrm{in}}$, computed from the interpolated $M$ as COR-74 does. Outside the index range of COR-74, the spacing of these tables is part of `COQ-8`.
+
+For $M$, the generator averages over twice as many azimuths of the microfacet normal as for $E$, because the error from inside is otherwise too large.
+
+The files have the format of COR-74, and there is one for each side. A file leaves out the entries at $\varepsilon = 1$, because a complete table exceeds the largest file that the git hooks accept. The interface only reflects there, so the loader fills these entries with $1 - E$ from the first table of COR-74. The entries at an index of 1 are not zero here, so the files keep them. A third file holds both integrals, with the side as its last axis.
 
 The tables hold $M$ and not $E$, because an `f32` close to 1 cannot hold the small loss of an interface with a small $\alpha$. The first table of COR-74 holds $E$, and it stays as it is beside the new ones. Its rounding changes the diffuse lobe and the compensation of the metal by far less than the tolerance of COR-69, and it affects glass only through the split $J$, which does not change the energy.
 
@@ -267,7 +275,7 @@ The project uses reciprocal lobes for the metal and for the diffuse base, and it
 
 This design therefore proposes the lobe. Its known fault is the haze behind rough glass with an index close to 1. There $\sigma_{\mathrm{out}}$ approaches 1, so the lobe transmits nearly all of the lost light and spreads it, while real light would pass almost straight through. The haze grows with the roughness.
 
-The image also jumps where TRN-8 switches to a smooth interface, because the haze ends there. At a roughness of 0 the lost light is too small for either to show. A later version can blend the lobe with a gain at such an index, at the cost of exact reciprocity there.
+The image also jumps where TRN-8 switches to a smooth interface, because the haze ends there. At a roughness of 0 the lost light is too small for the haze to show, and the jump there comes from the reflections (TRN-8). A later version can blend the lobe with a gain at such an index, at the cost of exact reciprocity there.
 
 ## 6. Dispersion
 
@@ -287,7 +295,7 @@ TRN-13. The wavelengths are combined by COR-29 and COR-31, and glass adds no mec
 
 At a refraction through a rough interface, `sample` refracts with the index of the hero wavelength. `evaluate` and `pdf` then compute the microfacet of TRN-6 for each wavelength from the same two directions. All wavelengths survive, and `isDispersive` is not set. A wavelength that cannot refract into this direction has the value and the density 0.
 
-At a smooth refraction, only the hero wavelength has a density for the direction. `isDispersive` is set when the index differs between the wavelengths.
+At a smooth refraction, only the hero wavelength has a density for the direction. `isDispersive` is set when the $\varepsilon_j$ differ. It is not set when they are equal although the material has dispersion, as at an index of 1.
 
 At a reflection, rough or smooth, the microfacet and the direction are the same for every wavelength, but the sampler would have picked the reflection with the probability $P_k$ if $\lambda_k$ were the hero. The densities therefore differ, and no wavelength is lost. For untinted glass with $W = 1$ and $B = 0$, where $P_k = F_k$, a smooth reflection changes the two values of the path to:
 
@@ -299,11 +307,13 @@ The last equation holds when $\beta$ and $r$ were 1 before the event.
 
 A probability from the mean of $F$ over the wavelengths would give the reflection the same contribution. It would also pick a refraction for a hero wavelength beyond the critical angle, where none exists.
 
-TRN-22. When $\alpha$ is small, the densities of two wavelengths for one direction can differ by many orders of magnitude, so $\beta$ and $r$ can become very large along a path through several such interfaces. After each BSDF sample, and after `keepHero`, `shade` therefore divides $\beta$, $r$, and the ratio $s$ of COR-46 by the largest $r_k$. The path ends when that value is 0.
+TRN-22. When $\alpha$ is small, the densities of two wavelengths for one direction can differ by many orders of magnitude, so $\beta$ and $r$ can become very large along a path through several such interfaces. After each BSDF sample on a material with glass, and after `keepHero`, `shade` therefore divides $\beta$, $r$, and the ratio $s$ of COR-46 by the largest $r_k$. The path ends when that value is 0.
+
+No $r_k$ then exceeds 1, and $\beta$ stays within the range of `f32` on long paths. Other materials need no division, because their densities are the same for every wavelength and leave $r$ unchanged.
 
 Every contribution of COR-29 and COR-46 and the survival probability of TRN-18 divide $\beta$ by a sum of terms in $r$ and $s$, so a common factor cancels and the estimate does not change. $s$ has to be divided too, or the MIS weight of the next light would be wrong. $r_0$ is then no longer always 1, and no formula needs it to be.
 
-TRN-14. The RGB build renders glass without dispersion (`DEC-31`), with the index at $\lambda_d$. `Render::new` then returns the warning `IgnoredDispersion` with the number of the materials whose dispersion has no effect. It is a warning and not an error, because a scene that renders in one colour build also renders in the other (COR-43).
+TRN-14. The RGB build renders glass without dispersion (`DEC-31`), with the index at $\lambda_d$. `Render::new` then returns the warning `IgnoredDispersion` with the number of glass materials on visible instances whose `transmission_dispersion_scale` is above 0. The number includes a material whose dispersion the spectral build would not show either, such as one with an index of 1. It is a warning and not an error, because a scene that renders in one colour build also renders in the other (COR-43).
 
 This design leaves out the method of Adobe's BSDF, which draws a random wavelength for each RGB component [OPENPBR-BSDF], because the spectral build is the default and gives the correct colours.
 
@@ -363,6 +373,14 @@ The RGB build applies the formula to each component. The two builds agree at the
 
 TRN-17. A shadow ray stops at glass as at every other surface, so the `shadow` shader does not change. Light sampling at a rough interface also covers the directions on the far side.
 
+The side on which the light lies is known only after the sample. At glass, `shade` therefore samples the light twice with the same random numbers, from the offset origin on each side (TRN-7). A sample counts only when its direction leaves on the side of its origin.
+
+When both samples count, `shade` picks one at random with equal probability and multiplies its light by 2, so each hit still has one shadow ray. The third value of the light set of COR-78 makes this choice. A dome light also uses that value, but its direction does not depend on the origin, so only one of its two samples can count.
+
+This choice relies on `choose` returning the same light for both origins, as the uniform choice of COR-46 does. With a dome light for one origin and another light for the other, both samples could count, and the third value would decide the position in the texel and the side at once. A light sampler that depends on the position has to settle this first.
+
+The direction, the distance, and the density $p_l$ of a light sample all belong to the origin of its shadow ray. A BSDF sample that leaves on that side starts at the same origin, so both techniques of COR-46 compute the same $p_l$, also for a light close to the surface.
+
 Light that reaches a point through glass or by a reflection on it is then found in two ways. A BSDF sample can meet the light, and light sampling at the last interface before the light can find it. The second way needs a rough interface, because `evaluate` returns 0 for the delta events of TRN-8.
 
 This table states what each kind of light gives at an interface of low roughness and at a smooth one:
@@ -407,21 +425,27 @@ A user can model a window as a closed box.
 
 ## 10. Data, Memory, and Cost
 
-TRN-20. The renderer knows from the translated materials whether a visible instance has $W > 0$ and $B < 1$. Only such a scene needs the data of this table. In any other scene, each of these buffers has one element, as `sequenceSums` does (COR-40), and the shaders do not read them:
+TRN-20. One path tracing kernel renders scenes with and without glass. The renderer knows from the translated materials whether a visible instance has $W > 0$ and $B < 1$, and sets `hasGlass` in `PathSettings` to 1 or 0. The shaders read and write the buffer `medium` only when it is 1.
+
+The alternative is a constant at link time that removes the code for glass from a second variant of the kernel. Each such constant would double the variants to compile and check. No clear difference in the time per pass was found for a scene without glass, but the start takes longer, because the code for glass is always compiled. `TRQ-9` asks whether one kernel is worth that.
+
+Only a scene with glass needs the data of this table. In any other scene, each of these buffers has one element, as `sequenceSums` does (COR-40), and the shaders do not read them:
 
 | Buffer | Element | Size |
 | --- | --- | --- |
 | `medium` in `PathData` | `u32` | 4 bytes for each slot |
-| Tables of $M_{\mathrm{out}}$ and $M_{\mathrm{in}}$ in `SpecularAlbedo` | `f32` | 512 KiB each |
-| Tables of $I_{\mathrm{out}}$ and $I_{\mathrm{in}}$ in `SpecularAlbedo` | `f32` | 8 KiB each |
+| `lost` in `SpecularAlbedo`, with $M_{\mathrm{out}}$ and then $M_{\mathrm{in}}$ | `f32` | 1 MiB |
+| `lostIntegral` in `SpecularAlbedo`, with $I_{\mathrm{out}}$ and then $I_{\mathrm{in}}$ | `f32` | 16 KiB |
 
 `generate` sets `medium` to 0, `intersect` reads it, and `shade` reads it and writes it.
 
 The record of a material grows by three elements, which is 48 bytes for each material in every scene. They hold `transmission_color` as RGB and as coefficients, $W$, the $d$ of TRN-3, and the $1 / V$ of TRN-12.
 
-`IColor` gets a function that returns the index of TRN-12 for each wavelength, which is constant for `Rgb`, and access to the single wavelengths, because the BSDF computes a microfacet for each of them. `SurfaceInputs` gets the inputs of TRN-1 and the side of the hit. The other Slang interfaces of COR-36 stay as they are.
+`IColor` has the type `Indices` (COR-26), because the BSDF computes a microfacet for each index of refraction. `refractiveIndices` returns the indices of TRN-12, and `raisedTo` computes the power of TRN-16.
 
-A rough interface with dispersion costs one microfacet for each wavelength in each call of `evaluate` and `pdf`, and one for all of them without dispersion. The compensation lobe likewise needs its lookups for each wavelength: $M_o$ at $\mu_o$, $I_{\mathrm{out}}$, $I_{\mathrm{in}}$, and $J$ once for each hit, and $M_i$ for each incoming direction.
+In `SurfaceInputs` (COR-36), `transmissionTint` is the $t_j$ of TRN-6, `interiorIndices` holds the indices of TRN-12, `transmissionWeight` is $W$, and `isFront` is the side of the hit.
+
+A rough interface whose $\varepsilon_j$ differ costs one microfacet for each wavelength in each call of `evaluate` and `pdf`. When they are equal, without dispersion or because TRN-8 raised all of them to $\varepsilon_{\min}$, one microfacet serves every wavelength. The compensation lobe likewise needs its lookups for each wavelength: $M_o$ at $\mu_o$, $I_{\mathrm{out}}$, $I_{\mathrm{in}}$, and $J$ once for each hit, and $M_i$ for each incoming direction.
 
 Segments inside glass load part of the record of the medium in `intersect` and in `shade`. A path through a glass object also has at least two more interactions, which count towards `max_depth`.
 
@@ -434,25 +458,26 @@ TRN-21. These layers join those of Section 14 of `docs/design/rendering-core.md`
 | Tables of the interface | A sample of the entries, computed again, and a separate integration of both lobes from each side | Wrong data, and a wrong generator |
 | Lobes | The formulas in `f64` on the CPU, with a separate density for each wavelength | A wrong half vector, solid angle, or Fresnel term, on either side and beyond the critical angle |
 | Reciprocity | The same directions exchanged, with the factors $n_o^2$ and $n_i^2$ of TRN-6 | A missing or doubled squared index, and a compensation lobe with a wrong split |
-| Energy of one interface | The integral of the reflection plus $\nu^2$ times that of the transmission, which is 1 within the tolerance and for the cosines and indices of COR-69, from the front and from the back, for each wavelength | Lost or added light that cancels between entering and leaving |
-| `sample` against `pdf` | The chi-squared test over the whole sphere, with a bin for the rejected samples, from both sides, and for a hero wavelength at each place in the path | A density that does not match its sampler, and a rejected reflection that is taken for a refraction |
-| Closed clear glass in a constant environment | The radiance of the environment, for smooth, rough, dispersive, and partly transmissive glass, with a depth at which the light still missing is within the tolerance | A wrong weight between lobes, wavelengths, or techniques, and wrong Russian roulette |
-| Prism | Snell's law at both faces for each wavelength | A wrong index, ratio, or direction, and wavelengths that share a direction |
-| Slab | $\tau$ for the length of the path, with the reflections at the two faces computed separately, and for several values of `metres_per_unit` | A wrong absorption or unit |
+| Energy of one interface | The integral of the reflection plus $\nu^2$ times that of the transmission, which is 1 within the tolerance and for the cosines and indices of COR-69, from the front and from the back. The layer checks the hero wavelength, and at a higher roughness every wavelength of the path | Lost or added light that cancels between entering and leaving |
+| `sample` against `pdf` | The chi-squared test around the reflected direction from both sides and around the refracted direction from the front. One more bin holds the samples in all other directions and the rejected ones | A density that does not match its sampler, and a rejected reflection that is taken for a refraction |
+| Closed clear glass in a constant environment | The radiance of the environment, for smooth, rough, dispersive, and partly transmissive glass, including a smooth interface beside an opaque base, with a depth at which the light still missing is within the tolerance. One glass has a dispersion that takes some wavelengths to the smallest index | A wrong weight between lobes, wavelengths, or techniques, wrong Russian roulette, and a wavelength whose light is lost at the smallest index |
+| Prism | Snell's law at both faces for each wavelength, with several numbers of wavelengths | A wrong index, ratio, or direction, and wavelengths that share a direction |
+| Slab | $\tau$ for the length of the path, with the reflections at the two faces computed separately, and for several values of `metres_per_unit`. With a `transmission_depth` of 0, the tint at each face instead | A wrong absorption, unit, or tint |
 | Absorption on every kind of segment | One technique at a time (COR-46), with a light and an opaque object inside coloured glass | A segment without absorption, and two techniques that disagree |
+| Light close to glass | One technique at a time (COR-46), with a light behind the surface and one that reaches through it | A light sample whose density belongs to the wrong origin, and a wrong choice between the two sides (TRN-17) |
 | Number of wavelengths | Agreement of 1, 4, and 8 wavelengths within the statistical error, on smooth and on rough dispersive glass | A wrong $r_k$ at a reflection or at a rough refraction |
-| Limits | A dispersion of 0 against an index without dispersion, a small $W$ against $W = 0$, rough against smooth on both sides of the limit of TRN-8 with the compensation lobe left out, because its haze is a known jump there (TRN-11), and strong dispersion that takes some wavelengths to the smallest index | A jump of the image at a limit, and a wavelength whose light is lost there |
-| Reference renderer | pbrt-v4 [PBRT4] with the index of TRN-12 as a spectrum, for glass with a roughness of 0 | An error that this design and its tests share |
+| Limits | A small $W$ against $W = 0$, a small dispersion against none, and rough against smooth on both sides of the limit of TRN-8, at a roughness of 0. The scene shows the glass from the front, so the layer does not see the known jump at grazing angles (TRN-8) | A jump of the mean of the image at a limit |
+| Dispersion in the RGB build | The same glass without dispersion, compared for equality, and the number in the warning | An RGB image that depends on the dispersion, and a missing warning (TRN-14) |
 
-The comparison with pbrt-v4 leaves out rougher glass, because its masking term and its handling of the lost light differ from those of this design. The `f64` integration of the lobes covers that case.
+No layer compares the renderer with another one, so an error that this design and its tests share would stay hidden. `TRQ-8` asks for that comparison.
 
 ## 12. Open Questions
 
 | Label | Question | Recommendation | Settled by |
 | --- | --- | --- | --- |
-| `TRQ-4` | Is the turn of the light that a smooth interface leaves out at the limit $2^{-15}$ visible (TRN-8)? | Keep the limit | A prototype that compares the images on both sides of the limit, without the compensation lobe, also at grazing angles |
-| `TRQ-6` | Does the code for glass slow down a scene without glass? | One kernel with a branch. If the time rises beyond the noise of the measurement, a constant at link time removes the code | A prototype that measures the time of a pass on the scene of the golden images, with and without the code |
-| `TRQ-7` | Does the division of TRN-22 keep $\beta$ and $r$ within the range of `f32` on long paths through interfaces with a small $\alpha$? | Keep the division | A prototype that records the largest values and the invalid samples on such paths |
+| `TRQ-4` | Should glass with a roughness of 0 reflect and refract perfectly sharply at every index (TRN-8)? | Keep the smallest roughness until there is another way to find a distant light of angle 0, which a delta event loses (TRN-17) | A method that finds such a light in the reflection of smooth glass and behind it, and a comparison of the colour noise, because a smooth refraction with dispersion keeps only the hero wavelength (TRN-13) |
+| `TRQ-8` | Does the renderer agree with pbrt-v4 [PBRT4] on glass with a roughness of 0? Rougher glass differs by design, because pbrt-v4 has another masking term and handles the lost light in another way | Compare before other work builds on the glass | Images of the same scene from both renderers, with the index of TRN-12 as a spectrum in pbrt-v4 |
+| `TRQ-9` | Should the renderer specialize kernels by what a scene uses, such as glass (TRN-20)? | Keep one kernel until a measurement shows that the code for glass costs too much time in a scene without glass | The time per pass and the start-up time, with and without the code for glass, measured on an idle machine |
 
 ## 13. References
 

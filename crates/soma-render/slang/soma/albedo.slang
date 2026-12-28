@@ -41,31 +41,53 @@ struct SurfaceCell
     }
 }
 
+float interpolated(
+    StructuredBuffer<float> table, uint first, float cosine, SurfaceCell surface)
+{
+    Cell alongCosine = cell(sqrt(cosine), ALBEDO_COSINES);
+    float4 corners;
+    for (uint corner = 0; corner < 4; corner++)
+    {
+        uint entry = first + ALBEDO_COSINES * surface.row(corner) + alongCosine.first;
+        corners[corner] = lerp(table[entry], table[entry + 1], alongCosine.fraction);
+    }
+    return surface.mixed(corners);
+}
+
+float interpolated(StructuredBuffer<float> table, uint first, SurfaceCell surface)
+{
+    float4 corners;
+    for (uint corner = 0; corner < 4; corner++)
+        corners[corner] = table[first + surface.row(corner)];
+    return surface.mixed(corners);
+}
+
 public struct SpecularAlbedo
 {
     public StructuredBuffer<float> directional;
     public StructuredBuffer<float> diffuseIntegral;
+    public StructuredBuffer<float> lost;
+    public StructuredBuffer<float> lostIntegral;
 
     public float directionalAt(float cosine, float roughness, float indexTerm)
     {
-        Cell alongCosine = cell(sqrt(cosine), ALBEDO_COSINES);
-        SurfaceCell surface = SurfaceCell.around(roughness, indexTerm);
-        float4 corners;
-        for (uint corner = 0; corner < 4; corner++)
-        {
-            uint entry = ALBEDO_COSINES * surface.row(corner) + alongCosine.first;
-            corners[corner] =
-                lerp(directional[entry], directional[entry + 1], alongCosine.fraction);
-        }
-        return surface.mixed(corners);
+        return interpolated(directional, 0, cosine, SurfaceCell.around(roughness, indexTerm));
     }
 
     public float diffuseIntegralAt(float roughness, float indexTerm)
     {
-        SurfaceCell surface = SurfaceCell.around(roughness, indexTerm);
-        float4 corners;
-        for (uint corner = 0; corner < 4; corner++)
-            corners[corner] = diffuseIntegral[surface.row(corner)];
-        return surface.mixed(corners);
+        return interpolated(diffuseIntegral, 0, SurfaceCell.around(roughness, indexTerm));
+    }
+
+    public float lostAt(bool isOutside, float cosine, float roughness, float indexTerm)
+    {
+        uint first = isOutside ? 0 : ALBEDO_COSINES * ALBEDO_ROUGHNESSES * ALBEDO_INDICES;
+        return interpolated(lost, first, cosine, SurfaceCell.around(roughness, indexTerm));
+    }
+
+    public float lostIntegralAt(bool isOutside, float roughness, float indexTerm)
+    {
+        uint first = isOutside ? 0 : ALBEDO_ROUGHNESSES * ALBEDO_INDICES;
+        return interpolated(lostIntegral, first, SurfaceCell.around(roughness, indexTerm));
     }
 }

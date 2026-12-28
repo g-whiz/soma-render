@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-27 |
+| Date | 2026-12-28 |
 | Applies to | The GPU context, kernels, colour, user nodes, image output, and command-line tool, for `M1` |
 
 ## 1. Scope
@@ -70,7 +70,7 @@ COR-1. `soma-render` holds the renderer. These modules join `math` and `scene`:
 | `render::light` | private | Light records and size factors |
 | `render::dome` | private | The images of the dome lights. The module `decode` reads an image file, `radiance` reads the pixels of a Radiance HDR file, and `distribution` computes the cumulative sums of COR-53 |
 | `render::spectrum` | private | Fitting spectra to RGB, the coefficient table of COR-51, emission and blackbody spectra, the records of COR-32, and the constants of the film, also as Slang source (COR-2) |
-| `render::albedo` | private | The tables of COR-74 with their upload, and their constants for the shaders (COR-2) |
+| `render::albedo` | private | The tables of COR-74 and TRN-11 with their upload, and their constants for the shaders (COR-2) |
 | `render::grid` | private | Interpolation between evenly spaced entries, for `render::spectrum` and `render::albedo`, and rounding to `f32` |
 | `temporary` | private | The list of temporary files, and `remove_temporary_files`, which the root of the crate exports (COR-64) |
 
@@ -80,7 +80,7 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 
 | File | Contents |
 | --- | --- |
-| `color.slang` | `SpectrumRecord`, `IColor`, `Rgb`, `Spectral<N>` |
+| `color.slang` | `SpectrumRecord`, `INumbers`, `Numbers<N>`, `IColor`, `Rgb`, `Spectral<N>` |
 | `color_matching.slang` | `Lobe`, the type of one term of the colour matching functions (COR-30) |
 | `spectrum.slang` | `ISpectrum` and its implementations (COR-32) |
 | `random.slang` | The scrambled Sobol sequences that give the random numbers (COR-42) |
@@ -91,8 +91,10 @@ COR-2. The Slang sources live in `crates/soma-render/slang/soma/`, one file for 
 | `texture.slang` | `ITexture`, `Checker` |
 | `material.slang` | The base colour, the inputs of the BSDF, and the emission of a material |
 | `open_pbr.slang` | `OpenPbrBsdf`, the BSDF of COR-44 |
+| `glass.slang` | `Glass`, the interface of glass and its compensation lobe (TRN-6, TRN-8, TRN-11) |
+| `medium.slang` | `Medium`, the absorption and the index of the current medium (TRN-15) |
 | `microfacet.slang` | `Microfacets`, the GGX lobe and its sampling, and the Fresnel term of a dielectric |
-| `albedo.slang` | `SpecularAlbedo`, the tables of COR-74 and their lookup |
+| `albedo.slang` | `SpecularAlbedo`, the tables of COR-74 and TRN-11 and their lookup |
 | `channel.slang` | The one definition of each debug channel |
 | `view.slang` | The views of the debug kernel (COR-24) |
 | `film.slang` | `Film`, the check of each sample (COR-56), and the compensated sums of COR-19 |
@@ -271,7 +273,7 @@ COR-13. `Render::new` uploads the meshes of the visible instances. A `Render` do
 | `instanceTransforms` | `[f32; 4]` | Three rows of object to world |
 | `instanceMaterials` | `u32` | The `MaterialId` for each material slot of each distinct object, or 0 for the default material |
 | `materialIndices` | `u32` | For each element of `instanceMaterials`, the index of its material in `materials` |
-| `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 10 elements, and the last four hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
+| `materials` | `[f32; 4]` | The parameters of Section 9.4, for the default material and then for each translated one. Each material has 13 elements, of which the last three belong to glass (TRN-20). Five of the 13 hold the coefficients of its colours (COR-33), which are 0 for the debug kernel |
 
 Only the path tracer binds the lights and the tables of COR-74, so each of the two has a constant buffer of its own in `inputs` (COR-7). `LightTable` holds the number of lights and these buffers:
 
@@ -282,7 +284,7 @@ Only the path tracer binds the lights and the tables of COR-74, so each of the t
 | `domeTexels` | `[f32; 4]` | The pixels of the dome images (COR-51) |
 | `domeRows`, `domeColumns` | `u32` | The cumulative sums of COR-53 |
 
-`SpecularAlbedo` holds the first table of COR-74 in the buffer `directional` and the second in `diffuseIntegral`, both with elements of `f32`.
+`SpecularAlbedo` holds the first table of COR-74 in the buffer `directional` and the second in `diffuseIntegral`, both with elements of `f32`. Its buffers `lost` and `lostIntegral` belong to glass (TRN-20).
 
 An instance refers to its mesh directly, so there is no table of objects. An empty buffer is uploaded with one zeroed element. Meshes that share their arrays are uploaded once.
 
@@ -535,20 +537,32 @@ public interface ISpectrum
     float at(float wavelength);
 }
 
+public interface INumbers
+{
+    static const int COUNT;
+    static This constant(float number);
+    float at(int index);
+    [mutating] void set(int index, float number);
+}
+
 public interface IColor
 {
     associatedtype Domain;
+    associatedtype Indices : INumbers;
     static Domain sampleDomain(float random);
     static This constant(float value);
     static This evaluate(SpectrumRecord spectrum, Domain domain);
     static This evaluateReflectance<S : ISpectrum>(S spectrum, Domain domain);
     static This evaluateEmission<S : ISpectrum>(S spectrum, Domain domain);
+    static Indices refractiveIndices(float index, float dispersion, Domain domain);
+    static This ofIndices(Indices numbers);
     static float3 toWorkingRgb(This value, Domain domain);
     This plus(This other);
     This times(This other);
     This dividedBy(This other);
     This scaled(float factor);
     This saturated();
+    This raisedTo(float exponent);
     This keepHero();
     float hero();
     float mean();
@@ -559,6 +573,8 @@ public interface IColor
 ```
 
 For `Rgb`, `Domain` is empty, `keepHero` changes nothing, and `hero` returns the red component. For `Spectral<N>`, `Domain` holds the wavelengths of the path and the probability density of each. `saturated` limits each component or wavelength to the range 0 to 1. `load` and `store` read and write the colour of a slot in the buffers of COR-40. Kernels, BSDFs, lights, and textures use only this interface.
+
+`Indices` holds one number for each index of refraction that a colour has. It is `Numbers<N>` for `Spectral<N>` and `Numbers<1>` for `Rgb`, and the type `Numbers` implements `INumbers`. `ofIndices` gives each component the number of its index, so the three components of `Rgb` are equal. TRN-20 describes the use of `Indices`, `refractiveIndices`, and `raisedTo`.
 
 ### 8.2. Working Space
 
@@ -685,10 +701,14 @@ public struct SurfaceInputs<C : IColor>
 {
     C baseColor;
     C specularColor;
+    C transmissionTint;
+    C.Indices interiorIndices;
     float metalness;
     float specularWeight;
     float roughness;
     float ior;
+    float transmissionWeight;
+    bool isFront;
 }
 public interface ISurfaceBsdf<C : IColor> : IBsdf<C>
 {
@@ -771,6 +791,7 @@ COR-40. `PathData` holds these buffers. The buffers of the colour type, written 
 | `shadowLight` | $C$ | What to add when the light is visible |
 | `pathQueue`, `nextPathQueue`, `shadowQueue` | `u32` | The queues. The first two are exchanged at each depth |
 | `counters` | `u32` | The lengths of the three queues |
+| `medium` | `u32` | The current medium (TRN-15) |
 
 `Film` holds the results of the path tracer and of the views of the debug kernel:
 
@@ -783,7 +804,7 @@ COR-40. `PathData` holds these buffers. The buffers of the colour type, written 
 | `sequenceCompensations` | `[f32; 4]` | The compensation of each value in `sequenceSums` |
 | `invalidSamples` | `u32` | The number of invalid samples of the whole render, in one element |
 
-Without the two buffers of the sequences, the buffers of the two structures take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. The buffers of the sequences add 32 bytes when the image has the channel `variance`, and have only one element each otherwise. Each channel of COR-23 adds 16 bytes.
+Without `medium` and the two buffers of the sequences, the buffers of the two structures take 220 bytes for each pixel with up to four wavelengths, or 300 bytes with more. A scene with glass adds the bytes of `medium` (TRN-20). The buffers of the sequences add 32 bytes when the image has the channel `variance`, and have only one element each otherwise. Each channel of COR-23 adds 16 bytes.
 
 A large film can therefore exceed the memory of the GPU before the scene does. Rendering by `region` needs less memory.
 
@@ -818,7 +839,7 @@ COR-78. Numbers of one set are spread evenly together. Each set has seeds of its
 | Camera, in both kernels | 0 | Horizontal film position | Vertical film position | $\xi$ of COR-28 | Unused |
 | Occlusion view, in the debug kernel | 1 | Direction | Direction | Unused | Unused |
 | BSDF | $1 + 3d$ | Direction | Direction | Choice of the lobe (COR-75) | Side of the surface, for glass only (TRN-10) |
-| Light | $2 + 3d$ | Choice of the light, and then the first number of the point on it (COR-46) | Second number of the point | Horizontal position in the texel of a dome | Vertical position in the texel of a dome |
+| Light | $2 + 3d$ | Choice of the light, and then the first number of the point on it (COR-46) | Second number of the point | Horizontal position in the texel of a dome, and the side of the surface at glass (TRN-17) | Vertical position in the texel of a dome |
 | Russian roulette | $3 + 3d$ | Survival | Unused | Unused | Unused |
 
 The occlusion view uses the set that the BSDF has at depth 0, because both kernels use one list of sets.
@@ -854,7 +875,7 @@ COR-43. The renderer translates these node definitions into one OpenPBR paramete
 | `emission_luminance`, `emission_color` | Emission of the surface, in the unit of the lights |
 | `geometry_opacity` | The debug channel only |
 
-Section 3 of `docs/design/transmission.md` adds the inputs of glass to this table and to the table of ignored inputs.
+Section 3 of `docs/design/transmission.md` adds the inputs of glass to this table, to the table of ignored inputs, and to the values that give an `InvalidValue` error.
 
 The squares of the checkerboard have the integer coordinates $\lfloor t_x x - o_x \rfloor$ and $\lfloor t_y y - o_y \rfloor$ for the UV coordinates $(x, y)$, the input `uvtiling` $(t_x, t_y)$, and the input `uvoffset` $(o_x, o_y)$. A square has `color2` when the sum of its coordinates is even, and `color1` when it is odd.
 
@@ -962,7 +983,7 @@ The tables are the same for every process and slow to compute, so the crate ship
 
 In the first table $\mu$ changes fastest, then the roughness, then $t$, and the second has the same order without $\mu$. Each file starts with the number of entries of the table along each axis, as `u32`, and then holds its values, as `f32`, all in little-endian order. The number for $t$ includes the entries that the first file leaves out.
 
-`just update-specular-albedo` generates both by numerical integration, with the same bound on the microfacet width as the kernel (COR-2). For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023].
+`just update-specular-albedo` generates both, and the tables that TRN-11 adds for glass, by numerical integration, with the same bound on the microfacet width as the kernel (COR-2). For $E$ it integrates over the visible normals of the lobe, through uniform samples of a spherical cap [DUPUY2023].
 
 In the stretched space of the GGX lobe, the directions reflected at these normals are distributed uniformly on the cap $z \ge -h$, where $h$ is the height of the stretched outgoing direction. The normal is the half vector of the outgoing direction and the reflected one.
 
@@ -1017,7 +1038,7 @@ A light whose size, position, or emission does not fit in `f32` gives an `Invali
 
 `check_lights` finds the errors of the lights without a GPU, and returns the warnings of COR-49. It has no camera, and the positions on the GPU are relative to the camera (COR-15), so only `Render::new` finds a light that is too far from it.
 
-COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. `choose` reads the first value of the light set (COR-78) as a fraction of $2^{32}$ and multiplies it by the number of lights. The integer part of the product is the index of the light. The calculation is exact and needs no 64-bit integers, which a device may not support in shaders.
+COR-46. `shade` calls `choose`, which selects one light uniformly, and then `sample` for that light. At glass it does so from both sides of the surface (TRN-17). `choose` reads the first value of the light set (COR-78) as a fraction of $2^{32}$ and multiplies it by the number of lights. The integer part of the product is the index of the light. The calculation is exact and needs no 64-bit integers, which a device may not support in shaders.
 
 `choose` replaces the value with the fractional part of the product, again as a fraction of $2^{32}$, and `sample` uses it as the first number of the point. Each light covers an interval of the first value, so the points on each light are spread evenly too, and one set is enough for both choices. With the limit of COR-45, the fractional part takes at least $2^{22}$ different values for each light.
 
@@ -1230,6 +1251,7 @@ COR-57. This table lists every choice of the path tracer that changes the expect
 | Replacing invalid samples | Light is lost, and the count is reported |
 | `f32` sums | Rounding, within the bound of COR-19 for any number of samples |
 | Finite precision of the random numbers | Directions come from a finite set |
+| The limit for glass with an index close to 1 (TRN-8) | Below it, the light passes as through a smooth surface. Above it, glass with a roughness of 0 blurs its reflections slightly, and a wavelength whose index is still too close to 1 gets a larger one |
 | Densities of glass that round to 0 | A few samples at grazing angles are lost (TRN-7) |
 | Delta events of glass, and one current medium for each path | With an index close to 1, light from a distant light of angle 0 is missing (TRN-17). Absorption is wrong in the situations that TRN-15 lists |
 | Densities at the edges of dome texels | Within the rounding error of an edge, `sample` and `pdf` can use different texels (COR-53), so the MIS weights there do not add up to 1 |

@@ -12,6 +12,10 @@ pub(super) struct Surface {
     pub(super) weight: f32,
     pub(super) roughness: f32,
     pub(super) ior: f32,
+    pub(super) transmission: f32,
+    pub(super) passed: [f32; 3],
+    pub(super) depth: f32,
+    pub(super) dispersion: f32,
 }
 
 pub(super) const WHITE: Surface = Surface {
@@ -21,6 +25,10 @@ pub(super) const WHITE: Surface = Surface {
     weight: 1.0,
     roughness: 0.3,
     ior: 1.5,
+    transmission: 0.0,
+    passed: [1.0; 3],
+    depth: 0.0,
+    dispersion: 0.0,
 };
 
 fn schlick(facing: f64, cosine: f64) -> f64 {
@@ -249,6 +257,10 @@ OpenPbrBsdf<SceneColor> probed(SceneColor.Domain domain, float3 outgoing)
     surface.specularWeight = inputs.weight;
     surface.roughness = inputs.roughness;
     surface.ior = inputs.ior;
+    surface.transmissionWeight = 0.0;
+    surface.transmissionTint = SceneColor.constant(1.0);
+    surface.interiorIndices = SceneColor.Indices.constant(inputs.ior);
+    surface.isFront = true;
     return OpenPbrBsdf<SceneColor>.fromSurface(surface, inputs.albedo, outgoing);
 }
 
@@ -341,7 +353,7 @@ void drawMissing(uint3 thread : SV_DispatchThreadID)
     impl Probe {
         fn new() -> Self {
             let context = context();
-            let table = SpecularAlbedo::load();
+            let table = SpecularAlbedo::load(true);
             let buffers = table.upload(&memory(&context)).unwrap();
             Self {
                 context,

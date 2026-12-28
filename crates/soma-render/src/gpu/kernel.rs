@@ -57,10 +57,15 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../slang/soma/direction.slang"),
     ),
     ("film.slang", include_str!("../../slang/soma/film.slang")),
+    ("glass.slang", include_str!("../../slang/soma/glass.slang")),
     ("light.slang", include_str!("../../slang/soma/light.slang")),
     (
         "material.slang",
         include_str!("../../slang/soma/material.slang"),
+    ),
+    (
+        "medium.slang",
+        include_str!("../../slang/soma/medium.slang"),
     ),
     (
         "microfacet.slang",

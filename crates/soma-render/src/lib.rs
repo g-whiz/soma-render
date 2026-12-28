@@ -7,8 +7,8 @@
 //! image, and [`output`] writes it to a file.
 //!
 //! The path tracer shows the light that the lamps and the surfaces of the scene
-//! send to each other, where a surface is matte, glossy, or a metal. The debug
-//! kernel shows the shape of the scene, such as its depth or its wireframe,
+//! send to each other, where a surface is matte, glossy, a metal, or glass. The
+//! debug kernel shows the shape of the scene, such as its depth or its wireframe,
 //! which object each pixel belongs to, and the parameters of its materials, such
 //! as the base colour. [`render::Kernel`] selects one of them.
 //!

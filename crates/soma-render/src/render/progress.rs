@@ -74,6 +74,17 @@ pub enum PassStatus {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Warning {
+    /// The render uses [`ColorMode::Rgb`](super::ColorMode::Rgb), which shows
+    /// glass without its dispersion.
+    ///
+    /// Dispersion bends each wavelength by another angle, and red, green, and
+    /// blue have no wavelengths. The glass has its refractive index at 587.6
+    /// nanometres for all colours. A render with
+    /// [`ColorMode::Spectral`](super::ColorMode::Spectral) shows the dispersion.
+    IgnoredDispersion {
+        /// The number of materials with dispersion on visible instances.
+        count: usize,
+    },
     /// The Radiance HDR file of a dome light has an exposure other than 1, which
     /// the renderer does not apply.
     ///
@@ -116,6 +127,13 @@ impl fmt::Display for Warning {
             Self::NoLight => {
                 f.write_str("the scene has no light and no surface that emits light, so the image is black")
             }
+            Self::IgnoredDispersion { count: 1 } => f.write_str(
+                "1 material has a dispersion that an RGB render does not show, and a spectral render shows it",
+            ),
+            Self::IgnoredDispersion { count } => write!(
+                f,
+                "{count} materials have a dispersion that an RGB render does not show, and a spectral render shows it"
+            ),
             Self::IgnoredExposure { image, exposure } => write!(
                 f,
                 "the image {:?} of a dome light has the exposure {exposure}, which the renderer does not apply",
@@ -273,6 +291,14 @@ mod tests {
         let many = Warning::InvalidSamples { count: 23 }.to_string();
         assert!(one.starts_with("1 sample was "), "{one}");
         assert!(many.starts_with("23 samples were "), "{many}");
+    }
+
+    #[test]
+    fn a_warning_says_how_many_materials_lose_their_dispersion() {
+        let one = Warning::IgnoredDispersion { count: 1 }.to_string();
+        let many = Warning::IgnoredDispersion { count: 3 }.to_string();
+        assert!(one.starts_with("1 material has "), "{one}");
+        assert!(many.starts_with("3 materials have "), "{many}");
     }
 
     #[test]

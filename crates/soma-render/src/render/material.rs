@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::discriminant;
 
+use super::grid::round;
 use super::problems::{ProblemList, Short};
 use super::spectrum::SpectrumRecord;
 use super::upload::{check_size, checked_u32, visible_materials};
@@ -17,9 +18,10 @@ const OPEN_PBR: &str = "ND_open_pbr_surface_surfaceshader";
 const PREVIEW_SURFACE: &str = "UsdPreviewSurface";
 
 const LARGEST_LIGHT: f32 = f32::MAX / 2.0;
+const METRES_PER_CENTIMETRE: f64 = 0.01;
 
-type Record = [[f32; 4]; 10];
-type Coefficients = [[f32; 4]; 4];
+type Record = [[f32; 4]; 13];
+type Coefficients = [[f32; 4]; 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MaterialUse {
@@ -32,6 +34,8 @@ pub(super) struct MaterialTable {
     pub(super) indices: Vec<u32>,
     pub(super) records: Vec<Record>,
     pub(super) emits_light: bool,
+    pub(super) has_glass: bool,
+    pub(super) dispersive_count: usize,
 }
 
 impl MaterialTable {
@@ -45,6 +49,7 @@ impl MaterialTable {
         let mut surfaces = vec![OpenPbr::default()];
         let mut index_of = HashMap::from([(0, 0)]);
         let mut problems = Problems::default();
+        let metres_per_unit = scene.metadata().metres_per_unit;
         for (id, material) in scene.materials() {
             let id = id.get().get();
             if used.contains(&id) {
@@ -53,6 +58,18 @@ impl MaterialTable {
                 if !surface.has_finite_emission() {
                     problems.out_of_range.add(format_args!(
                         "material {:?}: the product of the brightness and the colour of its emission is too large for the renderer",
+                        Short(&material.name)
+                    ));
+                }
+                if surface.absorption_length(metres_per_unit).is_none() {
+                    problems.out_of_range.add(format_args!(
+                        "material {:?}: the depth of its transmission is too small or too large for single precision in the units of the scene",
+                        Short(&material.name)
+                    ));
+                }
+                if surface.dispersion().is_none() {
+                    problems.out_of_range.add(format_args!(
+                        "material {:?}: the Abbe number of its transmission is too small for the scale of its dispersion",
                         Short(&material.name)
                     ));
                 }
@@ -75,11 +92,13 @@ impl MaterialTable {
             )?;
         }
         let to_record = |surface: &OpenPbr| match purpose {
-            MaterialUse::Show => Ok(surface.to_record(Coefficients::default())),
-            MaterialUse::Light => Ok(surface.to_record(surface.coefficients()?)),
+            MaterialUse::Show => Ok(surface.to_record(Coefficients::default(), metres_per_unit)),
+            MaterialUse::Light => Ok(surface.to_record(surface.coefficients()?, metres_per_unit)),
         };
         Ok(Self {
             emits_light: surfaces.iter().any(OpenPbr::emits_light),
+            has_glass: surfaces.iter().any(OpenPbr::is_glass),
+            dispersive_count: surfaces.iter().filter(|it| it.is_dispersive()).count(),
             indices: instance_materials.iter().map(|id| index_of[id]).collect(),
             records: surfaces.iter().map(to_record).collect::<Result<_>>()?,
         })
@@ -123,8 +142,12 @@ impl MaterialTable {
 /// For the path tracer, the kind is [`ErrorKind::InvalidValue`], with the same
 /// kind of list, when a value is outside its range. Examples are a base colour,
 /// a metalness, or a roughness above 1, a specular weight below 0, and an
-/// emission below 0 or larger than an [`f32`] can hold. The kind is [`ErrorKind::SceneTooLarge`] when the materials do
-/// not fit in a buffer of a GPU.
+/// emission below 0 or larger than an [`f32`] can hold. Another is an Abbe number
+/// of 0 for glass with dispersion, the spreading of white light into its colours.
+/// The Abbe number says how little a glass spreads them.
+///
+/// The kind is [`ErrorKind::SceneTooLarge`] when the materials do not fit in a
+/// buffer of a GPU.
 pub fn check_materials(scene: &Scene, kernel: Kernel) -> Result<()> {
     let purpose = match kernel {
         Kernel::PathTracing(_) => MaterialUse::Light,
@@ -149,6 +172,11 @@ struct OpenPbr {
     specular_color: Rgb,
     specular_roughness: f32,
     specular_ior: f32,
+    transmission_weight: f32,
+    transmission_color: Rgb,
+    transmission_depth: f32,
+    transmission_dispersion_scale: f32,
+    transmission_dispersion_abbe_number: f32,
     emission_luminance: f32,
     emission_color: Rgb,
     geometry_opacity: f32,
@@ -178,6 +206,11 @@ impl Default for OpenPbr {
             specular_color: grey(1.0),
             specular_roughness: 0.3,
             specular_ior: 1.5,
+            transmission_weight: 0.0,
+            transmission_color: grey(1.0),
+            transmission_depth: 0.0,
+            transmission_dispersion_scale: 0.0,
+            transmission_dispersion_abbe_number: 20.0,
             emission_luminance: 0.0,
             emission_color: grey(1.0),
             geometry_opacity: 1.0,
@@ -207,6 +240,30 @@ impl OpenPbr {
         largest > LARGEST_LIGHT || (2.0 * largest * self.emission_luminance).is_finite()
     }
 
+    fn is_glass(&self) -> bool {
+        self.transmission_weight > 0.0 && self.base_metalness < 1.0
+    }
+
+    fn is_dispersive(&self) -> bool {
+        self.is_glass() && self.transmission_dispersion_scale > 0.0
+    }
+
+    fn absorption_length(&self, metres_per_unit: f64) -> Option<f32> {
+        let centimetres = f64::from(self.transmission_depth);
+        let length = round(METRES_PER_CENTIMETRE * centimetres / metres_per_unit);
+        let is_usable = length.is_normal() || centimetres <= 0.0;
+        is_usable.then_some(length)
+    }
+
+    fn dispersion(&self) -> Option<f32> {
+        let scale = f64::from(self.transmission_dispersion_scale);
+        let abbe_number = f64::from(self.transmission_dispersion_abbe_number);
+        if scale <= 0.0 || abbe_number <= 0.0 {
+            return Some(0.0);
+        }
+        Some(round(scale / abbe_number)).filter(|dispersion| dispersion.is_finite())
+    }
+
     fn coefficients(&self) -> Result<Coefficients> {
         let [color1, color2] = match &self.base_color {
             BaseColor::Constant(color) => [SpectrumRecord::reflectance(*color)?; 2],
@@ -220,11 +277,12 @@ impl OpenPbr {
             color2,
             SpectrumRecord::reflectance(self.specular_color)?,
             SpectrumRecord::emission(self.emission_color, None)?,
+            SpectrumRecord::reflectance(self.transmission_color)?,
         ];
         Ok(records.map(|record| record.coefficients))
     }
 
-    fn to_record(&self, coefficients: Coefficients) -> Record {
+    fn to_record(&self, coefficients: Coefficients, metres_per_unit: f64) -> Record {
         let Self {
             base_weight,
             base_color,
@@ -233,6 +291,11 @@ impl OpenPbr {
             specular_color,
             specular_roughness,
             specular_ior,
+            transmission_weight,
+            transmission_color,
+            transmission_depth: _,
+            transmission_dispersion_scale: _,
+            transmission_dispersion_abbe_number: _,
             emission_luminance,
             emission_color,
             geometry_opacity,
@@ -256,7 +319,13 @@ impl OpenPbr {
             offset,
         } = texture;
         let with = |color: &Rgb, last: f32| [color.r, color.g, color.b, last];
-        let [spectrum1, spectrum2, specular_spectrum, emission_spectrum] = coefficients;
+        let [
+            spectrum1,
+            spectrum2,
+            specular_spectrum,
+            emission_spectrum,
+            transmission_spectrum,
+        ] = coefficients;
         [
             with(color1, *base_weight),
             with(color2, *base_metalness),
@@ -273,6 +342,14 @@ impl OpenPbr {
             spectrum2,
             specular_spectrum,
             emission_spectrum,
+            with(transmission_color, *transmission_weight),
+            transmission_spectrum,
+            [
+                self.absorption_length(metres_per_unit).unwrap_or_default(),
+                self.dispersion().unwrap_or_default(),
+                0.0,
+                0.0,
+            ],
         ]
     }
 }
@@ -301,6 +378,7 @@ enum Range {
     Any,
     Fraction,
     AtLeastZero,
+    AboveZero,
     Light,
     AtLeastOne,
 }
@@ -316,6 +394,7 @@ impl Range {
             Self::Any => return Ok(()),
             Self::Fraction => (0.0..=1.0, "whose value is not from 0 to 1"),
             Self::AtLeastZero => (0.0..=f32::MAX, "whose value is below 0"),
+            Self::AboveZero => (f32::from_bits(1)..=f32::MAX, "whose value is not above 0"),
             Self::Light => (
                 0.0..=LARGEST_LIGHT,
                 "whose value is below 0 or too large for the renderer",
@@ -363,15 +442,23 @@ fn open_pbr_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -> Targe
         "specular_color" => Target::Color(&mut surface.specular_color, Range::Fraction),
         "specular_roughness" => Target::Number(&mut surface.specular_roughness, Range::Fraction),
         "specular_ior" => Target::Number(&mut surface.specular_ior, Range::AtLeastOne),
+        "transmission_weight" => Target::Number(&mut surface.transmission_weight, Range::Fraction),
+        "transmission_color" => Target::Color(&mut surface.transmission_color, Range::Fraction),
+        "transmission_depth" => Target::Number(&mut surface.transmission_depth, Range::AtLeastZero),
+        "transmission_dispersion_scale" => {
+            let scale = &mut surface.transmission_dispersion_scale;
+            Target::Number(scale, Range::Fraction)
+        }
+        "transmission_dispersion_abbe_number" => {
+            let number = &mut surface.transmission_dispersion_abbe_number;
+            Target::Number(number, Range::AboveZero)
+        }
         "emission_luminance" => Target::Number(&mut surface.emission_luminance, Range::Light),
         "emission_color" => Target::Color(&mut surface.emission_color, Range::Light),
         "geometry_opacity" => Target::Number(&mut surface.geometry_opacity, Range::AtLeastOne),
         "base_diffuse_roughness"
         | "specular_roughness_anisotropy"
-        | "transmission_weight"
-        | "transmission_depth"
         | "transmission_scatter_anisotropy"
-        | "transmission_dispersion_scale"
         | "subsurface_weight"
         | "subsurface_scatter_anisotropy"
         | "fuzz_weight"
@@ -383,11 +470,10 @@ fn open_pbr_input<'surface>(surface: &'surface mut OpenPbr, name: &str) -> Targe
         "subsurface_radius" | "coat_darkening" => number(1.0),
         "thin_film_ior" => number(1.4),
         "coat_ior" => number(1.6),
-        "transmission_dispersion_abbe_number" => number(20.0),
         "transmission_scatter" => color(0.0, 0.0, 0.0),
         "subsurface_color" => color(0.8, 0.8, 0.8),
         "subsurface_radius_scale" => color(1.0, 0.5, 0.25),
-        "transmission_color" | "fuzz_color" | "coat_color" => color(1.0, 1.0, 1.0),
+        "fuzz_color" | "coat_color" => color(1.0, 1.0, 1.0),
         "geometry_thin_walled" => Target::Fixed(Value::Bool(false)),
         _ => Target::Unsupported,
     }
@@ -440,6 +526,11 @@ fn is_unused_in_open_pbr(node: &Node, name: &str) -> bool {
     };
     let is_metal = || is("base_metalness", 0.0, 1.0);
     let has_no_transmission = || is_metal() || is("transmission_weight", 0.0, 0.0);
+    let is_not_absorbing = || has_no_transmission() || is("transmission_depth", 0.0, 0.0);
+    let is_not_scattering = || {
+        let black = Value::Color(grey(0.0));
+        is_not_absorbing() || has_value(node, "transmission_scatter", &black, &black)
+    };
     let has_no_subsurface = || is_metal() || is("subsurface_weight", 0.0, 0.0);
     match name {
         "base_color" => is("base_weight", 1.0, 0.0),
@@ -450,12 +541,14 @@ fn is_unused_in_open_pbr(node: &Node, name: &str) -> bool {
             is("specular_roughness_anisotropy", 0.0, 0.0) || is("specular_roughness", 0.3, 0.0)
         }
         "transmission_weight" | "subsurface_weight" => is_metal(),
-        "transmission_color"
-        | "transmission_depth"
-        | "transmission_scatter"
-        | "transmission_scatter_anisotropy"
-        | "transmission_dispersion_scale"
-        | "transmission_dispersion_abbe_number" => has_no_transmission(),
+        "transmission_color" | "transmission_depth" | "transmission_dispersion_scale" => {
+            has_no_transmission()
+        }
+        "transmission_scatter" => is_not_absorbing(),
+        "transmission_scatter_anisotropy" => is_not_scattering(),
+        "transmission_dispersion_abbe_number" => {
+            has_no_transmission() || is("transmission_dispersion_scale", 0.0, 0.0)
+        }
         "subsurface_color"
         | "subsurface_radius"
         | "subsurface_radius_scale"
@@ -575,9 +668,11 @@ impl<'a> Reader<'a> {
                 let problem = format_args!("has the input {name:?}, {problem}");
                 let problems = match range {
                     Range::AtLeastOne => &mut self.problems.unsupported_by_light,
-                    Range::Any | Range::Fraction | Range::AtLeastZero | Range::Light => {
-                        &mut self.problems.out_of_range
-                    }
+                    Range::Any
+                    | Range::Fraction
+                    | Range::AtLeastZero
+                    | Range::AboveZero
+                    | Range::Light => &mut self.problems.out_of_range,
                 };
                 add_problem(problems, self.material, node, problem);
             }
@@ -641,6 +736,8 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{
         BaseColor, Coefficients, MaterialTable, MaterialUse, OpenPbr, Problems, TextureInputs,
         check_materials, grey, translate,
@@ -650,7 +747,7 @@ mod tests {
     use crate::render::problems::MAX_PROBLEMS;
     use crate::render::testing::{at, camera, connection, material, node, scene, triangle};
     use crate::render::{Kernel, PathTracingSettings, View};
-    use crate::scene::{Input, Material, Value, Visibility};
+    use crate::scene::{Input, Material, Scene, SceneMetadata, UpAxis, Value, Visibility};
 
     const RED: Rgb = Rgb {
         r: 0.75,
@@ -708,7 +805,7 @@ mod tests {
         assert_eq!(preview.base_color, constant(0.18));
         assert_eq!(preview.specular_roughness.to_bits(), 0.5_f32.to_bits());
         assert_eq!(preview.specular_ior.to_bits(), 1.5_f32.to_bits());
-        let [red, ..] = preview.to_record(Coefficients::default())[3];
+        let [red, ..] = preview.to_record(Coefficients::default(), 1.0)[3];
         assert_eq!(red.to_bits(), 0.0_f32.to_bits());
     }
 
@@ -722,6 +819,11 @@ mod tests {
             ("specular_color", color(BLUE)),
             ("specular_roughness", number(0.125)),
             ("specular_ior", number(1.25)),
+            ("transmission_weight", number(0.625)),
+            ("transmission_color", color(BLUE)),
+            ("transmission_depth", number(2.5)),
+            ("transmission_dispersion_scale", number(0.375)),
+            ("transmission_dispersion_abbe_number", number(40.0)),
             ("emission_luminance", number(3.0)),
             ("emission_color", color(RED)),
             ("geometry_opacity", number(0.875)),
@@ -734,6 +836,11 @@ mod tests {
             specular_color: BLUE,
             specular_roughness: 0.125,
             specular_ior: 1.25,
+            transmission_weight: 0.625,
+            transmission_color: BLUE,
+            transmission_depth: 2.5,
+            transmission_dispersion_scale: 0.375,
+            transmission_dispersion_abbe_number: 40.0,
             emission_luminance: 3.0,
             emission_color: RED,
             geometry_opacity: 0.875,
@@ -758,7 +865,12 @@ mod tests {
             },
             emission_luminance: 1.0,
             emission_color: BLUE,
-            ..expected
+            geometry_opacity: 0.875,
+            base_color: BaseColor::Constant(RED),
+            base_metalness: 0.25,
+            specular_roughness: 0.125,
+            specular_ior: 1.25,
+            ..OpenPbr::default()
         };
         assert_eq!(preview.unwrap(), expected);
     }
@@ -770,7 +882,6 @@ mod tests {
         for (name, default, other) in [
             ("coat_weight", number(0.0), number(0.5)),
             ("fuzz_weight", number(0.0), number(0.5)),
-            ("transmission_weight", number(0.0), number(0.5)),
             ("subsurface_weight", number(0.0), number(0.5)),
             ("thin_film_weight", number(0.0), number(0.5)),
             ("base_diffuse_roughness", number(0.0), number(0.5)),
@@ -836,10 +947,7 @@ mod tests {
         let transmission = [
             "transmission_color",
             "transmission_depth",
-            "transmission_scatter",
-            "transmission_scatter_anisotropy",
             "transmission_dispersion_scale",
-            "transmission_dispersion_abbe_number",
             "geometry_thin_walled",
         ];
         let subsurface = [
@@ -905,10 +1013,7 @@ mod tests {
             &[
                 "transmission_color",
                 "transmission_depth",
-                "transmission_scatter",
-                "transmission_scatter_anisotropy",
                 "transmission_dispersion_scale",
-                "transmission_dispersion_abbe_number",
                 "geometry_thin_walled",
             ],
             "transmission_weight",
@@ -991,6 +1096,164 @@ mod tests {
                     assert!(problems.iter().any(is_reported), "{name}: {problems:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn translate_ignores_the_inputs_of_glass_that_another_input_of_glass_hides() {
+        let glass = ("transmission_weight", number(0.5));
+        let deep = ("transmission_depth", number(1.0));
+        let milky = ("transmission_scatter", color(grey(0.5)));
+        let clear = ("transmission_scatter", color(grey(0.0)));
+        let anisotropy = ("transmission_scatter_anisotropy", number(0.5));
+        let abbe_number = ("transmission_dispersion_abbe_number", connection(1, "out"));
+        let dispersive = ("transmission_dispersion_scale", number(0.5));
+        for (inputs, reported) in [
+            (vec![milky.clone(), anisotropy.clone()], None),
+            (
+                vec![deep.clone(), milky.clone()],
+                Some("transmission_scatter"),
+            ),
+            (vec![deep.clone(), clear, anisotropy.clone()], None),
+            (
+                vec![deep.clone(), milky.clone(), anisotropy.clone()],
+                Some("transmission_scatter_anisotropy"),
+            ),
+            (vec![abbe_number.clone()], None),
+            (
+                vec![dispersive.clone(), abbe_number.clone()],
+                Some("transmission_dispersion_abbe_number"),
+            ),
+            (
+                vec![("geometry_thin_walled", Input::Value(Value::Bool(true)))],
+                Some("geometry_thin_walled"),
+            ),
+        ] {
+            let inputs = [vec![glass.clone()], inputs].concat();
+            let nodes = vec![
+                node("surface", "ND_open_pbr_surface_surfaceshader", &inputs),
+                node("texture", "ND_unknown", &[]),
+            ];
+            let material = material("test", nodes, "out");
+            let problems = translated(&material).err().unwrap_or_default();
+            let is_reported = reported.is_some_and(|name| {
+                let is_about =
+                    |it: &String| it.contains(&format!("{name:?}")) || it.contains("ND_unknown");
+                problems.iter().any(is_about)
+            });
+            assert_eq!(is_reported, reported.is_some(), "{inputs:?}: {problems:?}");
+            assert_eq!(problems.is_empty(), reported.is_none(), "{problems:?}");
+        }
+        for hiding in [
+            vec![("transmission_weight", number(0.0))],
+            vec![glass, ("base_metalness", number(1.0))],
+        ] {
+            let hidden = [
+                deep.clone(),
+                milky.clone(),
+                anisotropy.clone(),
+                dispersive.clone(),
+                abbe_number.clone(),
+            ];
+            let nodes = vec![
+                node(
+                    "surface",
+                    "ND_open_pbr_surface_surfaceshader",
+                    &[hiding.as_slice(), &hidden].concat(),
+                ),
+                node("texture", "ND_unknown", &[]),
+            ];
+            let found = translated(&material("test", nodes, "out"));
+            assert!(found.is_ok(), "{hiding:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn new_reads_the_length_of_the_absorption_in_the_units_of_the_scene() {
+        let glass = |inputs: &[(&str, Input)]| {
+            let inputs = [&[("transmission_weight", number(1.0))], inputs].concat();
+            open_pbr(&inputs)
+        };
+        let table = |metres_per_unit, material: Material| {
+            let mut scene = Scene::new(SceneMetadata {
+                up_axis: UpAxis::Y,
+                metres_per_unit,
+                time_codes_per_second: 24.0,
+                time_range: None,
+            })
+            .unwrap();
+            let mut edit = scene.edit();
+            edit.add_material(material).unwrap();
+            edit.commit().unwrap();
+            MaterialTable::new(&scene, &[1], MaterialUse::Light)
+        };
+        for (depth, metres_per_unit, expected) in [
+            (2.5, 1.0, 0.025),
+            (2.5, 0.01, 2.5),
+            (2.5, 0.001, 25.0),
+            (0.0, 1.0e-300, 0.0),
+            (1.0e-30, 1.0e-30, 0.01),
+        ] {
+            let table = table(
+                metres_per_unit,
+                glass(&[("transmission_depth", number(depth))]),
+            );
+            let [length, ..] = table.unwrap().records[1][12];
+            let error = (f64::from(length) - expected).abs();
+            assert!(error <= 1.0e-6 * expected, "{length} for {expected}");
+        }
+        for (depth, metres_per_unit) in [(1.0, 1.0e-42), (1.0e-40, 1.0e10), (1.0e-37, 1.0)] {
+            let table = table(
+                metres_per_unit,
+                glass(&[("transmission_depth", number(depth))]),
+            );
+            let error = table.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidValue);
+            assert!(error.to_string().contains("depth"), "{error}");
+        }
+        let dispersive = |abbe_number| {
+            glass(&[
+                ("transmission_dispersion_scale", number(0.5)),
+                ("transmission_dispersion_abbe_number", number(abbe_number)),
+            ])
+        };
+        let [_, dispersion, ..] = table(1.0, dispersive(40.0)).unwrap().records[1][12];
+        assert_eq!(dispersion.to_bits(), 0.0125_f32.to_bits());
+        let error = table(1.0, dispersive(1.0e-40)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("Abbe number"), "{error}");
+        assert_eq!(error.to_string().lines().count(), 2, "{error}");
+    }
+
+    #[test]
+    fn new_finds_glass_and_its_dispersion_unless_metal_covers_it() {
+        let glass = |weight, metalness, scale| {
+            open_pbr(&[
+                ("transmission_weight", number(weight)),
+                ("base_metalness", number(metalness)),
+                ("transmission_dispersion_scale", number(scale)),
+            ])
+        };
+        let materials = [
+            glass(0.0, 0.0, 1.0),
+            glass(1.0, 1.0, 1.0),
+            glass(0.25, 0.5, 0.0),
+            glass(1.0, 0.0, 0.5),
+        ];
+        let (mut scene, _) = scene(&[], camera());
+        let mut edit = scene.edit();
+        for material in materials {
+            edit.add_material(material).unwrap();
+        }
+        edit.commit().unwrap();
+        for (used, has_glass, dispersive_count) in [
+            (&[0, 1, 2][..], false, 0),
+            (&[3], true, 0),
+            (&[1, 2, 3, 4, 4], true, 1),
+        ] {
+            let table = MaterialTable::new(&scene, used, MaterialUse::Light).unwrap();
+            assert_eq!(table.has_glass, has_glass, "{used:?}");
+            assert_eq!(table.dispersive_count, dispersive_count, "{used:?}");
         }
     }
 
@@ -1131,7 +1394,7 @@ mod tests {
         assert_eq!(table.indices, [1, 0, 1]);
         assert_eq!(
             table.records,
-            [OpenPbr::default().to_record(Coefficients::default()); 2]
+            [OpenPbr::default().to_record(Coefficients::default(), 1.0); 2]
         );
     }
 
@@ -1169,7 +1432,7 @@ mod tests {
         assert_eq!(table.indices, []);
         assert_eq!(
             table.records,
-            [OpenPbr::default().to_record(Coefficients::default())]
+            [OpenPbr::default().to_record(Coefficients::default(), 1.0)]
         );
     }
 
@@ -1183,6 +1446,11 @@ mod tests {
                     ("specular_color", color(specular)),
                     ("emission_luminance", number(3.0)),
                     ("emission_color", color(Rgb { r: 2.0, ..tint })),
+                    ("transmission_weight", number(0.75)),
+                    ("transmission_color", color(tint)),
+                    ("transmission_depth", number(250.0)),
+                    ("transmission_dispersion_scale", number(0.5)),
+                    ("transmission_dispersion_abbe_number", number(40.0)),
                 ],
             ),
             node(
@@ -1231,6 +1499,7 @@ mod tests {
             r#"cannot translate the materials of the scene: the path tracer cannot use a value outside its range
   material "tinted", node "checker": the definition "ND_checkerboard_color3" has the input "color1", whose value is not from 0 to 1
   material "tinted", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "specular_color", whose value is not from 0 to 1
+  material "tinted", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "transmission_color", whose value is not from 0 to 1
   material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "base_weight", whose value is not from 0 to 1
   material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "emission_color", whose value is below 0 or too large for the renderer
   material "test", node "surface": the definition "ND_open_pbr_surface_surfaceshader" has the input "emission_luminance", whose value is below 0 or too large for the renderer
@@ -1285,6 +1554,38 @@ mod tests {
         for (used, emits_light) in [(&[0, 1, 2][..], false), (&[1, 3], true)] {
             let table = MaterialTable::new(&scene, used, MaterialUse::Light).unwrap();
             assert_eq!(table.emits_light, emits_light, "{used:?}");
+        }
+    }
+
+    #[test]
+    fn check_materials_reports_an_input_of_glass_outside_its_range() {
+        for (name, value, problem) in [
+            ("transmission_weight", number(1.1), "is not from 0 to 1"),
+            ("transmission_color", color(grey(1.2)), "is not from 0 to 1"),
+            ("transmission_depth", number(-1.0), "is below 0"),
+            (
+                "transmission_dispersion_scale",
+                number(-0.1),
+                "is not from 0 to 1",
+            ),
+            (
+                "transmission_dispersion_abbe_number",
+                number(0.0),
+                "is not above 0",
+            ),
+        ] {
+            let mut inputs = BTreeMap::from([
+                ("transmission_weight", number(1.0)),
+                ("transmission_dispersion_scale", number(1.0)),
+            ]);
+            inputs.insert(name, value);
+            let inputs: Vec<_> = inputs.into_iter().collect();
+            let material = open_pbr(&inputs);
+            check(material.clone(), View::default().into()).unwrap();
+            let error = check(material, PathTracingSettings::default().into()).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidValue, "{error}");
+            let part = format!("{name:?}, whose value {problem}");
+            assert!(error.to_string().contains(&part), "{error}");
         }
     }
 
@@ -1412,6 +1713,12 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
     write(1, material.secondBaseColor);
     write(2, material.emissionColor);
     write(3, material.specularColor);
+    write(4, material.transmissionColor);
+    outputs.spectra[10] = float4(
+        material.transmissionWeight,
+        material.absorptionLength,
+        material.dispersion,
+        0.0);
 }
 "#,
             color: None,
@@ -1431,7 +1738,7 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
             let ids = geometry.instance_materials();
             let materials = MaterialTable::new(&scene, ids, MaterialUse::Light).unwrap();
             let buffers = geometry.upload(&materials, &memory(&context)).unwrap();
-            let spectra = Buffer::<[f32; 4]>::zeroed(context.device(), 8).unwrap();
+            let spectra = Buffer::<[f32; 4]>::zeroed(context.device(), 11).unwrap();
             let module = context.load_kernel(&PROBE, None).unwrap();
             let mut call = module.kernel("readMaterial").unwrap().call();
             buffers.bind(&mut call);
@@ -1444,9 +1751,11 @@ void readMaterial(uint3 thread : SV_DispatchThreadID)
                 SpectrumRecord::reflectance(grey(0.18)).unwrap(),
                 SpectrumRecord::emission(Rgb { r: 2.0, ..RED }, None).unwrap(),
                 SpectrumRecord::reflectance(BLUE).unwrap(),
+                SpectrumRecord::reflectance(RED).unwrap(),
             ];
             let expected = expected.map(|it| [it.coefficients, it.rgb]);
-            assert_eq!(spectra.read().unwrap(), expected.as_flattened());
+            let expected = [expected.as_flattened(), &[[0.75, 2.5, 0.0125, 0.0]]].concat();
+            assert_eq!(spectra.read().unwrap(), expected);
         }
     }
 }

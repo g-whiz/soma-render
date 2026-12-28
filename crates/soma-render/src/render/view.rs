@@ -27,8 +27,11 @@ pub enum Kernel {
     /// Simulates the light that the surfaces and the lights of the scene send
     /// to each other, by following random paths of light from the camera.
     ///
-    /// A surface is matte, glossy, or a metal, as the base, the metalness, and
-    /// the specular inputs of its material say, and it can emit light. A
+    /// A surface is matte, glossy, a metal, or glass, as the base, the
+    /// metalness, the specular inputs, and the transmission inputs of its material
+    /// say, and it can emit light. Glass is a closed object whose normals point
+    /// outwards, and it counts as a scattering surface where a path enters and
+    /// where it leaves. A
     /// material with an opacity or a refractive index (`specular_ior` or `ior`)
     /// below 1 is an error, and so is one with a value outside its range, which
     /// [`check_materials`](super::check_materials) describes.

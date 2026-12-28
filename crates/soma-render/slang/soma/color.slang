@@ -7,9 +7,45 @@ public struct SpectrumRecord
     public float4 rgb;
 }
 
+/// One number for each index of refraction that a colour has.
+public interface INumbers
+{
+    static const int COUNT;
+    static This constant(float number);
+    float at(int index);
+    [mutating] void set(int index, float number);
+}
+
+public struct Numbers<let SIZE : int> : INumbers
+{
+    public static const int COUNT = SIZE;
+
+    float numbers[SIZE];
+
+    public static This constant(float number)
+    {
+        This result;
+        for (int index = 0; index < SIZE; index++)
+            result.numbers[index] = number;
+        return result;
+    }
+
+    public float at(int index)
+    {
+        return numbers[index];
+    }
+
+    [mutating]
+    public void set(int index, float number)
+    {
+        numbers[index] = number;
+    }
+}
+
 public interface IColor
 {
     associatedtype Domain;
+    associatedtype Indices : INumbers;
     static Domain sampleDomain(float random);
     static This constant(float value);
     static This evaluate(SpectrumRecord spectrum, Domain domain);
@@ -35,18 +71,46 @@ public interface IColor
     /// narrower features, and sets negative components to 0.
     static This evaluateEmission<S : ISpectrum>(S spectrum, Domain domain);
 
+    static Indices refractiveIndices(float index, float dispersion, Domain domain);
+
+    /// The colour whose components each have the number of their index of
+    /// refraction. Components that share an index are equal.
+    static This ofIndices(Indices numbers);
+
     static float3 toWorkingRgb(This value, Domain domain);
     This plus(This other);
     This times(This other);
     This dividedBy(This other);
     This scaled(float factor);
     This saturated();
+    This raisedTo(float exponent);
     This keepHero();
     float hero();
     float mean();
     float largest();
     static This load(RWStructuredBuffer<float4> buffer, uint slot);
     void store(RWStructuredBuffer<float4> buffer, uint slot);
+}
+
+static const float INDEX_WAVELENGTH = 587.6;
+static const float SHORT_INDEX_WAVELENGTH = 486.1;
+static const float LONG_INDEX_WAVELENGTH = 656.3;
+
+float dispersedIndex(float index, float dispersion, float wavelength)
+{
+    static const float SHORT_RATIO = INDEX_WAVELENGTH / SHORT_INDEX_WAVELENGTH;
+    static const float LONG_RATIO = INDEX_WAVELENGTH / LONG_INDEX_WAVELENGTH;
+    static const float RANGE = SHORT_RATIO * SHORT_RATIO - LONG_RATIO * LONG_RATIO;
+    float ratio = INDEX_WAVELENGTH / wavelength;
+    float place = (ratio - 1.0) * (ratio + 1.0) / RANGE;
+    return max(1.0, index + (index - 1.0) * dispersion * place);
+}
+
+float power(float base, float exponent)
+{
+    if (exponent == 0.0 || base >= 1.0)
+        return 1.0;
+    return base > 0.0 ? exp(exponent * log(base)) : 0.0;
 }
 
 float sampledWavelength(int index)
@@ -59,6 +123,8 @@ public struct Rgb : IColor
     public struct Domain
     {
     }
+
+    public typealias Indices = Numbers<1>;
 
     public float3 value;
 
@@ -100,6 +166,16 @@ public struct Rgb : IColor
         return of(max(sum, float3(0.0)));
     }
 
+    public static Indices refractiveIndices(float index, float dispersion, Domain domain)
+    {
+        return Indices.constant(index);
+    }
+
+    public static Rgb ofIndices(Indices numbers)
+    {
+        return constant(numbers.at(0));
+    }
+
     public static float3 toWorkingRgb(Rgb value, Domain domain)
     {
         return value.value;
@@ -128,6 +204,12 @@ public struct Rgb : IColor
     public Rgb saturated()
     {
         return of(saturate(value));
+    }
+
+    public Rgb raisedTo(float exponent)
+    {
+        return of(float3(
+            power(value.x, exponent), power(value.y, exponent), power(value.z, exponent)));
     }
 
     public Rgb keepHero()
@@ -193,6 +275,7 @@ public struct Spectral<let COUNT : int> : IColor
         public float densities[COUNT];
     }
 
+    public typealias Indices = Numbers<COUNT>;
     static const int ELEMENTS = (COUNT + 3) / 4;
 
     float values[COUNT];
@@ -236,6 +319,22 @@ public struct Spectral<let COUNT : int> : IColor
         This color;
         for (int index = 0; index < COUNT; index++)
             color.values[index] = spectrum.at(domain.wavelengths[index]);
+        return color;
+    }
+
+    public static Indices refractiveIndices(float index, float dispersion, Domain domain)
+    {
+        Indices indices;
+        for (int place = 0; place < COUNT; place++)
+            indices.set(place, dispersedIndex(index, dispersion, domain.wavelengths[place]));
+        return indices;
+    }
+
+    public static This ofIndices(Indices numbers)
+    {
+        This color;
+        for (int index = 0; index < COUNT; index++)
+            color.values[index] = numbers.at(index);
         return color;
     }
 
@@ -285,6 +384,14 @@ public struct Spectral<let COUNT : int> : IColor
         This color;
         for (int index = 0; index < COUNT; index++)
             color.values[index] = saturate(values[index]);
+        return color;
+    }
+
+    public This raisedTo(float exponent)
+    {
+        This color;
+        for (int index = 0; index < COUNT; index++)
+            color.values[index] = power(values[index], exponent);
         return color;
     }
 

@@ -27,6 +27,10 @@ mod color;
 #[cfg(test)]
 mod color_tests;
 mod dome;
+#[cfg(test)]
+mod glass_path_tests;
+#[cfg(test)]
+mod glass_tests;
 mod grid;
 mod identifier;
 mod light;
@@ -58,6 +62,8 @@ mod upload;
 mod view;
 #[cfg(test)]
 mod view_tests;
+#[cfg(test)]
+mod world;
 
 pub use color::{ColorMode, WavelengthCount};
 pub(crate) use identifier::IDENTIFIER_COLORS;
@@ -365,21 +371,17 @@ impl<'gpu> Render<'gpu> {
             .transpose()?
             .unwrap_or_default();
         let SplitChannels { shown, diagnostics } = target.split_channels();
-        let source = Plan::new(target, scene, camera, &geometry)?;
-        let warnings = match &source {
-            Some(Plan::Paths(_, lights)) if lights.is_empty() && !materials.emits_light => {
-                vec![Warning::NoLight]
-            }
-            Some(Plan::Paths(_, lights)) => lights.warnings(),
-            _ => Vec::new(),
-        };
+        let source = Plan::new(target, scene, camera, &geometry, &materials)?;
+        let warnings = source
+            .as_ref()
+            .map_or_else(Vec::new, |plan| plan.warnings(&materials));
         let load = |kernel: &KernelSource| context.load_kernel(kernel, nodes.texture());
         let shows_view = matches!(source, Some(Plan::View(_)));
         let debug_module = (shows_view || !shown.is_empty())
             .then(|| load(&DEBUG))
             .transpose()?;
         let source_module = match &source {
-            Some(Plan::Paths(settings, _)) => Some(load(&path(settings.color))?),
+            Some(Plan::Paths { settings, .. }) => Some(load(&path(settings.color))?),
             Some(Plan::View(_)) | None => debug_module.clone(),
         };
         let has_sequences = diagnostics
@@ -545,7 +547,7 @@ impl<'gpu> Render<'gpu> {
     /// kind.
     ///
     /// The numbers in them cover the complete passes so far. [`Warning::NoLight`]
-    /// is known before the first pass. A new warning comes after the earlier ones.
+    /// and [`Warning::IgnoredDispersion`] are known before the first pass. A new warning comes after the earlier ones.
     ///
     /// # Examples
     ///
@@ -664,7 +666,11 @@ impl<'gpu> Render<'gpu> {
 
 enum Plan {
     View(ViewSource),
-    Paths(PathTracingSettings, LightTable),
+    Paths {
+        settings: PathTracingSettings,
+        lights: LightTable,
+        has_glass: bool,
+    },
 }
 
 impl Plan {
@@ -673,6 +679,7 @@ impl Plan {
         scene: &Scene,
         camera: &Camera,
         geometry: &Geometry<'_>,
+        materials: &MaterialTable,
     ) -> Result<Option<Self>> {
         match target.kernel {
             Kernel::Debug(DebugSettings { view }) => Ok(view.shader_view().map(|shader_view| {
@@ -685,22 +692,48 @@ impl Plan {
             Kernel::PathTracing(settings) => {
                 let lights =
                     LightTable::new(scene, camera.transform.matrix().translation, settings.color)?;
-                Ok(Some(Self::Paths(settings, lights)))
+                Ok(Some(Self::Paths {
+                    settings,
+                    lights,
+                    has_glass: materials.has_glass,
+                }))
             }
         }
+    }
+
+    fn warnings(&self, materials: &MaterialTable) -> Vec<Warning> {
+        let Self::Paths {
+            settings, lights, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let mut warnings = if lights.is_empty() && !materials.emits_light {
+            vec![Warning::NoLight]
+        } else {
+            lights.warnings()
+        };
+        if settings.color == ColorMode::Rgb && materials.dispersive_count > 0 {
+            warnings.push(Warning::IgnoredDispersion {
+                count: materials.dispersive_count,
+            });
+        }
+        warnings
     }
 
     fn geometry_bytes(&self) -> u64 {
         match self {
             Self::View(_) => 0,
-            Self::Paths(_, lights) => lights.byte_count() + SpecularAlbedo::BYTES,
+            Self::Paths {
+                lights, has_glass, ..
+            } => lights.byte_count() + SpecularAlbedo::byte_count(*has_glass),
         }
     }
 
     fn dome_bytes(&self) -> u64 {
         match self {
             Self::View(_) => 0,
-            Self::Paths(_, lights) => lights.dome_byte_count(),
+            Self::Paths { lights, .. } => lights.dome_byte_count(),
         }
     }
 
@@ -709,16 +742,30 @@ impl Plan {
         let sums = buffers * u64::from(pixel_count) * target::PIXEL_BYTES;
         match self {
             Self::View(_) => sums,
-            Self::Paths(settings, _) => sums + PathTracer::byte_count(settings.color, pixel_count),
+            Self::Paths {
+                settings,
+                has_glass,
+                ..
+            } => sums + PathTracer::byte_count(settings.color, pixel_count, *has_glass),
         }
     }
 
     fn allocate(self, module: Module, pixel_count: u32, memory: &Memory<'_>) -> Result<Source> {
         Ok(match self {
             Self::View(view) => Source::View { module, view },
-            Self::Paths(settings, lights) => Source::Paths {
+            Self::Paths {
+                settings,
+                lights,
+                has_glass,
+            } => Source::Paths {
                 module,
-                tracer: Box::new(PathTracer::new(settings, &lights, pixel_count, memory)?),
+                tracer: Box::new(PathTracer::new(
+                    settings,
+                    &lights,
+                    pixel_count,
+                    has_glass,
+                    memory,
+                )?),
             },
         })
     }

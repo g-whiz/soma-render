@@ -27,6 +27,16 @@ public SurfaceInputs<C> surfaceInputs<T : ITexture, C : IColor>(
     inputs.specularWeight = material.specularWeight;
     inputs.roughness = material.roughness;
     inputs.ior = material.ior;
+    inputs.transmissionWeight = material.transmissionWeight;
+    inputs.isFront = point.isFront;
+    inputs.transmissionTint = C.constant(1.0);
+    inputs.interiorIndices = C.Indices.constant(material.ior);
+    if (material.isGlass())
+    {
+        inputs.interiorIndices = C.refractiveIndices(material.ior, material.dispersion, domain);
+        if (material.absorptionLength == 0.0)
+            inputs.transmissionTint = C.evaluate(material.transmissionColor, domain);
+    }
     return inputs;
 }
 

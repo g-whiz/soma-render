@@ -28,7 +28,9 @@ pub enum ColorMode {
     /// Red, green, and blue, as linear Rec. 709 values.
     ///
     /// Linear means that the numbers are proportional to light, and Rec. 709 is
-    /// the standard that defines the red, green, and blue of sRGB.
+    /// the standard that defines the red, green, and blue of sRGB. Glass has no
+    /// dispersion in these colours, which means that it does not split white light
+    /// into a rainbow.
     Rgb,
     /// The light at a few wavelengths, which each sample draws at random from
     /// 360 to 830 nanometres.

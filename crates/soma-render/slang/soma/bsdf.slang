@@ -21,10 +21,14 @@ public struct SurfaceInputs<C : IColor>
 {
     public C baseColor;
     public C specularColor;
+    public C transmissionTint;
+    public C.Indices interiorIndices;
     public float metalness;
     public float specularWeight;
     public float roughness;
     public float ior;
+    public float transmissionWeight;
+    public bool isFront;
 }
 
 public interface ISurfaceBsdf<C : IColor> : IBsdf<C>

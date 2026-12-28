@@ -80,9 +80,17 @@ pub(super) fn triangle() -> Mesh {
 }
 
 pub(super) fn scene(placed: &[(Mesh, Affine3)], camera: Camera) -> (Scene, CameraId) {
+    scene_in_units(1.0, placed, camera)
+}
+
+pub(super) fn scene_in_units(
+    metres_per_unit: f64,
+    placed: &[(Mesh, Affine3)],
+    camera: Camera,
+) -> (Scene, CameraId) {
     let mut scene = Scene::new(SceneMetadata {
         up_axis: UpAxis::Y,
-        metres_per_unit: 1.0,
+        metres_per_unit,
         time_codes_per_second: 24.0,
         time_range: None,
     })

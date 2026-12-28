@@ -286,7 +286,7 @@ public TriangleCorners triangleCorners(SceneData scene, Hit hit)
     return triangle;
 }
 
-static const uint MATERIAL_ELEMENTS = 10;
+static const uint MATERIAL_ELEMENTS = 13;
 
 public struct Material
 {
@@ -294,6 +294,7 @@ public struct Material
     public SpectrumRecord secondBaseColor;
     public SpectrumRecord specularColor;
     public SpectrumRecord emissionColor;
+    public SpectrumRecord transmissionColor;
     public float2 tiling;
     public float2 offset;
     public float baseWeight;
@@ -303,7 +304,23 @@ public struct Material
     public float roughness;
     public float ior;
     public float opacity;
+    public float transmissionWeight;
+    public float absorptionLength;
+    public float dispersion;
     public bool hasTexture;
+
+    public bool isGlass()
+    {
+        return transmissionWeight > 0.0 && metalness < 1.0;
+    }
+}
+
+public struct Interior
+{
+    public SpectrumRecord color;
+    public float absorptionLength;
+    public float specularWeight;
+    public float ior;
 }
 
 SpectrumRecord spectrumOf(float4 coefficients, float3 rgb, float illuminant)
@@ -323,6 +340,8 @@ public Material loadMaterial(SceneData scene, uint materialSlot)
     float4 emission = scene.materials[first + 3];
     float4 surface = scene.materials[first + 4];
     float4 placement = scene.materials[first + 5];
+    float4 transmission = scene.materials[first + 10];
+    float4 interior = scene.materials[first + 12];
 
     Material material;
     material.baseColor = spectrumOf(scene.materials[first + 6], base.xyz, NO_ILLUMINANT);
@@ -341,5 +360,22 @@ public Material loadMaterial(SceneData scene, uint materialSlot)
     material.hasTexture = surface.w != 0.0;
     material.tiling = placement.xy;
     material.offset = placement.zw;
+    material.transmissionColor =
+        spectrumOf(scene.materials[first + 11], transmission.xyz, NO_ILLUMINANT);
+    material.transmissionWeight = transmission.w;
+    material.absorptionLength = interior.x;
+    material.dispersion = interior.y;
     return material;
+}
+
+public Interior loadInterior(SceneData scene, uint materialIndex)
+{
+    uint first = MATERIAL_ELEMENTS * materialIndex;
+    Interior interior;
+    interior.color = spectrumOf(
+        scene.materials[first + 11], scene.materials[first + 10].xyz, NO_ILLUMINANT);
+    interior.absorptionLength = scene.materials[first + 12].x;
+    interior.specularWeight = scene.materials[first + 2].w;
+    interior.ior = scene.materials[first + 4].y;
+    return interior;
 }

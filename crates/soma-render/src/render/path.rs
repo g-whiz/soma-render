@@ -45,14 +45,6 @@ pub(super) fn shader_constants() -> String {
     )
 }
 
-pub(crate) const fn path(color: ColorMode) -> KernelSource {
-    KernelSource {
-        file: "path.slang",
-        body: BODY,
-        color: Some(color),
-    }
-}
-
 const BODY: &str = r#"
 export struct SceneBsdf : ISceneBsdf = DefaultBsdf;
 
@@ -119,11 +111,21 @@ void accumulate(uint3 thread : SV_DispatchThreadID)
 }
 "#;
 
+pub(crate) const fn path(color: ColorMode) -> KernelSource {
+    KernelSource {
+        file: "path.slang",
+        body: BODY,
+        color: Some(color),
+    }
+}
+
 pub(super) struct PathTracer {
     settings: PathTracingSettings,
     pub(super) techniques: Techniques,
     lights: LightBuffers,
     albedo: AlbedoBuffers,
+    medium: Buffer<u32>,
+    has_glass: bool,
     origin: Buffer<[f32; 4]>,
     direction: Buffer<[f32; 4]>,
     hit: Buffer<[u32; 4]>,
@@ -169,15 +171,17 @@ impl Stage {
 }
 
 impl PathTracer {
-    pub(super) fn byte_count(color: ColorMode, pixel_count: u32) -> u64 {
+    pub(super) fn byte_count(color: ColorMode, pixel_count: u32, has_glass: bool) -> u64 {
         let vectors = 5 + 5 * u64::from(elements(color));
-        u64::from(pixel_count) * (vectors * PIXEL_BYTES + QUEUES * 4)
+        let words = QUEUES + u64::from(has_glass);
+        u64::from(pixel_count) * (vectors * PIXEL_BYTES + words * 4)
     }
 
     pub(super) fn new(
         settings: PathTracingSettings,
         lights: &LightTable,
         pixel_count: u32,
+        has_glass: bool,
         memory: &Memory<'_>,
     ) -> Result<Self> {
         let vectors = || memory.film(pixel_count);
@@ -187,7 +191,9 @@ impl PathTracer {
             settings,
             techniques: Techniques::Both,
             lights: lights.upload(memory)?,
-            albedo: SpecularAlbedo::load().upload(memory)?,
+            albedo: SpecularAlbedo::load(has_glass).upload(memory)?,
+            medium: memory.film(if has_glass { pixel_count } else { 1 })?,
+            has_glass,
             origin: vectors()?,
             direction: vectors()?,
             hit: memory.film(pixel_count)?,
@@ -272,7 +278,8 @@ impl PathTracer {
             call.set("inputs.settings.depth", step.depth)
                 .set("inputs.settings.queue", u32::from(step.queue == 1))
                 .set("inputs.settings.techniques", self.techniques.mask())
-                .set("inputs.settings.groupsAcross", across);
+                .set("inputs.settings.groupsAcross", across)
+                .set("inputs.settings.hasGlass", u32::from(self.has_glass));
         }
         let groups = match stage {
             Stage::Reset => [1, 1, 1],
@@ -299,7 +306,8 @@ impl PathTracer {
                 &self.path_queues[1 - step.queue],
             )
             .bind("outputs.path.shadowQueue", &self.shadow_queue)
-            .bind("outputs.path.counters", &self.counters);
+            .bind("outputs.path.counters", &self.counters)
+            .bind("outputs.path.medium", &self.medium);
     }
 }
 
@@ -329,7 +337,9 @@ mod tests {
             (spectral(5), 252),
             (spectral(8), 252),
         ] {
-            assert_eq!(PathTracer::byte_count(color, 1000), 1000 * bytes, "{color}");
+            let byte_count = |has_glass| PathTracer::byte_count(color, 1000, has_glass);
+            assert_eq!(byte_count(false), 1000 * bytes, "{color}");
+            assert_eq!(byte_count(true), 1000 * (bytes + 4), "{color}");
         }
     }
 }
