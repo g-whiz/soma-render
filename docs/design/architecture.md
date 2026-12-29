@@ -3,16 +3,16 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | The goals, scope, component boundaries, decisions, and risks of Soma Render |
 
 ## 1. Scope
 
-Soma Render is a free and open source path tracer that runs on the graphics processing unit (GPU), written in Rust and Slang. This document states its goals, the owner's decisions, and the proposed architecture. `docs/design/roadmap.md` orders the work into the milestones `M0` to `M7`, and each component gets its own design document before its code.
+Soma Render is a free and open source path tracer that runs on the graphics processing unit (GPU), written in Rust and Slang. This document states its goals, the owner's decisions, and the proposed architecture. `docs/design/roadmap.md` orders the work into the milestones `M0` to `M8`, and each component gets its own design document before its code.
 
 Section 10 holds the owner's decisions, labelled `DEC-n`. A paragraph labelled `PRP-n` is a proposal that the owner has not decided, and a design document that relies on it cites its label. `docs/design/rendering-core.md` owns the labels `COR-n`, `docs/design/scene-and-usd.md` owns the labels `SCN-n`, and `docs/design/transmission.md` owns the labels `TRN-n`.
 
-Statements about other projects hold as of 2026-12-24, and those about slang-rust and the USD readers as of 2026-12-25. No technique in this document has been benchmarked in Soma Render.
+Statements about other projects hold as of 2026-12-24, those about slang-rust and the USD readers as of 2026-12-25, and those in PRP-49 to PRP-53 as of 2026-12-29. No technique in this document has been benchmarked in Soma Render.
 
 ## 2. Terminology
 
@@ -54,6 +54,17 @@ This document adds these terms to those of Section 2.2 of `docs/writing-document
 - compound lens: A lens that consists of several glass elements.
 - phase function: A function that says how the light that a medium scatters is distributed over the directions.
 - VDB: A file format for sparse volumes.
+- Alembic: A file format for baked, animated geometry. Its files have the form Ogawa or the older form HDF5.
+- face set: A named group of faces of a mesh in an Alembic file.
+- UDIM: A numbering of image files, each of which covers one tile of UV space, so that one texture can consist of many files.
+- ACES: The colour encoding system of the Academy of Motion Picture Arts and Sciences, a set of colour spaces and display transforms for film production.
+- OpenColorIO: A library that converts colours as a configuration file describes, such as one for ACES.
+- Cryptomatte: A convention for storing masks of objects and materials in an EXR file, with the partial coverage of each pixel.
+- IES profile: A file with the measured distribution of the light of a lamp over the directions, in a format of the Illuminating Engineering Society.
+- light linking: Choosing which objects a light affects.
+- Hydra: The rendering interface of OpenUSD.
+- render delegate: A plugin through which an application that uses Hydra renders with a given renderer.
+- host: An application that loads a renderer as a plugin, such as Houdini or Blender.
 - cooperative vector: A vector that a GPU multiplies with a matrix in memory in one operation, used to evaluate small neural networks.
 - stylized rendering: Rendering that aims for a chosen look, such as that of animation, instead of physical accuracy.
 - toon shading: A form of stylized rendering that shows surfaces in a few flat colour bands, often with outlines.
@@ -107,6 +118,14 @@ PRP-5. The first reader uses the Rust crate `openusd` [OPENUSD-RS], and `DEC-25`
 
 PRP-6. The renderer reports an error for a scene that does not fit in GPU memory, because the first releases do not stream scene data (`DEC-14`).
 
+`DEC-38` calls for Alembic. The route is a proposal.
+
+PRP-49. Bindings to the official C++ library of Alembic [ALEMBIC], which is under BSD-3-Clause, form a crate of their own (`DEC-23`, `DEC-25`). A separate reader on these bindings fills the scene model, because PRP-30 keeps the bindings free of the GPL crates. It reads Ogawa files with meshes, subdivision surfaces, curves, points, cameras, transforms, and face sets. A file in the HDF5 form gives an error that names the form.
+
+The reader does not use usdAbc, the Alembic plugin of OpenUSD, because that plugin drops face sets, which can hold the assignment of materials to faces (Section 4.1 of `docs/research/studio-formats.md`).
+
+The scene model and the kernels need curves, points, and subdivision surfaces before the reader can deliver them. The design also has to settle how a scene names an Alembic file and how a face set gets its material.
+
 ### 4.3. Progressive Rendering
 
 PRP-7. A render proceeds in passes, can be cancelled between passes, and writes one buffer per pass. A caller can show a partial image, and the deep Blender integration of `DEC-10` needs all three properties. Adding them after the kernels exist would change every kernel.
@@ -114,6 +133,8 @@ PRP-7. A render proceeds in passes, can be cancelled between passes, and writes 
 ### 4.4. Image Output
 
 PRP-8. The renderer accumulates into a storage buffer and writes the high dynamic range (HDR) image from it. The missing HDR textures of slang-rust (Section 8.2) therefore do not delay the first image.
+
+PRP-51. The renderer writes Cryptomatte (`DEC-38`) without a further library (Section 6 of `docs/research/studio-formats.md`). The film has to store several identifiers with their coverage for each pixel, because the identifiers of PRP-10 hold only one.
 
 ### 4.5. Denoising
 
@@ -142,6 +163,14 @@ Each method states whether it adds bias, and one that does gets a row in the tab
 Methods are compared at equal render time as well as at equal sample counts, because a method can lower the noise of each sample and still cost more time than it saves.
 
 An exchangeable method is not automatically one that users can write. `DEC-12` and later decisions name the extension points.
+
+### 4.7. Hydra Render Delegate
+
+`DEC-38` calls for a Hydra render delegate. How it is built and tested is a proposal.
+
+PRP-53. The delegate is a thin C++ plugin over a C interface to the renderer library. It probably has to be built for each host version (Section 8.1 of `docs/research/studio-formats.md`). It turns each change that Hydra reports into an edit of the scene model (PRP-4), so an edit does not load the scene again.
+
+The delegate is developed and tested first with usdview, the viewer of OpenUSD, and then in Blender, because both are free. Houdini follows when a licence is available (`OPQ-9`). `OPQ-10` covers the licence of the delegate in a proprietary host.
 
 ## 5. Kernels
 
@@ -267,6 +296,8 @@ PRP-36. The path tracer stays the default kernel for final images. The EXR file 
 
 PRP-16. The spectral build uses hero wavelength sampling, in which each path carries a few wavelengths chosen together. The path draws them at random from a continuous range (COR-28), so the renderer has no fixed set of wavelengths. The tests run on both builds, because a change tested on one can break the other.
 
+PRP-50. OpenColorIO (`DEC-38`) is used through bindings to its official library [OPENCOLORIO]. The library generates no Slang code (Section 7 of `docs/research/studio-formats.md`), so the design chooses between converting colours on the CPU and translating the shader code that the library generates. The design also relates ACEScg, the working space of ACES, to the working space of COR-27.
+
 ### 5.6. Stylized Rendering
 
 `DEC-17` calls for stylized rendering. How the renderer provides it is a proposal.
@@ -285,15 +316,15 @@ A stylized image is not an unbiased estimate of physical light transport, and th
 
 PRP-33. For a position, a volume gives the renderer its absorption, scattering, and emission in the colour type of `DEC-7`, and its phase function. The core reads a volume only through this interface, so a new kind of volume needs no change to the core.
 
-The design of `M4` chooses the estimator of the core, and it states whether that estimator adds bias (`DEC-2`).
+The design of `M5` chooses the estimator of the core, and it states whether that estimator adds bias (`DEC-2`).
 
 ### 5.8. Preview Kernel
 
 `DEC-28` calls for a fast, biased integrator for previews and for a neural radiance cache. How the renderer provides them is a proposal.
 
-PRP-37. The preview kernel is a kernel of its own beside the path tracer and the debug kernel, and it shares the scene, the materials, and the lights with them. It comes with the viewer of `M6`, and the command-line tool can select it too.
+PRP-37. The preview kernel is a kernel of its own beside the path tracer and the debug kernel, and it shares the scene, the materials, and the lights with them. It comes with the viewer of `M7`, and the command-line tool can select it too.
 
-The design of `M6` chooses how the preview kernel saves time. The candidates are fewer bounces, clamping of bright samples, reuse of samples between pixels and frames, a radiance cache, and a denoiser.
+The design of `M7` chooses how the preview kernel saves time. The candidates are fewer bounces, clamping of bright samples, reuse of samples between pixels and frames, a radiance cache, and a denoiser.
 
 PRP-38. The first radiance cache uses no neural network and is for the preview kernel. A neural radiance cache follows once the renderer can train (`DEC-8`).
 
@@ -333,7 +364,7 @@ PRP-41. The cameras that users write (`DEC-30`) implement the interface of PRP-4
 
 PRP-42. The first feature is a procedural volume inside glass, whose absorption or scattering varies with the position, such as the swirls in a marble. A user writes it in Slang behind the interface of PRP-33. The surface of the glass bounds the volume and refracts with a constant index of refraction. The current medium of TRN-15 tells the core which volume a path is in.
 
-The light that is lost along a segment has no closed formula for an arbitrary function of the user. The estimator that the design of `M4` chooses (Section 5.7) therefore has to cover this case. If it needs an upper bound on the absorption and scattering, the design says how the user states the bound and what happens when it is too low.
+The light that is lost along a segment has no closed formula for an arbitrary function of the user. The estimator that the design of `M5` chooses (Section 5.7) therefore has to cover this case. If it needs an upper bound on the absorption and scattering, the design says how the user states the bound and what happens when it is too low.
 
 A colour that the medium gives as RGB needs the conversion on the GPU of COR-35. Shadow rays stop at glass (TRN-17), so clouded glass lit by a small light is noisy.
 
@@ -358,6 +389,10 @@ PRP-18. A compiler written in Rust translates MaterialX graphs to Slang. The off
 `DEC-12` sets which parts of the renderer users can extend first. `DEC-27` adds volumes, and `DEC-30` adds cameras.
 
 PRP-19. A user's Slang node lives in a node library, and a scene refers to it by name. The scene file does not carry the source, because UsdMtlx, the MaterialX plugin of OpenUSD, does not support custom nodes that a scene defines locally with source code [USDMTLX]. When no library provides a node, the renderer returns an error that names it, because a silent substitute would give a wrong image.
+
+### 6.4. Image Textures
+
+PRP-52. Tiled, mipmapped textures such as `.tx` files (`DEC-38`) are read through bindings to the official library OpenImageIO [OPENIMAGEIO]. The renderer finds the files of a UDIM texture from the token `<UDIM>` in its path.
 
 ## 7. Neural Primitives
 
@@ -417,7 +452,7 @@ PRP-25. The tests have these layers:
 
 ## 10. Decisions of the Owner
 
-These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, `DEC-27` to `DEC-35` on 2026-12-27, and `DEC-36` and `DEC-37` on 2026-12-28.
+These decisions bind every design document until the owner changes them. The owner made `DEC-1` to `DEC-16` on 2026-12-24, `DEC-17` to `DEC-24` on 2026-12-25, `DEC-25` and `DEC-26` on 2026-12-26, `DEC-27` to `DEC-35` on 2026-12-27, `DEC-36` and `DEC-37` on 2026-12-28, and `DEC-38` on 2026-12-29.
 
 - `DEC-1`, licence: GPL-3.0-or-later. A dual-licensing regime will be considered in the future, in which a user could take a proprietary licence and so use NVIDIA DLSS and other proprietary plugins.
 - `DEC-2`, unbiased rendering: the renderer advertises itself as capable of unbiased rendering, and the documentation states which features add bias. Some neural primitives may have to give up unbiasedness.
@@ -445,17 +480,18 @@ These decisions bind every design document until the owner changes them. The own
 - `DEC-24`, dome light: a basic dome light with an HDR image is part of `M1`.
 - `DEC-25`, format libraries: for a file format, bindings to a mature, official library are preferred over an immature, unofficial Rust crate. For USD, the first reader uses the crate `openusd`, and a separate crate (`DEC-23`) with bindings to the C++ OpenUSD library of Pixar follows when the MaterialX work of `M2` starts. If the bindings work well, they may replace `openusd` completely.
 - `DEC-26`, denoising: denoisers, including neural ones, are exchangeable behind one interface. A denoiser takes the finished image and guide images of the base colour, the normals, the depth, and the noise level, and returns a denoised image. The interface leaves room for neighbouring frames from the start, because denoising each frame alone can make an animation flicker (`DEC-18`). Denoising is off by default, the original image always stays in the EXR file, and data channels are never denoised (PRP-10). Open Image Denoise of Intel is the likely first denoiser, once its licence is checked against `DEC-21`. Sample sequences with less noise come before any denoiser, soon after the first path-traced image.
-- `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M4` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M4` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
+- `DEC-27`, glass and volumes: `M2` includes glass, with dispersion, and with absorption for coloured glass. `M5` starts with one shared volume core, on which fog, scattering inside objects, subsurface scattering, and Gaussian volumes build. `M5` also brings volumes from VDB files, procedural volumes written in Slang, and neural volumes to this core, behind one interface that researchers can implement. The candidates for reading VDB files are OpenVDB and NanoVDB, once their licences are checked against `DEC-21`.
 - `DEC-28`, neural and biased features: neural importance sampling, neural denoising (`DEC-26`), and a neural radiance cache are wanted, and so is a faster, biased path tracing integrator for previews in the viewport. Their milestones are not decided.
 - `DEC-29`, noise estimate: when the image has the channel `variance`, each pixel divides its samples among four sequences. Without the channel, only the pilot round of `DEC-37` may do so. An image with the channel has slightly more noise and differs from the one without it. In return, the estimate is right on average, which the usual formula for one sequence is not (COR-80).
 - `DEC-30`, camera lenses: camera lens modelling is on the roadmap, for example different focal lengths and types of lens. Depth of field is part of `M2`. Users may write their own cameras in Slang, once the built-in ones have proven the interface.
 - `DEC-31`, dispersion: chromatic dispersion is a feature of the spectral build only.
 - `DEC-32`, thin materials: thin-walled glass, such as window panes, and thin films come after the first version of glass.
-- `DEC-33`, media in glass: patterns inside glass are part of `M4`. Gradients that bend light come later.
-- `DEC-34`, adaptive sampling: it is part of `M5`, to improve performance, with more samples for the noisier parts of an image. The methods that decide how many samples each pixel gets are ideally exchangeable, for example uniform, standard adaptive, and neural adaptive sampling. The first adaptive version has no neural network. Its pilot round measures the noise, and an independent main round then spends its samples where they are needed. After that, a small network that improves only the noise estimate of the pilot round is an optional experiment. It stays only if it clearly beats simple smoothing on scenes that it has not seen. Neural Russian roulette and splitting is planned as a separate feature.
+- `DEC-33`, media in glass: patterns inside glass are part of `M5`. Gradients that bend light come later.
+- `DEC-34`, adaptive sampling: it is part of `M6`, to improve performance, with more samples for the noisier parts of an image. The methods that decide how many samples each pixel gets are ideally exchangeable, for example uniform, standard adaptive, and neural adaptive sampling. The first adaptive version has no neural network. Its pilot round measures the noise, and an independent main round then spends its samples where they are needed. After that, a small network that improves only the noise estimate of the pilot round is an optional experiment. It stays only if it clearly beats simple smoothing on scenes that it has not seen. Neural Russian roulette and splitting is planned as a separate feature.
 - `DEC-35`, exchangeable methods: existing features are reworked for exchangeable methods, and an interface is built together with its second method. Section 6 of `docs/design/roadmap.md` lists the approved features, their milestones, and the features that stay as they are.
 - `DEC-36`, choice of colour: the compile time in `DEC-7` is the time when Slang compiles the shaders, so one `soma` program offers both the spectral and the RGB build, and the caller chooses. Spectral is the default.
 - `DEC-37`, pilot round: the pilot round of adaptive sampling (`DEC-34`) may use the four sequences of `DEC-29` when the image does not have the channel `variance`.
+- `DEC-38`, studio pipeline: Soma Render should be a reasonable choice for a commercial studio. `M2` includes UDIM textures and tiled, mipmapped textures such as `.tx` files. `M4`, a new milestone after the first release, holds Alembic, OpenColorIO, Cryptomatte, the missing parts of USD (light linking, IES profiles, and camera exposure), motion blur, and a Hydra render delegate. Deep and multi-part EXR files, the formats FBX, glTF, OBJ, and STL, and delegates for Maya and Katana have no milestone yet. The owner has no Houdini licence for tests now.
 
 ## 11. Risks
 
@@ -481,23 +517,28 @@ PRP-30. A bindings crate with a permissive licence (`DEC-23`) does not depend on
 | --- | --- | --- |
 | `OPQ-3` | Which format does a node library use after `M1`, when it holds several files and nodes that declare their own inputs? COR-59 answers the question for `M1` only | `M2` |
 | `OPQ-4` | Which USD schemas describe neural assets, other than Gaussian splats? | `M3` |
-| `OPQ-5` | Which route does the Blender integration take: an add-on with a separate process, a library inside the Blender process, or Hydra, the rendering interface of OpenUSD? | `M7` |
+| `OPQ-5` | Which route does the Blender integration take: an add-on with a separate process, a library inside the Blender process, or Hydra, through the delegate of PRP-53? | `M8` |
 | `OPQ-6` | What are the terms of a dual-licensing regime, and under which contribution terms would outside code be accepted? | The first proprietary plugin or outside contribution |
-| `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M5` |
-| `OPQ-8` | Does the owner split `M4`, which has eight deliverables, into two milestones? | `M4` |
+| `OPQ-7` | Do caustics from small, bright lights need a method of their own? A basic path tracer shows them with much noise, and it is unknown whether path guiding (PRP-35) is enough | `M6` |
+| `OPQ-8` | Does the owner split `M5`, which has eight deliverables, into two milestones? | `M5` |
+| `OPQ-9` | When does a Houdini licence for tests become available, and does Houdini Apprentice, the free edition, allow a third-party delegate (Section 9 of `docs/research/studio-formats.md`)? | `M4`, for the tests in Houdini (PRP-53) |
+| `OPQ-10` | May a delegate under GPL-3.0-or-later load into a proprietary host such as Houdini, and does the owner grant an additional permission under section 7 of the GPL for that, or a second licence (`DEC-1`)? Third-party GPL code would limit the choice (PRP-29) | `M4`, before the delegate is offered for a proprietary host |
 
 ## 13. Security Considerations
 
-PRP-27. Scene files, images, VDB files, and ONNX models can come from other people, so each reader treats its input as untrusted and returns an error for a malformed file. A user Slang node is code that runs on the GPU, and a user installs a node library only from a source that they trust. Under PRP-19, the renderer runs no Slang code that a scene file carries.
+PRP-27. Scene files, Alembic files, images, IES profiles, OpenColorIO configurations with their lookup tables, VDB files, and ONNX models can come from other people, so each reader treats its input as untrusted and returns an error for a malformed file. A user Slang node is code that runs on the GPU, and a user installs a node library only from a source that they trust. Under PRP-19, the renderer runs no Slang code that a scene file carries.
 
 ## 14. References
 
+- [ALEMBIC] Alembic, <https://github.com/alembic/alembic>.
 - [CONDOR2025] "Don't Splat your Gaussians", ACM Transactions on Graphics, 2025, <https://arxiv.org/abs/2405.15425>.
 - [LAINE2013] Laine et al., "Megakernels Considered Harmful: Wavefront Path Tracing on GPUs", 2013, <https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus>.
 - [LAYERSTACK] The crate `layerstack`, <https://github.com/forest-rs/layerstack>.
 - [MATERIALX-LOG] MaterialX change log, <https://raw.githubusercontent.com/AcademySoftwareFoundation/MaterialX/main/CHANGELOG.md>.
 - [OCTANE-INFO] Octane documentation, Info Channels kernel, <https://docs.otoy.com/standaloneSE/InfoChannelKernel.html>.
 - [OCTANE-KERNELS] Octane documentation, render kernel types, <https://docs.otoy.com/standaloneSE/RenderKernelTypes.html>.
+- [OPENCOLORIO] OpenColorIO, Academy Software Foundation, <https://github.com/AcademySoftwareFoundation/OpenColorIO>.
+- [OPENIMAGEIO] OpenImageIO, Academy Software Foundation, <https://github.com/AcademySoftwareFoundation/OpenImageIO>.
 - [OPENPBR] OpenPBR, Academy Software Foundation, <https://github.com/AcademySoftwareFoundation/OpenPBR>.
 - [OPENPBR-BSDF] Adobe, `openpbr-bsdf`, <https://github.com/adobe/openpbr-bsdf>.
 - [OPENUSD-RS] The crate `openusd`, <https://github.com/mxpv/openusd>.

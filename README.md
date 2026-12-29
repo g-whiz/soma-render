@@ -63,7 +63,7 @@ target/release/soma render crates/soma-render-cli/tests/data/golden/scene.usda -
 - The [rendering core design](https://github.com/g-whiz/soma-render/blob/main/docs/design/rendering-core.md) describes the kernels, textures written in Slang, and every command and option of `soma`.
 - The [scene and USD design](https://github.com/g-whiz/soma-render/blob/main/docs/design/scene-and-usd.md) describes the scene model and which parts of USD the reader supports.
 - The [transmission design](https://github.com/g-whiz/soma-render/blob/main/docs/design/transmission.md) describes refraction, dispersion, and absorption in glass.
-- The [research documents](https://github.com/g-whiz/soma-render/tree/main/docs/research) cover adaptive sampling and the features of the renderer Octane.
+- The [research documents](https://github.com/g-whiz/soma-render/tree/main/docs/research) cover adaptive sampling, the features of the renderer Octane, and the file formats that studios use.
 - The [agent instructions](https://github.com/g-whiz/soma-render/blob/main/AGENTS.md) hold the rules of the repository.
 
 ## Contributing

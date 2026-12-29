@@ -3,18 +3,18 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-27 |
+| Date | 2026-12-29 |
 | Applies to | The milestones of Soma Render, what each needs from slang-rust, the Octane parity track, and the rework for exchangeable methods |
 
 ## 1. Scope
 
 This document orders the work on Soma Render into milestones. `docs/design/architecture.md` owns the goals, the terms, the decisions `DEC-n`, the proposals `PRP-n`, the risks `RSK-n`, and the open questions `OPQ-n`. `docs/design/rendering-core.md` owns the proposals `COR-n`. The design document of each component holds the detail that this plan leaves out.
 
-The owner approved the milestones, their order, and the contents that Section 3 lists (`DEC-16`). Everything else here is a proposal unless it cites a `DEC` label, including the dependencies, the exit criteria, and the lists of slang-rust features. The roadmap has no dates.
+The owner approved the milestones, their order, and the contents that Section 3 lists (`DEC-16`, `DEC-38`). Everything else here is a proposal unless it cites a `DEC` label, including the dependencies, the exit criteria, and the lists of slang-rust features. The roadmap has no dates.
 
 ## 2. Terminology
 
-- milestone: A set of deliverables that is finished when its exit criteria hold, labelled `M0` to `M7`.
+- milestone: A set of deliverables that is finished when its exit criteria hold, labelled `M0` to `M8`.
 - exit criterion: A condition that a person or a test can check, and that must hold before the milestone is finished.
 - parity track: The work toward Octane parity that runs across the milestones (Section 5).
 
@@ -24,12 +24,13 @@ The owner approved the milestones, their order, and the contents that Section 3 
 | --- | --- | --- |
 | `M0` | Repository and founding documents | None |
 | `M1` | End-to-end slice: command-line tool, USD, debug kernel, then a path tracer, OpenPBR, a basic dome light (`DEC-24`), an HDR image, and one user Slang texture | `M0`, and slang-rust 1.0.0 (`DEC-20`, PRP-24) |
-| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), depth of field (`DEC-30`), noise, and implicit geometry | `M1` |
+| `M2` | MaterialX graphs to Slang, bindings to C++ OpenUSD (`DEC-25`), glass with dispersion (`DEC-27`), depth of field (`DEC-30`), UDIM and tiled, mipmapped textures (`DEC-38`), noise, and implicit geometry | `M1` |
 | `M3` | Neural inference, ONNX import, neural materials, and the first release | `M1` for the inference, `M2` for the release |
-| `M4` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), media that vary with the position inside glass (`DEC-33`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
-| `M5` | Many lights, path guiding, shader execution reordering, opacity micromaps, denoising, and adaptive sampling (`DEC-34`) | `M1`, and `M3` if the optional network of PRP-45 enters the renderer |
-| `M6` | Python bindings and interactive viewer | `M3`, and `M5` if the preview kernel uses a denoiser |
-| `M7` | Blender integration | `M6` for the interactive use of the renderer, and `OPQ-5` |
+| `M4` | Studio pipeline (`DEC-38`): Alembic, OpenColorIO, Cryptomatte, light linking, IES profiles, camera exposure, motion blur, and a Hydra render delegate | `M2` for the bindings to C++ OpenUSD and the image textures, and `M3`, because the first release comes before it |
+| `M5` | The volume core, then fog, subsurface scattering, and VDB, procedural, neural, and Gaussian volumes (`DEC-27`), media that vary with the position inside glass (`DEC-33`), and neural SDFs | `M3` for the shared neural layer, `M2` for implicit geometry and transmission |
+| `M6` | Many lights, path guiding, shader execution reordering, opacity micromaps, denoising, and adaptive sampling (`DEC-34`) | `M1`, and `M3` if the optional network of PRP-45 enters the renderer |
+| `M7` | Python bindings and interactive viewer | `M3`, and `M6` if the preview kernel uses a denoiser |
+| `M8` | Blender integration | `M7` for the interactive use of the renderer, and `OPQ-5` |
 
 By `DEC-5` and `DEC-20`, a slang-rust release provides each missing feature before the milestone that needs it. Section 8.2 of `docs/design/architecture.md` lists what is missing, and Section 4 uses the names of that list.
 
@@ -46,13 +47,14 @@ Deliverables:
 - A USD reader on these bindings, beside the one on `openusd`.
 - The transmission of OpenPBR, with refraction, dispersion through the mechanism of COR-31, and absorption for coloured glass (`DEC-27`), as `docs/design/transmission.md` specifies.
 - A thin lens with depth of field (`DEC-30`), which is the first step of PRP-39.
+- UDIM textures, and tiled, mipmapped textures such as `.tx` files (`DEC-38`, PRP-52).
 - The first noise types, as Slang nodes.
 - Implicit geometry as an extension point, so that a user can add a shape written in Slang (`DEC-12`).
 
 | Feature of slang-rust | Use |
 | --- | --- |
 | Bindless access | Materials that read any number of images |
-| Mipmapped textures | Filtered image textures |
+| Mipmapped textures | Filtered image textures, among them `.tx` files |
 | HDR textures | HDR image textures |
 
 Implicit geometry starts from the AABB acceleration structures that exist. Transmission extends the OpenPBR material of `M1`, so it needs no feature that slang-rust lacks and does not wait for the compiler. The same holds for the thin lens, which extends the camera of `M1`.
@@ -65,6 +67,8 @@ Exit criteria:
 - In the spectral build, a narrow white light seen through a glass prism spreads into a spectrum. Each wavelength appears at the angle that Snell's law gives at both faces for the index of refraction at that wavelength. Images of the prism with 1, 4, and 8 wavelengths agree within their statistical error.
 - Light that crosses a slab of coloured glass is absorbed as the Beer-Lambert law gives for the length of its path in the glass. The test accounts for the reflection at the two surfaces separately.
 - A small, bright sphere out of focus appears as a disc with the diameter that the thin lens formula gives.
+- A UDIM texture whose files each have one colour shows the colour of the right file in each tile of UV space. A missing file gives a diagnostic that names it.
+- A `.tx` file and the image from which it was made give renders that agree within a stated tolerance.
 - A user adds an implicit shape and a noise type with no change to the source code of the renderer.
 - The compile time of scenes with many user nodes has been measured (`RSK-1`).
 
@@ -94,7 +98,42 @@ Exit criteria:
 - A person who did not develop the renderer installs the tool on Linux with an NVIDIA GPU and renders an example scene from the documentation alone.
 - The owner has given the explicit go-ahead to publish.
 
-### 4.5. M4: Volumes and Neural SDFs
+### 4.5. M4: Studio Pipeline
+
+`DEC-38` sets the contents. The order and the use of ACES are proposals:
+
+1. The parts of USD that the reader ignores now: light linking, IES profiles, and camera exposure.
+2. OpenColorIO with ACES configurations (PRP-50).
+3. Cryptomatte (PRP-51).
+4. The bindings to Alembic and the reader on them, with the curves, points, and subdivision surfaces that the scene model and the kernels lack (PRP-49).
+5. Motion blur, for moving objects, deforming meshes, and the camera.
+6. The Hydra render delegate (PRP-53).
+
+The parts of USD come first, because they need no new library and no feature that slang-rust lacks. OpenColorIO and Cryptomatte follow, because they change the colour conversions and the output but not the geometry. Motion blur comes after Alembic, whose animated meshes supply its test scenes.
+
+The delegate comes last, so that a host reaches features that the command-line tool has already tested. It depends on the bindings to C++ OpenUSD of `M2` and on none of the other deliverables, so it can also be built beside them.
+
+| Feature of slang-rust | Use |
+| --- | --- |
+| Motion blur | Motion in the acceleration structures, for moving objects and deforming meshes |
+| Three-dimensional (3D) textures, if colours are converted on the GPU | Lookup tables of OpenColorIO |
+
+The design of motion blur first has to check whether the ray queries of PRP-14 can trace such acceleration structures. If they cannot, motion blur needs the ray tracing pipeline that Section 6.1 places in `M6`.
+
+Exit criteria:
+
+- A light that is linked to one of two objects gives the other object no direct light.
+- A light with an IES profile gives, in each measured direction, the relative intensity that the file states, within a stated tolerance.
+- Doubling the exposure time of the camera doubles the values of the image of a still scene.
+- A render with an ACES configuration matches the reference processor of OpenColorIO within a stated tolerance.
+- A script that uses neither the renderer nor a compositing application reads the Cryptomatte masks from the EXR file. The coverage of each object agrees with the one computed from its geometry, within the statistical error.
+- A mesh with face sets and animation gives the same image from an Alembic file as from the same scene in USD, at each of several frames. A file in the HDF5 form gives the error of PRP-49.
+- The image of a moving object with motion blur agrees with the mean of a stated number of still images at times spread over the exposure, within the statistical error.
+- The delegate renders a stated scene in usdview and in Blender, and each image agrees with that of the command-line tool within the statistical error.
+- An edit in usdview, such as moving an object, updates the image without loading the scene again.
+- The documentation names the hosts and their versions in which the delegate was tested, and it calls the delegate untested in Houdini until the tests pass there (`OPQ-9`).
+
+### 4.6. M5: Volumes and Neural SDFs
 
 Deliverables, in this order:
 
@@ -127,7 +166,7 @@ Exit criteria:
 - On a test shape with a known surface, a neural SDF shows no holes from steps that are too long.
 - The documentation states what each primitive and each kind of volume approximates.
 
-### 4.6. M5: Light Transport and Performance
+### 4.7. M6: Light Transport and Performance
 
 Deliverables:
 
@@ -154,7 +193,7 @@ Exit criteria:
 - Data channels stay free of denoising (`DEC-26`).
 - A second denoiser and a second method of path guiding can each replace the first one with no change to the source code of the renderer.
 
-### 4.7. M6: Python Bindings and Viewer
+### 4.8. M7: Python Bindings and Viewer
 
 Deliverables:
 
@@ -175,7 +214,7 @@ Exit criteria:
 - On a stated set of scenes, the preview kernel has a lower measured error than the path tracer at the same short render time. The documentation states how its image differs from that of the converged path tracer.
 - The command-line tool renders with the preview kernel, and the EXR file holds the names that PRP-36 requires.
 
-### 4.8. M7: Blender
+### 4.9. M8: Blender
 
 The deliverable is the Blender integration of `DEC-10`. `OPQ-5` decides its route, so the features that it needs from slang-rust are not known yet.
 
@@ -184,7 +223,7 @@ Exit criteria:
 - Blender renders a scene with Soma Render, both as a final image and in the viewport.
 - An edit in Blender updates the scene model without loading the whole scene again (PRP-4).
 
-### 4.9. Work Without a Milestone
+### 4.10. Work Without a Milestone
 
 These items have a decision or a proposal but no milestone yet:
 
@@ -194,10 +233,11 @@ These items have a decision or a proposal but no milestone yet:
 - Materials and whole kernels as extension points (`DEC-12`).
 - The later debug views of PRP-12.
 - Toon shading and stylized rendering for the look of animation (`DEC-17`, PRP-28). They depend on the path tracer of `M1`, and user-written styles wait for materials as an extension point.
-- Animated sequences (`DEC-18`). Preventing flicker between frames is separate work from frame ranges and motion blur. Motion blur is in the Cameras row of Section 5.
+- Animated sequences (`DEC-18`), except for motion blur, which `M4` holds. Preventing flicker between frames is separate work from frame ranges.
+- The kinds of EXR file, the formats, and the render delegates that `DEC-38` leaves without a milestone. The proposed route for FBX is the library ufbx, which reads the files without the FBX SDK of Autodesk (Section 4.2 of `docs/research/studio-formats.md`).
 - The steps of PRP-39 after the thin lens (`DEC-30`). The compound lens needs the refraction and the dispersion of `M2`, and the others need only the interface of PRP-40.
 - Cameras that users write in Slang (`DEC-30`, PRP-41).
-- Gradient-index media (`DEC-33`, PRP-43). They come after `M4`, and a research document first has to show whether a method finds small lights at an acceptable cost.
+- Gradient-index media (`DEC-33`, PRP-43). They come after `M5`, and a research document first has to show whether a method finds small lights at an acceptable cost.
 - Thin-walled glass and thin films, after the first version of glass (`DEC-32`).
 - Platforms other than Linux with NVIDIA, and scenes larger than GPU memory. The first releases leave both out (`DEC-13`, `DEC-14`).
 
@@ -207,14 +247,14 @@ These items have a decision or a proposal but no milestone yet:
 
 | Area | First step | What follows |
 | --- | --- | --- |
-| Cameras | One camera in `M1`, depth of field in `M2` | The later steps of PRP-39, further camera models, and motion blur, which slang-rust lacks |
-| Lights | Sphere, rectangle, and distant lights in `M1`, many lights in `M5` | Further light types |
+| Cameras | One camera in `M1`, depth of field in `M2`, exposure and motion blur in `M4` | The later steps of PRP-39, and further camera models |
+| Lights | Sphere, rectangle, and distant lights in `M1`, light linking and IES profiles in `M4`, many lights in `M6` | Further light types |
 | Environments | The dome light in `M1` | Sky models and further environment types |
-| AOVs | The debug channels in `M1` | Light and material passes |
-| Denoising | `M5` | Further denoisers (PRP-32) |
-| Material types | OpenPBR in `M1`, MaterialX graphs and glass in `M2`, subsurface scattering in `M4` | Material types that OpenPBR does not cover |
-| Volumes and media | `M4` | Gradient-index media (PRP-43), meshes converted to volumes, AOVs of volumes, and volumetric spotlights |
-| Textures | One user texture in `M1`, image textures in `M2` | Further procedural textures |
+| AOVs | The debug channels in `M1`, Cryptomatte in `M4` | Light and material passes |
+| Denoising | `M6` | Further denoisers (PRP-32) |
+| Material types | OpenPBR in `M1`, MaterialX graphs and glass in `M2`, subsurface scattering in `M5` | Material types that OpenPBR does not cover |
+| Volumes and media | `M5` | Gradient-index media (PRP-43), meshes converted to volumes, AOVs of volumes, and volumetric spotlights |
+| Textures | One user texture in `M1`, image textures, including UDIM, in `M2` | Further procedural textures |
 | Noise | `M2` | The remaining noise types |
 | Implicit geometry | `M2` | The remaining shapes and operations |
 
@@ -235,11 +275,11 @@ The milestone that builds the second method also reworks the feature:
 | Geometry | Implicit shapes (`DEC-12`) | `M2` | The hit data, the ray offsets of COR-55, and the ray query assume triangles |
 | USD reader | The reader on C++ OpenUSD (`DEC-25`) | `M2` | The reader is one function without a trait (SCN-3) |
 | Materials | MaterialX graphs (PRP-18), and neural materials (PRP-22) | `M2` and `M3` | A kernel has one BSDF type with fixed inputs (COR-36), and no state for a missing exact density (PRP-15) |
-| Sampling of directions | Path guiding (PRP-35) | `M5` | The BSDF alone chooses the direction, and the neural sampling of materials in `M3` (PRP-34) can stay inside it. Glass uses all four random numbers of its set (COR-78), so a further choice needs another set |
-| Choice of a light | Many lights | `M5` | The sampling of the dome light belongs to the same interface. The choice gets the position and not the normal. The search for the lights that a ray meets is outside the interface, and it visits every light. The kernel names the sampler `UniformLights` directly, and its buffers are fixed |
-| Ray tracing backend | A ray tracing pipeline (COR-37) | `M5` | The debug kernel does not use the interface of the tracing stage |
-| Integrators | The preview kernel (PRP-37) | `M6` | The kernel is a Rust enum, and each kernel has its own buffers and stages |
-| Tone mapping | Open. The viewer needs tone mapping for a display | `M6` | The PNG preview has a fixed curve, and only the exposure is a setting (COR-63) |
+| Sampling of directions | Path guiding (PRP-35) | `M6` | The BSDF alone chooses the direction, and the neural sampling of materials in `M3` (PRP-34) can stay inside it. Glass uses all four random numbers of its set (COR-78), so a further choice needs another set |
+| Choice of a light | Many lights | `M6` | The sampling of the dome light belongs to the same interface. The choice gets the position and not the normal. The search for the lights that a ray meets is outside the interface, and it visits every light. The kernel names the sampler `UniformLights` directly, and its buffers are fixed |
+| Ray tracing backend | A ray tracing pipeline (COR-37) | `M6` | The debug kernel does not use the interface of the tracing stage |
+| Integrators | The preview kernel (PRP-37) | `M7` | The kernel is a Rust enum, and each kernel has its own buffers and stages |
+| Tone mapping | Open. The viewer needs tone mapping for a display. The display transforms of OpenColorIO (PRP-50) are a candidate, and choosing them would move this rework to `M4` | `M7` | The PNG preview has a fixed curve, and only the exposure is a setting (COR-63) |
 
 ### 6.2. Features without a Milestone
 

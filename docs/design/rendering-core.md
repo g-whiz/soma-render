@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | The GPU context, kernels, colour, user nodes, image output, and command-line tool, for `M1` |
 
 ## 1. Scope
@@ -753,7 +753,7 @@ Every sampler of `M1` has an exact density, so the interfaces have no state for 
 
 COR-37. `ITracer` uses ray queries in a compute shader (PRP-14). They need no payload size, shader table, or recursion limit, which `slango` does not check against the shader. A test compares their hits with a ray caster on the CPU (Section 14).
 
-Tracing stays a stage of its own, so a ray tracing pipeline can replace it when `M5` needs shader execution reordering.
+Tracing stays a stage of its own, so a ray tracing pipeline can replace it when `M6` needs shader execution reordering.
 
 ### 9.2. Schedule
 
@@ -1030,7 +1030,7 @@ A rectangle emits on the side to which $M^{-T} (0, 0, -1)$ points. This is the s
 
 Lights are visible to every ray, and they neither block nor scatter light. A ray passes through a sphere or a rectangle in front of the nearest surface and collects its emission on the side that emits. Shadow rays ignore the shapes for the same reason, so both techniques of COR-46 estimate the same image.
 
-`intersect` tests every light for each ray, so the cost grows with the number of lights, and more than 1,024 lights give `SceneTooLarge`. `M5` covers many lights.
+`intersect` tests every light for each ray, so the cost grows with the number of lights, and more than 1,024 lights give `SceneTooLarge`. `M6` covers many lights.
 
 A light whose size, position, or emission does not fit in `f32` gives an `InvalidValue` error that names the light. The same error occurs when twice the largest value of a dome image, or its product with the emission of the light, is not finite in `f32`.
 

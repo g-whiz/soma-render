@@ -37,11 +37,11 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-27, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` has two kernels, which render the whole image or a region. The debug kernel renders the debug channels and the solid, wireframe, and occlusion views. The path tracing kernel renders matte, glossy, metal, and glass surfaces in RGB or spectral colour, lit by sphere, rectangle, distant, and dome lights and by emitting surfaces. Glass absorbs light, and in spectral colour it also has dispersion. A dome light can have an OpenEXR or Radiance HDR image. Both kernels draw their samples from Sobol sequences. The module `render` translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. The module `output` writes the result to an EXR file, and a preview of the image or of one channel to a PNG file.
+As of 2026-12-29, the workspace holds three unpublished crates. The library `soma-render` has the scene model in its modules `math` and `scene`, and `GpuContext` in its module `gpu`. Its module `render` has two kernels, which render the whole image or a region. The debug kernel renders the debug channels and the solid, wireframe, and occlusion views. The path tracing kernel renders matte, glossy, metal, and glass surfaces in RGB or spectral colour, lit by sphere, rectangle, distant, and dome lights and by emitting surfaces. Glass absorbs light, and in spectral colour it also has dispersion. A dome light can have an OpenEXR or Radiance HDR image. Both kernels draw their samples from Sobol sequences. The module `render` translates materials whose inputs are constants or a checkerboard, and it can replace the checkerboard node with a type from a Slang file of the user, which the module `node` takes. The module `output` writes the result to an EXR file, and a preview of the image or of one channel to a PNG file.
 
 `soma-render-usd` reads USD files into the scene model. `soma-render-cli` has the tool `soma` with the commands `soma devices`, `soma check`, and `soma render`.
 
-The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1` and for glass, the golden images, the Octane inventory, and the research on adaptive sampling exist. The owner declared `M1` finished on 2026-12-27.
+The checks, the git hooks, the CI workflow, the architecture and roadmap documents, the design documents for `M1` and for glass, the golden images, the Octane inventory, and the research on adaptive sampling and on studio formats exist. The owner declared `M1` finished on 2026-12-27.
 
 These do not exist: a MaterialX reader and a release workflow. The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because code built on something absent cannot work.
 
@@ -65,6 +65,7 @@ A change that alters what exists updates this section in the same short form, wi
 | `docs/images/` | The image under the render command of `README.md`, which `just update-readme-image` writes |
 | `docs/research/adaptive-sampling.md` | Adaptive sampling in production renderers, its bias, and neural methods |
 | `docs/research/octane-inventory.md` | The features of Octane and their proposed treatment |
+| `docs/research/studio-formats.md` | The file formats and pipeline interfaces of production renderers and studios |
 | `docs/writing-documentation.md` | The writing guide, for documents and API documentation |
 | `docs/avoiding-claudelish.md` | The habits of machine-written prose to avoid |
 | `docs/writing-readmes.md` | The rules for the root README and the README of each crate |
